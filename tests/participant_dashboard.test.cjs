@@ -43,8 +43,6 @@ async function dashboard() {
     for (const attr of match[2].matchAll(/([\w-]+)(?:="([^"]*)")?/g)) attrs[attr[1]] = attr[2] ?? "";
     elements[attrs.id] = new Element(match[1], attrs);
   }
-  elements["watch-source"].value = "reference";
-  elements["watch-renderer"].value = "pygame";
   let status = { state: "idle", running: false, lines: [], renderer: { state: "idle", running: false } };
   let delayStatus = false;
   const context = vm.createContext({
@@ -83,14 +81,13 @@ const raceFields = ["participant-a", "participant-b", "artifact-a", "artifact-b"
 function assertFrozen(h, expected) { for (const id of runFields) assert.equal(h.el(id).disabled, expected, id); }
 function assertRaceFrozen(h, expected) { for (const id of raceFields) assert.equal(h.el(id).disabled, expected, id); }
 
-test("initial budget, explicit renderer/source controls and ordered live ray preview", async () => {
+test("initial budget, simple replay action and ordered live ray preview", async () => {
   const h = await dashboard();
   assert.equal(h.el("remaining-label").textContent, "1,000,000 remaining");
   assert.equal(h.el("training-car").attrs.points, "11,0 -8,-7 -5,0 -8,7");
   assert.equal(h.el("start").disabled, false);
   assert.equal(h.el("watch").disabled, false);
-  assert.equal(h.el("artifact-label").hidden, true);
-  assert.equal(h.el("artifact-dir").disabled, true);
+  assert.equal(h.el("replay-panel").hidden, true);
   await h.input("ray-count", "3");
   await h.input("ray-angles", "90,-90,0");
   const rays = h.el("ray-lines").children.filter(node => node.tagName === "line");
@@ -99,26 +96,13 @@ test("initial budget, explicit renderer/source controls and ordered live ray pre
   assert.equal(h.el("start").disabled, false);
 });
 
-test("training status compares public-map lap times and shows live speed and episode time", async () => {
+test("training status shows live speed and episode time", async () => {
   const h = await dashboard();
   h.setStatus({ metrics: { training_position: { kind: "training_position", update: 12, cars: [
     { lane: 0, track_id: "monaco", x: 2, y: 3, heading: 0.2, progress_fraction: 0.4,
       zones_reached: 6, speed_mps: 42.3, episode_time_s: 12, off_track: false, end_reason: null },
-  ] }, public_validation: {
-    latest_update: 12, latest_improved: false,
-    latest: { finish_count: 0, track_count: 2, off_track_seconds: 4.2, tracks: [
-      { track_id: "monaco", status: "dnf_crash", lap_time_s: null, mean_speed_mps: 18.25, off_track_seconds: 2.1 },
-      { track_id: "spa", status: "dnf_timeout", lap_time_s: null, mean_speed_mps: 16, off_track_seconds: 2.1 },
-    ] },
-    best_update: 8,
-    best: { finish_count: 1, track_count: 2, off_track_seconds: 1.2, tracks: [
-      { track_id: "monaco", status: "finished", lap_time_s: 95.432, mean_speed_mps: 35.5, off_track_seconds: 0.4 },
-      { track_id: "spa", status: "dnf_crash", lap_time_s: null, mean_speed_mps: 16, off_track_seconds: 0.8 },
-    ] },
-  } } });
+  ] } } });
   h.renderStatus();
-  assert.match(h.el("validation-summary").textContent, /Best checkpoint · update 8: 1\/2 laps finished/);
-  assert.match(h.el("validation-summary").textContent, /monaco: latest dnf_crash · no finish.*best finished · 95\.43 s lap/);
   assert.match(h.el("training-map-status").textContent, /42\.3 m\/s · 12\.0 s in episode/);
 });
 
@@ -174,41 +158,22 @@ test("failed start is inline, focused and leaves editable controls", async () =>
   assertFrozen(h, false);
 });
 
-test("watch sends selected generic source and browser, is single-flight, and exposes real links", async () => {
+test("one replay action opens the saved drive inline without extra settings", async () => {
   const h = await dashboard();
-  await h.input("watch-source", "artifact");
-  await h.input("watch-renderer", "browser");
-  await h.input("artifact-dir", "my-run/artifact");
-  assert.equal(h.el("artifact-label").hidden, false);
+  h.setStatus({ state: "running", running: true });
+  await h.poll(); await flush();
+  assert.equal(h.el("watch").disabled, false);
   const first = h.click("watch");
-  assert.equal(h.el("watch").attrs["aria-busy"], "true");
-  assertFrozen(h, true);
   await h.click("watch");
   const calls = h.calls.filter(call => call.url === "/api/watch");
   assert.equal(calls.length, 1);
   const payload = JSON.parse(calls[0].options.body);
-  assert.equal(payload.source, "artifact");
-  assert.equal(payload.renderer, "browser");
-  assert.equal(payload.artifact_dir, "my-run/artifact");
-  h.resolve("/api/watch", { source_label: "Safe NumPy participant artifact", display_name: "Oval", status: "dnf_timeout", renderer: "browser", renderer_state: "ready", browser_url: "/replays/123", download_url: "/replays/123/download" });
+  assert.deepEqual(Object.keys(payload), ["output_dir"]);
+  h.resolve("/api/watch", { display_name: "Monaco", status: "dnf_timeout", browser_url: "/replays/123" });
   await first; await flush();
-  const links = h.el("watch-result").children.filter(node => node.tagName === "a");
-  assert.deepEqual(links.map(link => link.href), ["/replays/123", "/replays/123/download"]);
-  assert.equal(links[0].target, "_blank");
-  assert.equal(links[1].download, "replay.json");
-  assert.match(h.el("renderer-status").textContent, /Browser fallback ready/);
+  assert.equal(h.el("replay-panel").hidden, false);
+  assert.equal(h.el("replay-viewer").src, "/replays/123#autoplay");
   assert.equal(h.el("watch").attrs["aria-busy"], "false");
-  assertFrozen(h, false);
-});
-
-test("headless Pygame is labeled a check; renderer failure retains fallback links", async () => {
-  const h = await dashboard();
-  const first = h.click("watch");
-  h.resolve("/api/watch", { source_label: "Latest saved reference artifact", display_name: "Oval", status: "dnf_timeout", renderer: "pygame", renderer_state: "unavailable", renderer_error: "SDL display unavailable", headless: true, browser_url: "/replays/x", download_url: "/replays/x/download" });
-  await first; await flush();
-  assert.match(h.el("renderer-status").textContent, /Headless Pygame · one-frame check only/);
-  assert.match(h.el("watch-error").textContent, /SDL display unavailable/);
-  assert.equal(h.el("watch-result").children.filter(node => node.tagName === "a").length, 2);
 });
 
 test("stale status polls cannot unfreeze an in-flight watch or start", async () => {

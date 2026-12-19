@@ -16,7 +16,11 @@ from racing_event.trajectory import load_replay
 def build(replay_path: Path, output: Path) -> None:
     if replay_path.resolve() == output.resolve():
         raise ValueError("HTML output must not overwrite its source replay")
-    data = load_replay(replay_path)
+    output.write_text(render_document(load_replay(replay_path)), encoding="utf-8")
+
+
+def render_document(data: dict) -> str:
+    """Render an already validated recording without intermediate files."""
     assets = Path(__file__).resolve().parents[1] / "racing_event" / "assets"
     template = (assets / "replay.html").read_text(encoding="utf-8")
     # The JSON is inert script data, not JS. Escape HTML delimiters even in
@@ -32,7 +36,7 @@ def build(replay_path: Path, output: Path) -> None:
         if template.count(marker) != 1:
             raise RuntimeError(f"viewer template must contain exactly one {marker}")
         template = template.replace(marker, value)
-    output.write_text(template, encoding="utf-8")
+    return template
 
 
 def main() -> None:

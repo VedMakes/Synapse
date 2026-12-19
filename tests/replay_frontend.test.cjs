@@ -366,7 +366,7 @@ test("simulation-clock formatting carries across seconds and minutes", function 
 
 // Small DOM/canvas boundary double: tests run real validation, drawing and
 // control handlers with a controlled RAF clock. No browser or packages needed.
-function harness(embedded, reducedMotion = false) {
+function harness(embedded, reducedMotion = false, hash = "") {
   const elements = new Map();
   const backgrounds = [];
   const controlIds = ["show-centerline", "play-pause", "restart", "next-tick", "scrubber", "playback-speed", "previous-event", "next-event"];
@@ -429,6 +429,7 @@ function harness(embedded, reducedMotion = false) {
   let nextId = 0;
   const callbacks = new Map();
   const window = {
+    location: { hash },
     devicePixelRatio: 2,
     performance: { now: () => now },
     addEventListener() {},
@@ -644,3 +645,11 @@ test("DOM singleton recordings display their state with idle transport controls"
   assert.equal(app.get("event-count").textContent, "No recorded events");
   assert.equal(app.pending(), 0);
 });
+
+ test("training UI autoplay link advances the embedded recording", function () {
+  const app = harness(fixture(), false, "#autoplay");
+  assert.equal(app.get("replay-error").hidden, true);
+  assert.equal(app.pending(), 1);
+  app.frameAt(50);
+  assert.equal(app.get("current-tick").textContent, "1");
+ });

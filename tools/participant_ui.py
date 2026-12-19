@@ -40,7 +40,7 @@ from racing_event.config import SimulationConfig
 from racing_event.observation import TrainingContract
 from racing_event.reward import RewardConfig
 from racing_event.trajectory import MAX_REPLAY_BYTES, load_replay
-from tools.build_replay import build as build_browser_replay
+from tools.build_replay import build as build_browser_replay, render_document
 from tools.package_live_submission import package_live_submission, package_onnx_submission
 from tools.train_participant import (
     REFERENCE_TRAINER,
@@ -963,7 +963,7 @@ class TrainingProcess:
 PROCESS = TrainingProcess()
 RACE_PROCESS = TrainingProcess()
 RENDER_PROCESS = TrainingProcess()
-REPLAY_OUTPUTS: dict[str, Path] = {}
+REPLAY_OUTPUTS: dict[str, Path | tuple[bytes, bytes]] = {}
 REPLAY_LOCK = Lock()
 # Serializes export with start/setup preparation; duplicate requests fail promptly.
 ACTION_LOCK = Lock()
@@ -1045,40 +1045,53 @@ def evaluate_run_both(form: dict[str, object]) -> dict[str, object]:
 
 def build_watch_replay(form: dict[str, object]) -> dict[str, object]:
     """Play a retained training replay or export another selected source."""
-    source, renderer = form.get("source"), form.get("renderer")
-    if source not in ("best", "reference", "artifact", "onnx"):
-        raise ValueError("source must explicitly be best, reference, artifact, or onnx")
-    if renderer not in ("pygame", "browser"):
-        raise ValueError("renderer must explicitly be pygame or browser")
-    map_id = form.get("map_id")
-    if not isinstance(map_id, str) or not map_id:
-        raise ValueError("map_id must be selected from the public SYNAPSE maps")
-    selected = next((item for item in public_maps() if item["id"] == map_id), None)
-    if selected is None:
-        raise ValueError("unknown public SYNAPSE map")
+    source = form.get("source", "best")
+    renderer = form.get("renderer", "browser")
     output_dir = _workspace_path(form.get("output_dir", "artifacts/runs/run-001"), label="output_dir")
-    config_path = _workspace_path(str(output_dir / "run_config.json"), label="saved run config")
-    if source != "best" and not config_path.is_file():
-        raise ValueError("saved run_config.json is required; choose the run directory matching this artifact's rays/config")
     if source == "best":
         replay_path = _workspace_path(str(output_dir / "best_replay.json"), label="best training replay")
         if not replay_path.is_file():
-            status_path = replay_path.with_name("best_replay_summary.json")
-            if status_path.is_file():
-                try:
-                    status = json.loads(status_path.read_text(encoding="utf-8"))
-                except (OSError, UnicodeError, json.JSONDecodeError):
-                    status = {}
-                if status.get("state") == "error":
-                    raise ValueError(f"background replay capture failed: {status.get('error', 'unknown error')}")
-            raise ValueError("the background evaluator has not produced a best replay yet; wait for its first completed evaluation")
-        replay = load_replay(replay_path)
-        actual_id = replay["track"]["meta"]["id"]
-        selected = next((item for item in public_maps() if item["id"] == actual_id), None)
-        if selected is None:
-            raise ValueError("best replay contains an unknown public map")
-    else:
-        replay_path = None
+            try:
+                capture = json.loads(replay_path.with_name("best_replay_summary.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                capture = {}
+            if isinstance(capture, dict) and capture.get("state") == "error":
+                raise ValueError(f"Replay capture failed: {capture.get('error', 'unknown error')}")
+            raise ValueError("No replay saved yet. Wait for the first background evaluation to finish, then press Play best replay again.")
+        try:
+            replay = load_replay(replay_path)
+        except ValueError as exc:
+            raise ValueError(f"The saved best replay could not be read: {exc}") from exc
+        # Load once and keep a bounded in-memory preview. Training may replace
+        # the source file without changing this viewer or its download.
+        recording = json.dumps(replay, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+        document = render_document(replay).encode("utf-8")
+        if len(recording) > MAX_REPLAY_BYTES or len(document) > 2 * MAX_REPLAY_BYTES + 1024 * 1024:
+            raise ValueError("Replay is too large to display in the training UI")
+        replay_id = uuid4().hex
+        with REPLAY_LOCK:
+            REPLAY_OUTPUTS[replay_id] = (recording, document)
+            while sum(len(item[0]) + len(item[1]) for item in REPLAY_OUTPUTS.values() if isinstance(item, tuple)) > 64 * 1024 * 1024 or len(REPLAY_OUTPUTS) > 32:
+                del REPLAY_OUTPUTS[next(iter(REPLAY_OUTPUTS))]
+        return {
+            "source": "best", "renderer": "browser", "renderer_state": "ready",
+            "source_label": "Best captured replay", "map_id": replay["track"]["meta"]["id"],
+            "display_name": replay["track"]["meta"]["display_name"],
+            "status": replay["result"]["status"], "lap_time_s": replay["result"]["lap_time_s"],
+            "browser_url": f"/replays/{replay_id}", "download_url": f"/replays/{replay_id}/download",
+        }
+    # Explicit artifact previews remain available to existing API clients.
+    if source not in ("reference", "artifact", "onnx"):
+        raise ValueError("unknown replay source")
+    if renderer not in ("pygame", "browser"):
+        raise ValueError("renderer must explicitly be pygame or browser")
+    map_id = form.get("map_id")
+    selected = next((item for item in public_maps() if item["id"] == map_id), None)
+    if selected is None:
+        raise ValueError("unknown public SYNAPSE map")
+    config_path = _workspace_path(str(output_dir / "run_config.json"), label="saved run config")
+    if not config_path.is_file():
+        raise ValueError("saved run_config.json is required; choose the run directory matching this artifact's rays/config")
     artifact_dir = None
     if source in ("artifact", "onnx"):
         artifact_dir = _workspace_path(form.get("artifact_dir"), label="artifact_dir")
@@ -1093,43 +1106,39 @@ def build_watch_replay(form: dict[str, object]) -> dict[str, object]:
             "the bundled reference starter must produce policy.pt, policy.json, and "
             "training_contract.json before its replay can be built"
         )
-    python = _ready_python(require_torch=source == "reference") if source != "best" else None
-    if source != "best":
-        replay_dir = _workspace_path(str(output_dir / "replays"), label="replay directory")
-        replay_dir.mkdir(parents=True, exist_ok=True)
-        if artifact_dir is not None and (replay_dir == artifact_dir or artifact_dir in replay_dir.parents):
-            raise ValueError("replay directory must stay outside the participant artifact directory")
-    # Opaque per-build URLs prevent one source/run from replacing another tab's replay.
+    python = _ready_python(require_torch=source == "reference")
+    replay_dir = _workspace_path(str(output_dir / "replays"), label="replay directory")
+    replay_dir.mkdir(parents=True, exist_ok=True)
+    if artifact_dir is not None and (replay_dir == artifact_dir or artifact_dir in replay_dir.parents):
+        raise ValueError("replay directory must stay outside the participant artifact directory")
     replay_id = uuid4().hex
-    if replay_path is None:
-        replay_path = replay_dir / f"{replay_id}.json"
+    replay_path = replay_dir / f"{replay_id}.json"
     html_path = replay_path.with_suffix(".html")
-    if source != "best":
-        try:
-            export_command = [
-                str(python), str(ROOT / "tools" / "export_replay.py"),
-                "--track", selected["path"], "--config", str(config_path),
-                "--participant-id", f"SYNAPSE-{source}-{map_id}", "--output", str(replay_path),
-            ]
-            if source == "onnx" or artifact_dir is not None:
-                export_command += ["--artifact-dir", str(artifact_dir)]
-            else:
-                weights, metadata, contract = reference_files
-                export_command += ["--weights", str(weights), "--metadata", str(metadata), "--contract", str(contract)]
-            subprocess.run(export_command, cwd=ROOT, check=True, capture_output=True, text=True, timeout=180)
-        except subprocess.CalledProcessError as exc:
-            detail = (exc.stderr or exc.stdout or "replay command failed").strip()
-            raise RuntimeError(f"could not build SYNAPSE replay: {detail}") from exc
-        replay = load_replay(replay_path)
+    try:
+        export_command = [
+            str(python), str(ROOT / "tools" / "export_replay.py"),
+            "--track", selected["path"], "--config", str(config_path),
+            "--participant-id", f"SYNAPSE-{source}-{map_id}", "--output", str(replay_path),
+        ]
+        if source == "onnx" or artifact_dir is not None:
+            export_command += ["--artifact-dir", str(artifact_dir)]
+        else:
+            weights, metadata, contract = reference_files
+            export_command += ["--weights", str(weights), "--metadata", str(metadata), "--contract", str(contract)]
+        subprocess.run(export_command, cwd=ROOT, check=True, capture_output=True, text=True, timeout=180)
+    except subprocess.CalledProcessError as exc:
+        detail = (exc.stderr or exc.stdout or "replay command failed").strip()
+        raise RuntimeError(f"could not build SYNAPSE replay: {detail}") from exc
+    replay = load_replay(replay_path)
     build_browser_replay(replay_path, html_path)
     with REPLAY_LOCK:
         REPLAY_OUTPUTS[replay_id] = replay_path
         while len(REPLAY_OUTPUTS) > 32:
             del REPLAY_OUTPUTS[next(iter(REPLAY_OUTPUTS))]
     result = {
-        "map_id": selected["id"] if source == "best" else map_id,
+        "map_id": map_id,
         "source": source,
-        "source_label": "Best deterministic training replay" if source == "best" else ("Latest saved reference artifact" if source == "reference" else ("Imported ONNX artifact" if source == "onnx" else "Safe NumPy participant artifact")),
+        "source_label": ("Latest saved reference artifact" if source == "reference" else ("Imported ONNX artifact" if source == "onnx" else "Safe NumPy participant artifact")),
         "display_name": selected["display_name"],
         "status": replay["result"]["status"],
         "lap_time_s": replay["result"]["lap_time_s"],
@@ -1390,19 +1399,18 @@ PAGE = r'''<!doctype html>
           <div class="contract-item"><strong>UI sensor layout</strong><span>Ray count and angles are part of the observation/config identity; changing them requires a new compatible run.</span></div>
           <div class="contract-item"><strong>SYNAPSE public maps: 2</strong><span>Monaco and Spa development layouts. Final event maps are not here.</span></div>
           <div class="watch">
-            <label for="watch-source">Replay source</label><select id="watch-source"><option value="best">Training run · best captured replay</option><option value="reference">Training run · latest saved actor</option><option value="artifact">Participant · safe NumPy artifact</option><option value="onnx">Imported ONNX artifact</option></select>
-             <label id="artifact-label" for="artifact-dir" hidden>Workspace-local artifact directory<input id="artifact-dir" value="artifacts/runs/run-001/artifact" spellcheck="false" aria-describedby="watch-hint watch-error"></label>
-            <label for="watch-map">Replay map (used for fresh previews):</label><select id="watch-map"><option value="">Loading SYNAPSE maps…</option></select>
-            <label for="watch-renderer">Read-only renderer</label><select id="watch-renderer"><option value="pygame">Pygame · local display / headless check</option><option value="browser">Browser · explicit headless / remote fallback</option></select>
-            <p id="watch-hint" class="hint">The trainer evaluates policy snapshots in the background and keeps only the best deterministic replay as <code>best_replay.json</code> in the run folder. This works with bundled and custom model.py architectures and while training continues.</p>
-            <button id="watch" disabled aria-describedby="watch-hint watch-error">Build / watch replay</button>
+            <p id="watch-hint" class="hint">Watch this training run's best saved drive. Available once its first background evaluation finishes.</p>
+            <button id="watch" disabled aria-describedby="watch-hint watch-error">Play best replay</button>
             <p id="watch-error" class="validation" data-kind="error" role="alert" tabindex="-1"></p>
-            <div id="watch-result" class="watch-result" role="status" aria-live="polite">Select the artifact source and renderer, then build a deterministic replay.</div>
-            <p id="renderer-status" class="watch-result" role="status" aria-live="polite"></p>
+            <div id="watch-result" class="watch-result" role="status" aria-live="polite"></div>
           </div>
            <div id="client-budget-callout" class="callout">12 training iterations are available. A new run uses one; resuming the same output directory is free, and an explicit extension spends one iteration for 1,000,000 more transitions on that checkpoint.</div>
         </div>
       </aside>
+         <section id="replay-panel" class="panel race-panel" hidden>
+           <div class="panel-head"><h2>Best saved drive</h2></div>
+           <iframe id="replay-viewer" title="Best saved training replay" sandbox="allow-scripts" style="width:100%;height:950px;border:0"></iframe>
+         </section>
          <section class="panel race-panel">
            <div class="panel-head"><h2>03 · Build ONNX submission</h2><span id="package-state-chip" class="status-chip">ready</span></div>
            <div class="section">
@@ -1485,7 +1493,7 @@ PAGE = r'''<!doctype html>
       const trainingMaps = new Map();
       let latestTrainingPosition = null;
       let trainingEventFlash = "", trainingEventFlashUntil = 0;
-        let pending = null, latestStatus = {}, latestRace = {}, actionVersion = 0, lastWatch = null;
+        let pending = null, latestStatus = {}, latestRace = {}, actionVersion = 0;
        function formData() { return { trainer: $("trainer").value, model: $("model").value, hparams: $("hparams").value, track_dir: $("track-dir").value, output_dir: $("output-dir").value, processor: $("processor").value || "cpu", steps: $("steps").value, budget_steps: latestStatus.metrics && latestStatus.metrics.budget_steps || "1000000", n_envs: $("n-envs").value, rollout_length: $("rollout-length").value, seed: $("seed").value, ray_count: $("ray-count").value, ray_angles_deg: $("ray-angles").value, reward_weights: Object.fromEntries(signalNames.map(name => [name, $("reward-" + name).value])) }; }
        function raceFormData() { return { participant_a: $("participant-a").value, participant_b: $("participant-b").value, artifact_a: $("artifact-a").value, artifact_b: $("artifact-b").value, race_track: $("race-track").value, race_config: $("race-config").value, race_output: $("race-output").value, race_port: $("race-port").value, renderer_port: $("renderer-port").value, race_budget_ms: $("race-budget-ms").value, race_max_steps: $("race-max-steps").value, race_late_policy: $("race-late-policy").value, race_isolate: $("race-isolate").checked }; }
      function formatAngle(value) { const rounded = Number(Number(value).toFixed(2)); return `${rounded > 0 ? "+" : ""}${rounded}°`; }
@@ -1646,9 +1654,6 @@ PAGE = r'''<!doctype html>
       $("metric-crash").textContent = format(metrics.crash); $("metric-offtrack").textContent = format(metrics.off_track);
       renderTrainingPosition(metrics.training_position);
        $("log").textContent = (data.lines || []).join("\n") || "Waiting for a local trainer process…"; $("log").scrollTop = $("log").scrollHeight;
-        if (lastWatch && lastWatch.renderer === "pygame" && data.renderer && lastWatch.renderer_state !== "unavailable") {
-         $("renderer-status").textContent = `${lastWatch.headless ? "Headless Pygame · one-frame check only" : "Local Pygame"}: ${data.renderer.state}${data.renderer.error ? ` · ${data.renderer.error}` : ""}`;
-        }
          renderRace(data.race || {});
          if (data.runs) renderRuns(data.runs);
         syncControls();
@@ -1682,18 +1687,13 @@ PAGE = r'''<!doctype html>
        $("pause").disabled = Boolean(pending) || !active || latestStatus.state === "paused" || latestStatus.state === "stopping";
        $("continue").disabled = Boolean(pending) || !active || latestStatus.state !== "paused";
        $("extend").disabled = Boolean(pending) || (!latestStatus.paused && latestStatus.state !== "completed") || Number((latestStatus.metrics || {}).budget_used || 0) <= 0 || Number((latestStatus.client_budget || {}).retraining_remaining || 0) <= 0;
-       const watchBest = $("watch-source").value === "best";
-       const watchBusy = Boolean(pending) || Boolean(latestStatus.action_busy) || raceActive || Boolean(latestStatus.renderer && latestStatus.renderer.running) || (active && !watchBest);
-       ["watch-source", "watch-map", "watch-renderer"].forEach(id => { $(id).disabled = watchBusy; });
-        $("artifact-label").hidden = !["artifact", "onnx"].includes($("watch-source").value);
-        $("artifact-dir").disabled = watchBusy || $("artifact-label").hidden;
-         $("watch").disabled = watchBusy || !$("watch-map").value || !$("output-dir").value.trim() || (["artifact", "onnx"].includes($("watch-source").value) && !$("artifact-dir").value.trim());
+       $("watch").disabled = Boolean(pending) || Boolean(latestStatus.action_busy) || !$("output-dir").value.trim();
          $("race-start").disabled = raceBusy || Boolean(raceValidation());
          $("race-stop").disabled = Boolean(pending) || !raceActive || latestRace.state === "stopping";
          $("package").disabled = busy || raceActive || active || Boolean(packageValidation());
          $("package").setAttribute("aria-busy", String(pending === "package"));
          $("race-start").setAttribute("aria-busy", String(pending === "race/start"));
-       $("watch").textContent = pending === "watch" ? "Building replay…" : "Build / watch replay";
+       $("watch").textContent = pending === "watch" ? "Loading replay…" : "Play best replay";
         $("watch").setAttribute("aria-busy", String(pending === "watch"));
        }
         function packageValidation() {
@@ -1711,18 +1711,15 @@ PAGE = r'''<!doctype html>
      async function request(path, options) { const response = await fetch(path, options); const body = await response.json(); if (!response.ok) throw new Error(body.error || "Request failed"); return body; }
        async function refresh() { const version = actionVersion; if (pending) return; try { const data = await request("/api/status"); if (!pending && version === actionVersion) render(data); } catch (error) { if (!pending && version === actionVersion) $("state-label").textContent = error.message; } }
        async function refreshRuns() { try { renderRuns(await request("/api/runs")); } catch (_) {} }
-       async function refreshMaps() { try { const maps = await request("/api/maps"); const select = $("watch-map"); select.replaceChildren(); maps.forEach(map => { trainingMaps.set(map.id, map); const option = document.createElement("option"); option.value = map.id; option.textContent = map.display_name; select.appendChild(option); }); renderTrainingPosition(); syncControls(); } catch (error) { $("watch-error").textContent = error.message; } }
+       async function refreshMaps() { try { const maps = await request("/api/maps"); maps.forEach(map => trainingMaps.set(map.id, map)); renderTrainingPosition(); } catch (error) { $("watch-error").textContent = error.message; } }
      function renderWatch(result) {
-       lastWatch = result;
        const target = $("watch-result");
-       target.textContent = `${result.source_label} · ${result.display_name} · ${result.status} · ${result.lap_time_s == null ? "no lap time" : `${Number(result.lap_time_s).toFixed(3)} s`} · `;
-       for (const [label, url, download] of [["Open browser fallback", result.browser_url, false], ["Download replay JSON", result.download_url, true]]) {
-         const link = document.createElement("a"); link.textContent = label; link.href = url;
-         if (download) link.download = "replay.json"; else { link.target = "_blank"; link.rel = "noopener"; }
-         target.appendChild(link); target.appendChild(document.createTextNode(" · "));
-       }
-       $("renderer-status").textContent = result.renderer === "browser" ? "Browser fallback ready · open the link above on this device." : `${result.headless ? "Headless Pygame · one-frame check only; use the browser link for playback" : "Pygame on the server's local display"} · ${result.renderer_state}`;
-       if (result.renderer_error) $("watch-error").textContent = result.renderer_error;
+       target.textContent = `${result.display_name} · ${result.status} · `;
+       const link = document.createElement("a");
+       link.textContent = "Open in a new tab"; link.href = result.browser_url + "#autoplay";
+       link.target = "_blank"; link.rel = "noopener"; target.appendChild(link);
+       $("replay-panel").hidden = false;
+       $("replay-viewer").src = result.browser_url + "#autoplay";
      }
         async function action(name, payload = {}) {
           const actionButton = name === "race/start" ? $("race-start") : name === "race/stop" ? $("race-stop") : $(name) || { disabled: false };
@@ -1730,6 +1727,11 @@ PAGE = r'''<!doctype html>
         if (name === "start" && trainingError()) return;
         if (name === "package" && packageValidation()) return;
         pending = name; actionVersion++;
+        if (name === "watch") {
+          $("replay-panel").hidden = true;
+          $("replay-viewer").removeAttribute("src");
+          $("watch-result").textContent = "";
+        }
           const errorTarget = $(name === "watch" ? "watch-error" : name === "package" ? "package-error" : name === "check-model" ? "run-error" : name.startsWith("race/") ? "race-error" : "run-error"); errorTarget.textContent = "";
        syncControls();
        try {
@@ -1748,16 +1750,15 @@ PAGE = r'''<!doctype html>
          $("package").addEventListener("click", () => action("package", { package_source: $("package-source").value, package_config: $("package-config").value, package_output: $("package-output").value, package_participant: $("package-participant").value }));
        $("race-start").addEventListener("click", () => { const error = raceValidation(); $("race-error").textContent = error; if (!error) action("race/start", raceFormData()); });
       $("race-stop").addEventListener("click", () => action("race/stop"));
-     $("watch").addEventListener("click", () => action("watch", { map_id: $("watch-map").value, output_dir: $("output-dir").value, source: $("watch-source").value, artifact_dir: $("artifact-dir").value, renderer: $("watch-renderer").value }));
+     $("watch").addEventListener("click", () => action("watch", { output_dir: $("output-dir").value }));
        $("training-lane").addEventListener("change", () => renderTrainingPosition());
       ["ray-count", "ray-angles"].forEach(id => $(id).addEventListener("input", renderRayDiagram));
        fields.forEach(id => { $(id).setAttribute("aria-describedby", `${$(id).getAttribute("aria-describedby") || ""} run-error`.trim()); $(id).addEventListener("input", () => { $("run-error").textContent = trainingError() || ""; renderRewardWarnings(); syncControls(); }); });
-       ["watch-source", "watch-map", "watch-renderer", "artifact-dir"].forEach(id => $(id).addEventListener("input", syncControls));
         packageFields.forEach(id => $(id).addEventListener("input", syncControls));
        raceFields.forEach(id => $(id).addEventListener("input", () => { $("race-error").textContent = raceValidation(); syncControls(); }));
        let restoredForm = false;
         function restoreForm() { if (typeof localStorage === "undefined") return; try { const saved = JSON.parse(localStorage.getItem("synapse-participant-form") || "{}"); restoredForm = Object.keys(saved).length > 0; Object.entries(saved).forEach(([id, value]) => { if ($(id) && !["trainer", "output-dir", "package-output", "race-output"].includes(id)) $(id).value = value; }); } catch (_) {} }
-        async function refreshDefaults() { if (restoredForm) return; try { const defaults = await request("/api/defaults"); ["output_dir", "package_output", "race_output"].forEach(key => { const id = key.replaceAll("_", "-"); if ($(id) && defaults[key]) $(id).value = defaults[key]; }); if (defaults.output_dir) { $("package-source").value = defaults.output_dir; $("package-config").value = `${defaults.output_dir}/run_config.json`; $("artifact-dir").value = `${defaults.output_dir}/artifact`; } syncControls(); } catch (_) {} }
+        async function refreshDefaults() { if (restoredForm) return; try { const defaults = await request("/api/defaults"); ["output_dir", "package_output", "race_output"].forEach(key => { const id = key.replaceAll("_", "-"); if ($(id) && defaults[key]) $(id).value = defaults[key]; }); if (defaults.output_dir) { $("package-source").value = defaults.output_dir; $("package-config").value = `${defaults.output_dir}/run_config.json`; } syncControls(); } catch (_) {} }
        function persistForm() { if (typeof localStorage === "undefined") return; try { const saved = {}; [...fields, ...packageFields, ...raceFields].filter(id => id !== "trainer").forEach(id => { if ($(id)) saved[id] = $(id).value; }); localStorage.setItem("synapse-participant-form", JSON.stringify(saved)); } catch (_) {} }
        restoreForm();
        [...fields, ...packageFields, ...raceFields].forEach(id => { if ($(id)) $(id).addEventListener("input", persistForm); });
@@ -1845,6 +1846,11 @@ class Handler(BaseHTTPRequestHandler):
             if replay_path is None or action not in ("", "download"):
                 self._json(404, {"error": "replay link is unknown or expired; build it again"})
                 return
+            if isinstance(replay_path, tuple):
+                download = action == "download"
+                self._send(200, "application/json" if download else "text/html; charset=utf-8",
+                           replay_path[0] if download else replay_path[1], download=download)
+                return
             try:
                 replay_path = _workspace_path(str(replay_path), label="replay")
                 load_replay(replay_path)
@@ -1909,11 +1915,11 @@ class Handler(BaseHTTPRequestHandler):
             if not acquired:
                 raise RuntimeError("a dashboard action is already in progress")
             if path == "/api/watch":
-                if PROCESS.snapshot()["running"] and form.get("source") != "best":
+                if PROCESS.snapshot()["running"] and form.get("source", "best") != "best":
                     raise RuntimeError("stop training before building a replay")
-                if RACE_PROCESS.snapshot()["running"]:
+                if form.get("source", "best") != "best" and RACE_PROCESS.snapshot()["running"]:
                     raise RuntimeError("stop the live heat before building a replay")
-                if RENDER_PROCESS.snapshot()["running"]:
+                if form.get("source", "best") != "best" and RENDER_PROCESS.snapshot()["running"]:
                     raise RuntimeError("close the current Pygame replay before building another")
                 result = build_watch_replay(form)
             elif path == "/api/package":

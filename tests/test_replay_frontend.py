@@ -11,7 +11,7 @@ class ReplayFrontendTests(unittest.TestCase):
     def test_playback_logic_and_dom_controls(self) -> None:
         root = Path(__file__).resolve().parents[1]
         result = subprocess.run(
-            [shutil.which("node"), "--test", "tests/replay_frontend.test.cjs"],
+            [shutil.which("node"), "--test", "--test-reporter=tap", "tests/replay_frontend.test.cjs"],
             cwd=root, capture_output=True, text=True, timeout=30,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

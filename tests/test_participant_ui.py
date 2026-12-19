@@ -118,7 +118,7 @@ class ParticipantUiTests(unittest.TestCase):
             "Pause freezes the trainer process",
             "Reward function · signal weights",
             "Forward-facing ray sensors",
-            "Watch artifact for map",
+            "Play best replay",
             "Set up / repair Python",
             "/api/status",
             'id="ray-diagram"',
@@ -529,6 +529,34 @@ def write_watch_run(root: Path) -> dict[str, object]:
     return {"source": "artifact", "renderer": "browser", "map_id": "monaco", "output_dir": str(root), "artifact_dir": str(artifact)}
 
 
+class BestReplaySnapshotTests(unittest.TestCase):
+    def test_playback_is_pinned_when_training_replaces_best_recording(self) -> None:
+        from types import SimpleNamespace
+        from tools.export_replay import export
+
+        with tempfile.TemporaryDirectory(dir=ROOT) as directory, patch.object(ui, "REPLAY_OUTPUTS", {}):
+            root = Path(directory)
+            best = root / "best_replay.json"
+            export(SimpleNamespace(
+                track=ROOT / "tracks/train/monaco.json", config=ROOT / "config/simulation.json",
+                weights=None, metadata=None, contract=None, participant_id="snapshot-test",
+                steps=3, output=best,
+            ))
+            original = load_replay(best)
+            result = ui.build_watch_replay({
+                "output_dir": str(root),
+            })
+            recording, document = ui.REPLAY_OUTPUTS[result["browser_url"].split("/")[-1]]
+            best.write_text("{}")
+            self.assertEqual(json.loads(recording), original)
+            self.assertIn(b'id="replay-data"', document)
+            self.assertEqual(list(root.iterdir()), [best])
+            with self.assertRaisesRegex(ValueError, "invalid replay document"):
+                ui.build_watch_replay({
+                    "output_dir": str(root),
+                })
+
+
 class ParticipantUiApiTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory(dir=ROOT)
@@ -565,6 +593,29 @@ class ParticipantUiApiTests(unittest.TestCase):
     def post(self, path, form):
         status, _, body = self.request(path, form)
         return status, json.loads(body)
+
+    def test_best_replay_http_works_during_training_without_extra_files(self) -> None:
+        from types import SimpleNamespace
+        from tools.export_replay import export
+
+        best = self.root / "best_replay.json"
+        export(SimpleNamespace(
+            track=ROOT / "tracks/train/monaco.json", config=self.root / "run_config.json",
+            weights=None, metadata=None, contract=None, participant_id="http-replay",
+            steps=3, output=best,
+        ))
+        original = load_replay(best)
+        with patch.object(ui.PROCESS, "snapshot", return_value={"running": True}):
+            status, result = self.post("/api/watch", {"output_dir": str(self.root)})
+        self.assertEqual(status, 200, result)
+        self.assertFalse((self.root / "replays").exists())
+        best.write_text("{}")
+        status, headers, document = self.request(result["browser_url"], method="GET")
+        self.assertEqual(status, 200)
+        self.assertIn(b'id="replay-data"', document)
+        status, headers, recording = self.request(result["download_url"], method="GET")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(recording), original)
 
     def test_generic_watch_exports_saved_custom_rays_without_rewriting_contract(self) -> None:
         artifact = Path(self.form["artifact_dir"])

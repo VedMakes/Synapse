@@ -614,6 +614,7 @@
       if (typeof doc.addEventListener === "function") doc.addEventListener("keydown", handleGlobalKeydown);
       win.addEventListener("resize", resize);
       resize();
+      if (win.location && win.location.hash === "#autoplay") act({ type: "play" });
     } catch (error) { fail(error); }
   }
 
