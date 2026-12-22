@@ -8,16 +8,30 @@ from pathlib import Path
 import re
 import sys
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from racing_event.trajectory import load_replay
+
+
+def encode_replay_data(data: dict) -> str:
+    """Serialize inert replay script data with HTML delimiters escaped."""
+    encoded = json.dumps(data, allow_nan=False, separators=(",", ":"))
+    return encoded.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+
 
 def bundle_replays(racer_a_path: Path, racer_b_path: Path, output_path: Path) -> None:
+    if output_path.resolve() in (racer_a_path.resolve(), racer_b_path.resolve()):
+        raise ValueError("HTML output must not overwrite an input replay")
+
     renderer_dir = Path(__file__).resolve().parent
 
     index_html = (renderer_dir / "index.html").read_text(encoding="utf-8")
     style_css = (renderer_dir / "style.css").read_text(encoding="utf-8")
     app_js = (renderer_dir / "app.js").read_text(encoding="utf-8")
 
-    data_a = json.loads(racer_a_path.read_text(encoding="utf-8"))
-    data_b = json.loads(racer_b_path.read_text(encoding="utf-8"))
+    data_a = load_replay(racer_a_path)
+    data_b = load_replay(racer_b_path)
 
     # Validate both replays match track
     hash_a = data_a.get("track", {}).get("meta", {}).get("content_hash")
@@ -31,8 +45,8 @@ def bundle_replays(racer_a_path: Path, racer_b_path: Path, output_path: Path) ->
 
     # Embed Replay JSON Data Scripts
     embedded_data = (
-        f'<script id="replay-data-a" type="application/json">\n{json.dumps(data_a)}\n</script>\n'
-        f'<script id="replay-data-b" type="application/json">\n{json.dumps(data_b)}\n</script>\n'
+        f'<script id="replay-data-a" type="application/json">\n{encode_replay_data(data_a)}\n</script>\n'
+        f'<script id="replay-data-b" type="application/json">\n{encode_replay_data(data_b)}\n</script>\n'
     )
     html = html.replace('<!-- 3D canvas', f'{embedded_data}\n  <!-- 3D canvas')
 
@@ -57,7 +71,10 @@ def main() -> None:
     if not args.racer_b.exists():
         parser.error(f"Racer B replay not found: {args.racer_b}")
 
-    bundle_replays(args.racer_a, args.racer_b, args.output)
+    try:
+        bundle_replays(args.racer_a, args.racer_b, args.output)
+    except (ValueError, OSError) as exc:
+        parser.exit(2, f"Replay build failed: {exc}\n")
 
 
 if __name__ == "__main__":

@@ -122,6 +122,14 @@ def main() -> None:
     args = parser.parse_args()
     try:
         result = export(args)
+    except ImportError as exc:
+        parser.exit(
+            2,
+            "Replay export requires an optional dependency. Install the evaluator "
+            "environment with `python3.11 tools/setup_participant.py` (see "
+            "requirements-evaluator.lock); PyTorch itself is pinned in requirements.lock.\n"
+            f"Missing dependency: {exc}\n",
+        )
     except (ValueError, OSError) as exc:
         parser.exit(2, f"Replay export failed: {exc}\n")
     print(json.dumps(result, sort_keys=True, indent=2, allow_nan=False))

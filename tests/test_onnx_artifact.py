@@ -179,6 +179,53 @@ class OnnxArtifactTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             load_submission(self.root / "linked")
 
+    def test_requires_ir_version_10(self):
+        original_model = (self.target / "model.onnx").read_bytes()
+        original_manifest = (self.target / "manifest.json").read_bytes()
+        try:
+            self.assertIsNotNone(load_submission(self.target))
+            for version in (9, 11):
+                with self.subTest(ir_version=version):
+                    (self.target / "model.onnx").write_bytes(original_model)
+                    (self.target / "manifest.json").write_bytes(original_manifest)
+                    self.mutate(lambda model, version=version: setattr(model, "ir_version", version))
+                    with self.assertRaisesRegex(ValueError, "IR version must be 10"):
+                        load_submission(self.target)
+        finally:
+            (self.target / "model.onnx").write_bytes(original_model)
+            (self.target / "manifest.json").write_bytes(original_manifest)
+
+    def test_loader_rejects_symlink_root_directory(self):
+        from racing_event.onnx_artifact import load_onnx_artifact
+        linked = self.root / "linked-loader-root"
+        linked.symlink_to(self.target, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "real directory"):
+            load_onnx_artifact(linked)
+
+    def test_manifest_and_contract_parsed_from_validated_bytes(self):
+        from racing_event import onnx_artifact
+        real_load_json_bytes = onnx_artifact._load_json_bytes
+        parsed = []
+
+        def load_and_swap(raw, name):
+            parsed.append((name, raw))
+            if name == "manifest.json":
+                (self.target / "manifest.json").write_bytes(b'{"format":"replaced"}')
+                (self.target / "training_contract.json").write_bytes(b'{"replaced":true}')
+            return real_load_json_bytes(raw, name)
+
+        with mock.patch.object(onnx_artifact, "_load_json_bytes", side_effect=load_and_swap), \
+                mock.patch(
+                    "racing_event.observation.TrainingContract.load",
+                    side_effect=AssertionError("must not re-read contract path"),
+                ):
+            artifact = load_submission(self.target)
+        self.assertEqual(
+            [name for name, _ in parsed], ["manifest.json", "training_contract.json"]
+        )
+        self.assertEqual(artifact.manifest["format"], "synapse_onnx_policy")
+        self.assertEqual(artifact.contract.observation.size, 23)
+
     def test_export_never_clobbers_source_or_existing_output(self):
         before = {p.name: p.read_bytes() for p in self.target.iterdir()}
         with self.assertRaisesRegex(ValueError, "new directory"):

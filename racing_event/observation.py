@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -17,12 +18,27 @@ from typing import Any, Iterable, Mapping
 
 import numpy as np
 
-from .config import SimulationConfig
+from .config import SensorConfig, SimulationConfig
 
 
 OBSERVATION_SCHEMA_VERSION = "1.0"
 ACTION_SCHEMA_VERSION = "1.0"
 TRAINING_CONTRACT_VERSION = "1.0"
+MAX_OBSERVATION_FIELDS = 256
+MAX_RAY_ANGLES = SensorConfig.MAX_RAY_COUNT
+
+
+def _finite_float(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating)):
+        raise ValueError(f"{name} must be a finite number")
+    try:
+        number = float(value)
+    except (OverflowError, TypeError, ValueError) as exc:
+        # Huge JSON integers (e.g. 10**400) overflow float conversion.
+        raise ValueError(f"{name} must be a finite number") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"{name} must be a finite number")
+    return number
 
 
 def _optional_sha256(value: Any, name: str) -> str | None:
@@ -246,16 +262,63 @@ class RunningObservationNormalizer:
 
     @classmethod
     def from_state_dict(cls, state: Mapping[str, Any]) -> "RunningObservationNormalizer":
-        normalizer = cls(int(state["size"]), epsilon=float(state["epsilon"]), clip=float(state["clip"]))
-        normalizer.count = int(state["count"])
-        normalizer.mean = np.asarray(state["mean"], dtype=np.float64)
-        normalizer.m2 = np.asarray(state["m2"], dtype=np.float64)
+        if not isinstance(state, Mapping):
+            raise ValueError("normalizer state must be an object")
+        try:
+            raw_size = state["size"]
+            raw_epsilon = state["epsilon"]
+            raw_clip = state["clip"]
+            raw_count = state["count"]
+            mean_value = state["mean"]
+            m2_value = state["m2"]
+        except KeyError as exc:
+            raise ValueError(f"normalizer state is missing field: {exc.args[0]}") from exc
+        if type(raw_size) is not int or not 1 <= raw_size <= MAX_OBSERVATION_FIELDS:
+            raise ValueError(f"normalizer size must be an integer in 1..{MAX_OBSERVATION_FIELDS}")
+        if isinstance(raw_epsilon, bool) or isinstance(raw_clip, bool):
+            raise ValueError("normalizer epsilon and clip must be positive and finite")
+        try:
+            epsilon = float(raw_epsilon)
+            clip = float(raw_clip)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("normalizer epsilon and clip must be positive and finite") from exc
+        if isinstance(raw_count, bool):
+            raise ValueError("normalizer count must be a non-negative integer")
+        try:
+            count = int(raw_count)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("normalizer count must be a non-negative integer") from exc
+        if count < 0 or (isinstance(raw_count, float) and raw_count != count):
+            raise ValueError("normalizer count must be a non-negative integer")
+        normalizer = cls(raw_size, epsilon=epsilon, clip=clip)
+        normalizer.count = count
+        normalizer.mean = cls._state_vector(mean_value, raw_size)
+        normalizer.m2 = cls._state_vector(m2_value, raw_size)
         normalizer.training = bool(state.get("training", False))
-        if normalizer.mean.shape != (normalizer.size,) or normalizer.m2.shape != (normalizer.size,):
-            raise ValueError("normalizer statistics have the wrong shape")
-        if normalizer.count < 0 or not np.all(np.isfinite(normalizer.mean)) or not np.all(np.isfinite(normalizer.m2)):
+        if not np.all(np.isfinite(normalizer.mean)) or not np.all(np.isfinite(normalizer.m2)):
             raise ValueError("normalizer statistics are invalid")
         return normalizer
+
+    @staticmethod
+    def _state_vector(value: Any, size: int) -> np.ndarray:
+        if isinstance(value, np.ndarray):
+            if value.shape != (size,):
+                raise ValueError("normalizer statistics have the wrong shape")
+            try:
+                result = np.asarray(value, dtype=np.float64)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError("normalizer statistics are invalid") from exc
+        elif isinstance(value, (list, tuple)):
+            if len(value) != size:
+                raise ValueError("normalizer statistics have the wrong shape")
+            result = np.empty(size, dtype=np.float64)
+            for index, item in enumerate(value):
+                result[index] = _finite_float(item, "normalizer statistics")
+        else:
+            raise ValueError("normalizer statistics have the wrong shape")
+        if not np.all(np.isfinite(result)):
+            raise ValueError("normalizer statistics are invalid")
+        return result
 
     def save(self, path: str | Path) -> None:
         Path(path).write_text(json.dumps(self.state_dict(), sort_keys=True, indent=2) + "\n", encoding="utf-8")
@@ -364,13 +427,23 @@ class TrainingContract:
     @classmethod
     def load(cls, path: str | Path) -> tuple["TrainingContract", RunningObservationNormalizer | None]:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return cls.from_dict(data)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> tuple["TrainingContract", RunningObservationNormalizer | None]:
+        if not isinstance(data, Mapping):
+            raise ValueError("training contract must be an object")
         if data.get("version") != TRAINING_CONTRACT_VERSION:
             raise ValueError(f"unsupported training contract version: {data.get('version')!r}")
-        observation_data = data.get("observation", {})
-        fields = tuple(ObservationField(**field) for field in observation_data.get("fields", []))
-        ray_angles = tuple(float(value) for value in observation_data.get("ray_angles_deg", ()))
-        if "ray_count" in observation_data and observation_data["ray_count"] != len(ray_angles):
-            raise ValueError("observation ray_count does not match ray_angles_deg")
+        observation_data = data.get("observation")
+        if not isinstance(observation_data, Mapping):
+            raise ValueError("training contract observation must be an object")
+        fields = _parse_observation_fields(observation_data.get("fields"))
+        ray_angles = _parse_ray_angles(observation_data.get("ray_angles_deg", ()))
+        if "ray_count" in observation_data:
+            ray_count = observation_data["ray_count"]
+            if type(ray_count) is not int or ray_count != len(ray_angles):
+                raise ValueError("observation ray_count does not match ray_angles_deg")
         schema = ObservationSchema(
             fields=fields,
             version=observation_data.get("version", ""),
@@ -385,12 +458,29 @@ class TrainingContract:
         trainer = data.get("trainer", {})
         evaluation = data.get("evaluation", {})
         action = data.get("action", {})
+        for name, value in (
+            ("tracks", tracks),
+            ("training_provenance", provenance),
+            ("trainer", trainer),
+            ("evaluation", evaluation),
+            ("action", action),
+        ):
+            if not isinstance(value, Mapping):
+                raise ValueError(f"training contract {name} must be an object")
         if action.get("version") != ACTION_SCHEMA_VERSION or action.get("shape") != [2]:
             raise ValueError("unsupported action schema")
+        ids = tracks.get("ids", [])
+        hashes = tracks.get("hashes", [])
+        if not isinstance(ids, (list, tuple)) or not isinstance(hashes, (list, tuple)):
+            raise ValueError("training contract tracks must contain lists of IDs and hashes")
+        track_ids = tuple(ids)
+        track_hashes = tuple(hashes)
+        if not all(isinstance(value, str) for value in (*track_ids, *track_hashes)):
+            raise ValueError("training contract track IDs and hashes must be strings")
         contract = cls(
             observation=schema,
-            track_ids=tuple(tracks.get("ids", [])),
-            track_hashes=tuple(tracks.get("hashes", [])),
+            track_ids=track_ids,
+            track_hashes=track_hashes,
             config_hash=str(data.get("config_hash", "")),
             action_distribution=str(trainer.get("action_distribution", "")),
             evaluation_spawn=str(evaluation.get("spawn", "")),
@@ -402,7 +492,62 @@ class TrainingContract:
         if (contract.reward_config_hash is None) != (contract.reward_sha256 is None):
             raise ValueError("training provenance reward hashes must be both present or both null")
         normalizer_data = trainer.get("normalizer")
-        normalizer = None if normalizer_data is None else RunningObservationNormalizer.from_state_dict(normalizer_data)
-        if normalizer is not None and normalizer.size != schema.size:
-            raise ValueError("saved normalizer does not match observation schema")
+        if normalizer_data is None:
+            normalizer = None
+        else:
+            if not isinstance(normalizer_data, Mapping):
+                raise ValueError("training contract normalizer must be an object or null")
+            normalizer_size = normalizer_data.get("size")
+            if type(normalizer_size) is not int or normalizer_size != schema.size:
+                raise ValueError("saved normalizer size does not match observation schema")
+            normalizer = RunningObservationNormalizer.from_state_dict(normalizer_data)
         return contract, normalizer
+
+
+def _parse_observation_fields(value: Any) -> tuple[ObservationField, ...]:
+    if not isinstance(value, list) or not 1 <= len(value) <= MAX_OBSERVATION_FIELDS:
+        raise ValueError(
+            f"training contract observation must contain 1..{MAX_OBSERVATION_FIELDS} fields"
+        )
+    expected = {"name", "low", "high", "unit", "description"}
+    fields: list[ObservationField] = []
+    for index, raw_field in enumerate(value):
+        if not isinstance(raw_field, dict) or set(raw_field) != expected:
+            raise ValueError(
+                f"observation field {index} must have name, low, high, unit, and description"
+            )
+        name = raw_field["name"]
+        unit = raw_field["unit"]
+        description = raw_field["description"]
+        if not all(isinstance(item, str) for item in (name, unit, description)) or not name:
+            raise ValueError(f"observation field {index} text fields must be strings")
+        low = _finite_float(raw_field["low"], f"observation field {index} low")
+        high = _finite_float(raw_field["high"], f"observation field {index} high")
+        if low > high:
+            raise ValueError(f"observation field {index} low must not exceed high")
+        fields.append(ObservationField(
+            name=name,
+            low=raw_field["low"],
+            high=raw_field["high"],
+            unit=unit,
+            description=description,
+        ))
+    return tuple(fields)
+
+
+def _parse_ray_angles(value: Any) -> tuple[float, ...]:
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("observation ray_angles_deg must be a list")
+    if len(value) > MAX_RAY_ANGLES:
+        raise ValueError(f"observation ray_angles_deg must contain at most {MAX_RAY_ANGLES} angles")
+    angles: list[float] = []
+    for item in value:
+        angle = _finite_float(item, "observation ray_angles_deg")
+        if not SensorConfig.MIN_RAY_ANGLE_DEG <= angle <= SensorConfig.MAX_RAY_ANGLE_DEG:
+            raise ValueError("observation ray_angles_deg must stay within [-90, 90] degrees")
+        angles.append(angle)
+    if len(set(angles)) != len(angles):
+        raise ValueError("observation ray_angles_deg must not contain duplicates")
+    if angles and 0.0 not in angles:
+        raise ValueError("observation ray_angles_deg must include one forward center ray at 0 degrees")
+    return tuple(angles)

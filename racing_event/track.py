@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 from pathlib import Path
+import re
 from typing import Any
 
 import numpy as np
@@ -19,6 +20,21 @@ import numpy as np
 
 _GEOMETRY_VERSION = "1.0"
 _EPS = 1.0e-9
+_TRACK_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_MAX_TRACK_ID_LENGTH = 64
+
+
+def _validate_track_id(value: Any, *, label: str = "track_id") -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{label} must be a non-empty string")
+    if len(value) > _MAX_TRACK_ID_LENGTH:
+        raise ValueError(f"{label} must be at most {_MAX_TRACK_ID_LENGTH} characters")
+    if ".." in value or _TRACK_ID_PATTERN.fullmatch(value) is None:
+        raise ValueError(
+            f"{label} contains unsafe characters; use only letters, digits, '.', '_' or '-' "
+            "after an initial letter or digit"
+        )
+    return value
 
 
 def _cross2(a: np.ndarray, b: np.ndarray) -> float:
@@ -268,9 +284,7 @@ class TrackGeometry:
             raise ValueError("meta.geometry_version must be '1.0'")
 
         try:
-            track_id = meta["id"]
-            if not isinstance(track_id, str) or not track_id:
-                raise ValueError("meta.id must be a non-empty string")
+            track_id = _validate_track_id(meta["id"], label="meta.id")
             centerline = cls._array(data["centerline"], "centerline", 2)
             s = cls._array(data["s"], "s", 1)
             heading = cls._array(data["heading"], "heading", 1)
@@ -356,8 +370,7 @@ class TrackGeometry:
     def validate(self) -> None:
         if self.meta.get("geometry_version") != _GEOMETRY_VERSION:
             raise ValueError("track geometry_version must be '1.0'")
-        if not isinstance(self.track_id, str) or not self.track_id:
-            raise ValueError("track_id must be a non-empty string")
+        _validate_track_id(self.track_id)
         if self.centerline.ndim != 2 or self.centerline.shape[1] != 2:
             raise ValueError("centerline must have shape (N, 2)")
         n = len(self.centerline)

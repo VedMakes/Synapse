@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import asyncio
 import importlib.util
 import json
@@ -7,13 +8,16 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 from racing_event.live_protocol import LiveStatePublisher, parse_live_message
 from racing_event.live_race import LiveRaceOptions, run_live_onnx_race
 from racing_event.race import RaceEntrant
 from tests.test_model_artifact import CONFIG, TRACK, write_artifact
+from tools.run_live_onnx import parse_args, run, validate_run_args
 
 
+ROOT = Path(__file__).resolve().parents[1]
 HAS_ONNX = bool(importlib.util.find_spec("onnx") and importlib.util.find_spec("onnxruntime"))
 
 
@@ -120,6 +124,103 @@ class LiveRaceTests(unittest.TestCase):
         parse_live_message(json.dumps(state), {"run_id": "run", "seq": 0})
         with self.assertRaises(ValueError):
             parse_live_message(json.dumps(state), {"run_id": "run", "seq": 1})
+
+
+class RunLiveOnnxArgumentTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.artifact = root / "artifact"
+        self.artifact.mkdir()
+        self.output = root / "live"
+        self.config = ROOT / "config/simulation.json"
+        self.track = ROOT / "tests/fixtures/tracks/synthetic_oval.json"
+
+    def _args(self, **overrides: object) -> argparse.Namespace:
+        values = {
+            "entrants": [["a", str(self.artifact)]],
+            "label": None,
+            "track": self.track,
+            "config": self.config,
+            "output_dir": self.output,
+            "host": "127.0.0.1",
+            "port": 8767,
+            "control_hz": 30,
+            "policy_budget_ms": 20.0,
+            "max_steps": None,
+            "action_hold_ticks": None,
+            "late_policy": "strict_scored",
+            "no_pace": False,
+            "isolate": False,
+            "worker_image": "synapse-evaluator:v1",
+            "worker_memory_mb": 512,
+            "startup_timeout": 30.0,
+            "action_timeout": None,
+            "end_grace_seconds": 0.25,
+            "telemetry_stdout": False,
+        }
+        values.update(overrides)
+        return argparse.Namespace(**values)
+
+    def test_default_port_is_8767(self) -> None:
+        args = parse_args([
+            "--entrant", "a", str(self.artifact),
+            "--track", str(self.track),
+            "--config", str(self.config),
+            "--output-dir", str(self.output),
+        ])
+        self.assertEqual(args.port, 8767)
+
+    def test_valid_arguments_build_entrants_and_allow_port_zero(self) -> None:
+        entrants = validate_run_args(self._args(port=0, label=["a=Team A"]))
+        self.assertEqual([(entrant.participant_id, entrant.display_label) for entrant in entrants], [("a", "Team A")])
+
+    def test_invalid_port_is_rejected(self) -> None:
+        for port in (-1, 65536):
+            with self.subTest(port=port):
+                with self.assertRaisesRegex(ValueError, "port"):
+                    validate_run_args(self._args(port=port))
+
+    def test_invalid_control_hz_is_rejected(self) -> None:
+        for control_hz in (0, -30):
+            with self.subTest(control_hz=control_hz):
+                with self.assertRaisesRegex(ValueError, "control-hz"):
+                    validate_run_args(self._args(control_hz=control_hz))
+
+    def test_entrant_count_is_rejected(self) -> None:
+        with self.assertRaisesRegex(ValueError, "entrant"):
+            validate_run_args(self._args(entrants=[]))
+        with self.assertRaisesRegex(ValueError, "entrant"):
+            validate_run_args(self._args(entrants=[[name, str(self.artifact)] for name in "abcde"]))
+
+    def test_duplicate_participant_ids_are_rejected(self) -> None:
+        with self.assertRaisesRegex(ValueError, "unique"):
+            validate_run_args(self._args(entrants=[["a", str(self.artifact)], ["a", str(self.artifact)]]))
+
+    def test_labels_must_name_a_known_participant_once(self) -> None:
+        with self.assertRaisesRegex(ValueError, "unknown participant"):
+            validate_run_args(self._args(label=["b=Other"]))
+        with self.assertRaisesRegex(ValueError, "at most once"):
+            validate_run_args(self._args(label=["a=One", "a=Two"]))
+
+    def test_existing_output_directory_is_rejected(self) -> None:
+        self.output.mkdir()
+        with self.assertRaisesRegex(ValueError, "new directory"):
+            validate_run_args(self._args())
+
+    def test_invalid_arguments_never_construct_the_publisher(self) -> None:
+        cases = (
+            {"port": 65536},
+            {"control_hz": 0},
+            {"entrants": []},
+            {"entrants": [["a", str(self.artifact)], ["a", str(self.artifact)]]},
+        )
+        for overrides in cases:
+            with self.subTest(overrides=overrides), mock.patch("tools.run_live_onnx.LiveStatePublisher") as publisher:
+                with self.assertRaises(ValueError):
+                    run(self._args(**overrides))
+                publisher.assert_not_called()
 
 
 if __name__ == "__main__":

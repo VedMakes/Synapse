@@ -15,9 +15,12 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shlex
 import shutil
 import sys
 import tempfile
+from typing import Any
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -35,6 +38,21 @@ DEFAULT_TRACK = ROOT / "tracks" / "train" / "monaco.json"
 PACKAGE_VERSION = "1"
 _PROVENANCE_FILES = ("run_config.json", "reward_config.json", "run_identity.json", "training_report.md")
 _MAX_PROVENANCE_BYTES = 4 * 1024 * 1024
+_PARTICIPANT_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_MAX_PARTICIPANT_ID_LENGTH = 128
+
+
+def _validate_participant_id(value: Any) -> str:
+    if not isinstance(value, str) or not value or not value.strip():
+        raise ValueError("participant_id must be a non-empty string")
+    if len(value) > _MAX_PARTICIPANT_ID_LENGTH:
+        raise ValueError(f"participant_id must be at most {_MAX_PARTICIPANT_ID_LENGTH} characters")
+    if ".." in value or _PARTICIPANT_ID_PATTERN.fullmatch(value) is None:
+        raise ValueError(
+            "participant_id must contain only letters, digits, '.', '_' or '-' "
+            "and start with a letter or digit"
+        )
+    return value
 
 
 def _sha256(path: Path) -> str:
@@ -92,12 +110,22 @@ def _relative_file_list(root: Path) -> dict[str, str]:
 
 
 def _read_config(source_run_dir: Path, config_path: Path | None) -> Path:
-    candidate = config_path or (source_run_dir / "run_config.json")
-    if not candidate.is_file():
+    explicit = config_path is not None
+    candidate = config_path if explicit else (source_run_dir / "run_config.json")
+    if not explicit and not candidate.is_file() and not candidate.is_symlink():
         candidate = DEFAULT_CONFIG
     if candidate.is_symlink() or not candidate.is_file():
+        if explicit:
+            raise ValueError(
+                f"configured live package config must be an existing regular file: {candidate}"
+            )
         raise ValueError("live package config must be a regular JSON file")
-    SimulationConfig.from_file(candidate)
+    if not os.access(candidate, os.R_OK):
+        raise ValueError(f"live package config is not readable: {candidate}")
+    try:
+        SimulationConfig.from_file(candidate)
+    except OSError as exc:
+        raise ValueError(f"live package config is not readable: {candidate}: {exc}") from exc
     return candidate
 
 
@@ -119,8 +147,7 @@ def package_live_submission(
         raise ValueError("live package output must be a new directory")
     if output_path == source_path or source_path in output_path.parents:
         raise ValueError("live package output cannot be inside the model source")
-    if not participant_id or any(character in participant_id for character in "/\\\x00"):
-        raise ValueError("participant_id must be a simple non-empty label")
+    _validate_participant_id(participant_id)
 
     artifact_source, source_kind, source_run_dir = _source_kind(source_path)
     config_path = _read_config(source_run_dir, config_path_arg)
@@ -174,7 +201,7 @@ def package_live_submission(
             "This package contains a validated ONNX submission and the matching "
             "public track/config snapshot. Run from the repository root:\n\n"
             "```bash\n"
-            + " ".join(command)
+            + shlex.join(command)
             + "\n```\n\n"
             "Python remains authoritative for observations, actions, physics, "
             "deadlines, and results. The package does not contain participant "
@@ -230,8 +257,7 @@ def package_onnx_submission(
         raise ValueError("ONNX submission output must be a new directory")
     if output_path == source_path or source_path in output_path.parents:
         raise ValueError("ONNX submission output cannot be inside the model source")
-    if not participant_id or any(character in participant_id for character in "/\\\x00"):
-        raise ValueError("participant_id must be a simple non-empty label")
+    _validate_participant_id(participant_id)
 
     artifact_source, source_kind, source_run_dir = _source_kind(source_path)
     if source_kind == "imported_onnx" and config_path_arg is None and not (source_run_dir / "run_config.json").is_file():

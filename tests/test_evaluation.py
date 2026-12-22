@@ -81,7 +81,9 @@ class EvaluationTests(unittest.TestCase):
 
     def test_audit_preserves_preexisting_trajectory_digest_and_replay_contract(self) -> None:
         result = evaluate_policy(self.make_env(), ZeroPolicy(), max_steps=3)
-        self.assertEqual(result.trajectory_hash, "020827c2735b4b88a71c69865eef23cf39f69f918dde0d6de2f81d39f7c915b2")
+        # Deterministic snapshot; reward is part of the hashed transition inputs, so this
+        # value changed when the checkpoint reward default became 1.0 (commit 9517124).
+        self.assertEqual(result.trajectory_hash, "79fae8bbd12b2b577a954bf6a7d095b64c47e1c59f00253657b4a316ab628a9f")
         audit = result.to_dict()["diagnostics"]
         self.assertEqual(audit["stalled_steps"], 3)
         self.assertEqual(audit["max_contiguous_stalled_steps"], 3)

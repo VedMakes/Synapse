@@ -52,6 +52,18 @@ class ObservationContractTests(unittest.TestCase):
         assert loaded_normalizer is not None
         np.testing.assert_array_equal(normalizer.transform(values, training=False), loaded_normalizer.transform(values, training=False))
 
+    def test_normalizer_state_rejects_overflowing_statistics(self) -> None:
+        with self.assertRaisesRegex(ValueError, "normalizer statistics must be a finite number"):
+            RunningObservationNormalizer.from_state_dict({
+                "size": 1,
+                "epsilon": 1e-8,
+                "clip": 10.0,
+                "count": 0,
+                "mean": [10**400],
+                "m2": [0.0],
+                "training": False,
+            })
+
     def test_training_contract_carries_reward_provenance(self) -> None:
         contract = TrainingContract(
             observation=build_observation_schema(CONFIG),

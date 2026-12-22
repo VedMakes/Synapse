@@ -170,8 +170,9 @@ choose two ONNX artifact directories, one track/config, a new output directory,
 and the live policy. The dashboard starts and stops the Python race process,
 shows per-entrant latency/deadline/failure telemetry, and displays shared
 process-tree RSS/peak RSS/PID/thread telemetry. It also keeps the bounded
-`LIVE_TELEMETRY` child output in the terminal panel. The default dashboard race
-WebSocket port is `8767`, while the renderer HTTP server remains on `8765`.
+`LIVE_TELEMETRY` child output in the terminal panel. The live runner defaults
+to WebSocket port `8767`; the dashboard starts its race on a free port unless
+you enter one, and the renderer HTTP server remains on `8765`.
 
 The dashboard's default `strict_scored` profile marks late or failed inference
 as `dnf_inference`. `trusted_live` is a local demonstration profile that may

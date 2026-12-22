@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import resource
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -58,6 +59,7 @@ UPDATE_PATTERN = re.compile(
 )
 LIVE_TELEMETRY_PREFIX = "LIVE_TELEMETRY "
 SYNAPSE_METRIC_PREFIX = "SYNAPSE_METRIC "
+MAX_REPORT_BYTES = 1024 * 1024
 
 
 def _workspace_path(value: str, *, label: str) -> Path:
@@ -413,15 +415,9 @@ def _parse_reward_weights(form: dict[str, object], reward_path: Path | None) -> 
     return RewardConfig.from_file(reward_path)
 
 
-def _prepare_run_inputs(
-    form: dict[str, object], *, config: Path, output_dir: Path, reward_path: Path | None,
-    model: Path | None = None, python: Path | None = None, hparams: Path | None = None,
-) -> tuple[Path, Path | None, SimulationConfig, RewardConfig | None]:
-    base_data = json.loads(config.read_text(encoding="utf-8"))
-    if not isinstance(base_data, dict):
-        raise ValueError("config must contain a JSON object")
-    base_config = SimulationConfig.from_file(config)
-    angles = _parse_ray_angles(form.get("ray_angles_deg"), default=base_config.sensors.ray_angles_deg)
+def _apply_ray_form(form: dict[str, object], config: SimulationConfig, data: dict[str, object]) -> dict[str, object]:
+    """Validate the form's ray fields and apply them to a config document."""
+    angles = _parse_ray_angles(form.get("ray_angles_deg"), default=config.sensors.ray_angles_deg)
     ray_count_value = form.get("ray_count")
     if ray_count_value not in (None, ""):
         if isinstance(ray_count_value, bool):
@@ -432,11 +428,23 @@ def _prepare_run_inputs(
             ray_count = int(ray_count_value.strip(), 10)
         else:
             raise ValueError("ray_count must be a positive integer")
-        if isinstance(ray_count_value, bool) or ray_count != len(angles):
+        if ray_count != len(angles):
             raise ValueError("ray_count must equal the number of ray angles")
-    sensors = dict(base_data.get("sensors", {}))
+    sensors = dict(data.get("sensors", {}))
     sensors["ray_angles_deg"] = angles
-    base_data["sensors"] = sensors
+    data["sensors"] = sensors
+    return data
+
+
+def _prepare_run_inputs(
+    form: dict[str, object], *, config: Path, output_dir: Path, reward_path: Path | None,
+    model: Path | None = None, python: Path | None = None, hparams: Path | None = None,
+) -> tuple[Path, Path | None, SimulationConfig, RewardConfig | None]:
+    base_data = json.loads(config.read_text(encoding="utf-8"))
+    if not isinstance(base_data, dict):
+        raise ValueError("config must contain a JSON object")
+    base_config = SimulationConfig.from_file(config)
+    _apply_ray_form(form, base_config, base_data)
     if output_dir.exists() and not output_dir.is_dir():
         raise ValueError(f"output_dir must be a directory path: {output_dir}")
     if output_dir.parent.exists() and not output_dir.parent.is_dir():
@@ -551,6 +559,10 @@ def build_training_command(form: dict[str, object]) -> list[str]:
     hparams = None if hparams_value is None or (isinstance(hparams_value, str) and not hparams_value.strip()) else _workspace_path(text("hparams", ""), label="hparams")
     if hparams is not None and not hparams.is_file():
         raise ValueError(f"hparams does not exist: {hparams}")
+    # Cheap form validation first: probing the Python environment is slow and
+    # must not mask a clear ray/reward error behind a missing dependency.
+    _apply_ray_form(form, SimulationConfig.from_file(config), {})
+    _parse_reward_weights(form, reward)
     try:
         python = _ready_python(require_torch=True)
     except ValueError as exc:
@@ -595,14 +607,24 @@ def check_participant_model(form: dict[str, object]) -> dict[str, object]:
         raise ValueError(f"model does not exist: {model}")
     if not config.is_file():
         raise ValueError(f"config does not exist: {config}")
+    base_data = json.loads(config.read_text(encoding="utf-8"))
+    if not isinstance(base_data, dict):
+        raise ValueError("config must contain a JSON object")
+    # The checker must observe the model with the same ray layout the form will
+    # train with, not the stale on-disk config default.
+    effective_data = _apply_ray_form(form, SimulationConfig.from_file(config), base_data)
     python = _ready_python(require_torch=True)
-    try:
-        result = subprocess.run(
-            [str(python), str(ROOT / "tools" / "check_model.py"), str(model), "--config", str(config)],
-            cwd=ROOT, capture_output=True, text=True, timeout=90, check=False,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise RuntimeError(f"model checker could not start: {exc}") from exc
+    with tempfile.TemporaryDirectory(prefix="synapse-model-check-") as directory:
+        effective_config = Path(directory) / "simulation.json"
+        _atomic_json(effective_config, effective_data)
+        SimulationConfig.from_file(effective_config)
+        try:
+            result = subprocess.run(
+                [str(python), str(ROOT / "tools" / "check_model.py"), str(model), "--config", str(effective_config)],
+                cwd=ROOT, capture_output=True, text=True, timeout=90, check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeError(f"model checker could not start: {exc}") from exc
     if result.returncode:
         detail = (result.stderr or result.stdout).strip().splitlines()
         raise ValueError(detail[-1] if detail else "model checker failed")
@@ -664,7 +686,6 @@ def build_live_race_command(form: dict[str, object]) -> list[str]:
         raise ValueError(f"race config does not exist: {config}")
     if output_dir.exists():
         raise ValueError("race output already exists; choose a new output directory")
-    python = _ready_python(require_live=True)
     budget_ms = positive_number("race_budget_ms", 20.0)
     max_steps = positive_int("race_max_steps", 2400)
     port = positive_int("race_port", 0)
@@ -673,6 +694,8 @@ def build_live_race_command(form: dict[str, object]) -> list[str]:
     late_policy = form.get("race_late_policy", "strict_scored")
     if late_policy not in ("strict_scored", "trusted_live"):
         raise ValueError("race_late_policy must be strict_scored or trusted_live")
+    # Probe the live environment only after the cheap form checks above.
+    python = _ready_python(require_live=True)
     command = [
         str(python), str(ROOT / "tools" / "run_live_onnx.py"),
         "--entrant", participant_a, str(artifact_a),
@@ -835,7 +858,12 @@ class TrainingProcess:
             process = self._process
             if process is not None and process.poll() is None:
                 try:
-                    os.killpg(os.getpgid(process.pid), signal.SIGTERM)
+                    group = os.getpgid(process.pid)
+                    # A SIGSTOP-ed process cannot act on SIGTERM until it is
+                    # continued, which would otherwise force the SIGKILL path.
+                    if self._status.get("state") == "paused":
+                        os.killpg(group, signal.SIGCONT)
+                    os.killpg(group, signal.SIGTERM)
                 except ProcessLookupError:
                     pass
                 self._status["state"] = "stopping"
@@ -958,6 +986,14 @@ class TrainingProcess:
         with self._lock:
             if self._process is process:
                 self._status["resources"] = snapshot
+
+
+def _stop_and_wait(process: TrainingProcess, timeout: float = 5.0) -> None:
+    """Stop a process and wait for it (and its escalation) to finish."""
+    process.stop()
+    deadline = time.monotonic() + timeout
+    while process.snapshot()["running"] and time.monotonic() < deadline:
+        time.sleep(0.05)
 
 
 PROCESS = TrainingProcess()
@@ -1393,7 +1429,7 @@ PAGE = r'''<!doctype html>
       <aside class="panel">
         <div class="panel-head"><h2>02 · SYNAPSE contract</h2></div>
         <div class="section contract">
-          <div class="contract-item"><strong>Configurable observation</strong><span>10 self-state values + your ordered rays + four curvature lookaheads.</span></div>
+          <div class="contract-item"><strong>Configurable observation</strong><span>9 self-state/control values + your ordered rays + four curvature lookaheads + local width.</span></div>
           <div class="contract-item"><strong>2 bounded actions</strong><span>Steering and signed throttle / brake in [-1, 1].</span></div>
           <div class="contract-item"><strong>UI reward function</strong><span>All ten published signals are editable as static weights, including one-time rewards for 16 progress zones.</span></div>
           <div class="contract-item"><strong>UI sensor layout</strong><span>Ray count and angles are part of the observation/config identity; changing them requires a new compatible run.</span></div>
@@ -1570,6 +1606,8 @@ PAGE = r'''<!doctype html>
        $("ray-count").setAttribute("aria-invalid", preview.error ? "true" : "false"); $("ray-angles").setAttribute("aria-invalid", preview.error ? "true" : "false");
      }
       function format(value, suffix = "") { return value === null || value === undefined ? "—" : `${Number(value).toFixed(3)}${suffix}`; }
+      const countFormat = new Intl.NumberFormat("en-US");
+      function formatCount(value) { return countFormat.format(Number(value)); }
       function renderTrainingPosition(position) {
         if (position) latestTrainingPosition = position;
         const payload = latestTrainingPosition;
@@ -1648,8 +1686,8 @@ PAGE = r'''<!doctype html>
         latestStatus = data;
        const state = data.state || "idle", metrics = data.metrics || {}, used = Number(metrics.budget_used || 0), budget = Number(metrics.budget_steps || 1000000), remaining = Math.max(0, budget - used), clientBudget = data.client_budget || {};
       $("state-chip").textContent = state; $("state-label").textContent = stateText[state] || state; $("state-dot").dataset.state = state; $("runtime").textContent = data.running ? "Process active" : (data.returncode === undefined ? "No process running" : `Exit ${data.returncode}`);
-       $("budget-label").textContent = `${used.toLocaleString()} / ${budget.toLocaleString()} transitions`; $("remaining-label").textContent = `${remaining.toLocaleString()} remaining`; $("progress-fill").style.width = `${Math.min(100, used / Math.max(1, budget) * 100)}%`;
-       if (clientBudget.error) { $("client-budget-callout").textContent = `Client training cap unavailable: ${clientBudget.error}`; } else if (clientBudget.max_retrains) { $("client-budget-callout").textContent = `${Number(clientBudget.retraining_remaining).toLocaleString()} of ${Number(clientBudget.max_retrains).toLocaleString()} training iterations remaining. New runs receive ${Number(clientBudget.max_steps_per_retrain).toLocaleString()} transitions; resuming the same run is free, while extending its checkpoint spends one iteration for another ${Number(clientBudget.max_steps_per_retrain).toLocaleString()} transitions.`; }
+       $("budget-label").textContent = `${formatCount(used)} / ${formatCount(budget)} transitions`; $("remaining-label").textContent = `${formatCount(remaining)} remaining`; $("progress-fill").style.width = `${Math.min(100, used / Math.max(1, budget) * 100)}%`;
+       if (clientBudget.error) { $("client-budget-callout").textContent = `Client training cap unavailable: ${clientBudget.error}`; } else if (clientBudget.max_retrains) { $("client-budget-callout").textContent = `${formatCount(clientBudget.retraining_remaining)} of ${formatCount(clientBudget.max_retrains)} training iterations remaining. New runs receive ${formatCount(clientBudget.max_steps_per_retrain)} transitions; resuming the same run is free, while extending its checkpoint spends one iteration for another ${formatCount(clientBudget.max_steps_per_retrain)} transitions.`; }
       $("metric-update").textContent = metrics.update ?? "—"; $("metric-return").textContent = format(metrics.return); $("metric-lap").textContent = format(metrics.lap); $("metric-zones").textContent = format(metrics.zones, " / 16"); $("metric-speed").textContent = format(metrics.speed, " m/s");
       $("metric-crash").textContent = format(metrics.crash); $("metric-offtrack").textContent = format(metrics.off_track);
       renderTrainingPosition(metrics.training_position);
@@ -1736,12 +1774,12 @@ PAGE = r'''<!doctype html>
        syncControls();
        try {
          const result = await request(`/api/${name}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-            if (name === "watch") renderWatch(result); else if (name === "package") renderPackage(result); else if (name === "check-model") { const timing = result.latency_ok ? "PASS" : "WARN"; const timingNote = result.latency_ok ? "" : " · exceeds live budget"; $("model-check-result").textContent = `${timing} · ${result.parameters} parameters · ${result.nodes} nodes · ${Number(result.latency_ms).toFixed(3)} ms${timingNote} · parity ${Number(result.parity_max_abs_diff).toExponential(2)}`; } else if (name === "evaluate-both") { $("runs-table").textContent = result.tracks.map(track => `${track.track_id}: ${track.repeats[0].status}`).join(" · "); } else if (name.startsWith("race/")) render({ ...latestStatus, race: result }); else render(result);
+            if (name === "watch") renderWatch(result); else if (name === "package") renderPackage(result); else if (name === "check-model") { const timing = result.latency_ok ? "PASS" : "WARN"; const timingNote = result.latency_ok ? "" : " · exceeds live budget"; const hint = result.hint ? ` · ${result.hint}` : ""; $("model-check-result").textContent = `${timing} · obs ${result.obs_size} · ${result.parameters} parameters · ${result.nodes} nodes · ${Number(result.latency_ms).toFixed(3)} ms${timingNote} · parity ${Number(result.parity_max_abs_diff).toExponential(2)}${hint}`; } else if (name === "evaluate-both") { $("runs-table").textContent = result.tracks.map(track => `${track.track_id}: ${track.repeats[0].status}`).join(" · "); } else if (name.startsWith("race/")) render({ ...latestStatus, race: result }); else render(result);
        } catch (error) { errorTarget.textContent = error.message; errorTarget.focus(); }
        finally { pending = null; actionVersion++; syncControls(); refresh(); }
      }
        $("start").addEventListener("click", () => action("start", formData()));
-        $("check-model").addEventListener("click", () => action("check-model", { model: $("model").value, config: $("config") ? $("config").value : "config/simulation.json" }));
+        $("check-model").addEventListener("click", () => action("check-model", { model: $("model").value, config: $("config") ? $("config").value : "config/simulation.json", ray_count: $("ray-count").value, ray_angles_deg: $("ray-angles").value }));
        $("stop").addEventListener("click", () => action("stop"));
        $("pause").addEventListener("click", () => action("pause"));
        $("continue").addEventListener("click", () => action("continue"));
@@ -1756,9 +1794,9 @@ PAGE = r'''<!doctype html>
        fields.forEach(id => { $(id).setAttribute("aria-describedby", `${$(id).getAttribute("aria-describedby") || ""} run-error`.trim()); $(id).addEventListener("input", () => { $("run-error").textContent = trainingError() || ""; renderRewardWarnings(); syncControls(); }); });
         packageFields.forEach(id => $(id).addEventListener("input", syncControls));
        raceFields.forEach(id => $(id).addEventListener("input", () => { $("race-error").textContent = raceValidation(); syncControls(); }));
-       let restoredForm = false;
-        function restoreForm() { if (typeof localStorage === "undefined") return; try { const saved = JSON.parse(localStorage.getItem("synapse-participant-form") || "{}"); restoredForm = Object.keys(saved).length > 0; Object.entries(saved).forEach(([id, value]) => { if ($(id) && !["trainer", "output-dir", "package-output", "race-output"].includes(id)) $(id).value = value; }); } catch (_) {} }
-        async function refreshDefaults() { if (restoredForm) return; try { const defaults = await request("/api/defaults"); ["output_dir", "package_output", "race_output"].forEach(key => { const id = key.replaceAll("_", "-"); if ($(id) && defaults[key]) $(id).value = defaults[key]; }); if (defaults.output_dir) { $("package-source").value = defaults.output_dir; $("package-config").value = `${defaults.output_dir}/run_config.json`; } syncControls(); } catch (_) {} }
+       let restoredFields = new Set();
+        function restoreForm() { if (typeof localStorage === "undefined") return; try { const saved = JSON.parse(localStorage.getItem("synapse-participant-form") || "{}"); Object.entries(saved).forEach(([id, value]) => { if ($(id) && !["trainer", "output-dir", "package-output", "race-output"].includes(id)) { $(id).value = value; restoredFields.add(id); } }); } catch (_) {} }
+        async function refreshDefaults() { try { const defaults = await request("/api/defaults"); ["output_dir", "package_output", "race_output"].forEach(key => { const id = key.replaceAll("_", "-"); if ($(id) && defaults[key] && !restoredFields.has(id)) $(id).value = defaults[key]; }); if (defaults.output_dir && !restoredFields.has("package-source")) { $("package-source").value = defaults.output_dir; if (!restoredFields.has("package-config")) $("package-config").value = `${defaults.output_dir}/run_config.json`; } syncControls(); } catch (_) {} }
        function persistForm() { if (typeof localStorage === "undefined") return; try { const saved = {}; [...fields, ...packageFields, ...raceFields].filter(id => id !== "trainer").forEach(id => { if ($(id)) saved[id] = $(id).value; }); localStorage.setItem("synapse-participant-form", JSON.stringify(saved)); } catch (_) {} }
        restoreForm();
        [...fields, ...packageFields, ...raceFields].forEach(id => { if ($(id)) $(id).addEventListener("input", persistForm); });
@@ -1791,6 +1829,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
         if download:
             self.send_header("Content-Disposition", 'attachment; filename="replay.json"')
         self.end_headers()
@@ -1831,14 +1871,30 @@ class Handler(BaseHTTPRequestHandler):
             requested = parse_qs(urlparse(self.path).query).get("output_dir", [None])[0]
             try:
                 report_root = _workspace_path(requested, label="output_dir") if requested else ROOT / "artifacts" / "runs" / "run-001"
+                _reject_symlinked_workspace_entry(report_root, label="output_dir")
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
             report = report_root / "training_report.md"
-            if not report.exists():
+            try:
+                # O_NONBLOCK keeps a FIFO (or other special file) at this path
+                # from blocking the dashboard handler before fstat can reject it.
+                descriptor = os.open(report, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except FileNotFoundError:
                 self._json(404, {"error": "no participant report exists yet"})
-            else:
-                self._send(200, "text/markdown; charset=utf-8", report.read_bytes())
+                return
+            except OSError:
+                self._json(400, {"error": "training report must be a readable regular file"})
+                return
+            with os.fdopen(descriptor, "rb") as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    self._json(400, {"error": "training report must be a regular file"})
+                    return
+                body = stream.read(MAX_REPORT_BYTES + 1)
+            if len(body) > MAX_REPORT_BYTES:
+                self._json(413, {"error": f"training report exceeds the {MAX_REPORT_BYTES}-byte limit"})
+                return
+            self._send(200, "text/markdown; charset=utf-8", body)
         elif path.startswith("/replays/"):
             replay_id, _, action = unquote(path.removeprefix("/replays/")).partition("/")
             with REPLAY_LOCK:
@@ -2012,9 +2068,8 @@ def main() -> None:
     except KeyboardInterrupt:
         print("\nstopping participant UI")
     finally:
-        PROCESS.stop()
-        RACE_PROCESS.stop()
-        RENDER_PROCESS.stop()
+        for process in (PROCESS, RACE_PROCESS, RENDER_PROCESS):
+            _stop_and_wait(process)
         server.server_close()
 
 

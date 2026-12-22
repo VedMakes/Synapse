@@ -92,6 +92,22 @@ class BringYourOwnArchitectureTests(unittest.TestCase):
             row = json.loads((output / "training_metrics.jsonl").read_text().splitlines()[0])
             self.assertEqual(set(row["weighted_signal_sums"]), set(SIGNAL_NAMES))
 
+    def test_evaluate_both_rejects_invalid_inputs_before_running(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            empty_tracks = root / "tracks"
+            empty_tracks.mkdir()
+            (empty_tracks / "manifest.json").write_text("{}", encoding="utf-8")
+            cases = (
+                (root, ROOT / "config/simulation.json", ROOT / "tracks/train", 0, "repeats"),
+                (root, ROOT / "config/simulation.json", root / "missing-tracks", 1, "track directory"),
+                (root, ROOT / "config/simulation.json", empty_tracks, 1, "no usable track"),
+                (root / "missing-source", ROOT / "config/simulation.json", ROOT / "tracks/train", 1, "source"),
+            )
+            for source, config, tracks, repeats, message in cases:
+                with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                    evaluate_both(source, config, tracks, repeats)
+
     def test_budgeted_env_and_collector_charge_each_lane_once(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             budget = RunBudget.create(Path(directory) / "budget.json", max_runs=1, max_steps_per_run=8)
@@ -121,7 +137,7 @@ class BringYourOwnArchitectureTests(unittest.TestCase):
                 destination.mkdir(parents=True)
                 return destination
 
-            with patch("tools.export_onnx.export_torch_policy", side_effect=fake_export):
+            with patch("racing_event.onnx_export.export_torch_policy", side_effect=fake_export):
                 submission = synapse.save(policy, args.output_dir, args)
             self.assertEqual(submission, output / "submission")
             self.assertTrue((output / "budget.json").is_file())

@@ -8,19 +8,20 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
-from typing import Any
-
-import torch
-from torch import nn
+from typing import TYPE_CHECKING, Any
 
 from racing_event.budget import RunBudget
 from racing_event.budgeted_env import BudgetedEnv
 from racing_event.config import SimulationConfig
 from racing_event.observation import TrainingContract
-from racing_event.ppo import ActorCritic, build_actor_critic
 from racing_event.reward import RewardConfig
 from racing_event.track import TrackGeometry
 from racing_event.vector_env import VectorizedRacingEnv
+
+if TYPE_CHECKING:
+    from torch import nn
+
+    from racing_event.ppo import ActorCritic
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -38,6 +39,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--n-envs", type=int, required=True)
     parser.add_argument("--rollout-length", type=int, required=True)
     parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu", help="Training processor for participant code; the simulator remains CPU-side")
     return parser.parse_args(argv)
 
 
@@ -86,6 +88,11 @@ def save(actor: ActorCritic | nn.Module, output_dir: str | Path, args: argparse.
     if env is None:
         raise ValueError("call synapse.make_env(args) before synapse.save")
     base_env = getattr(env, "env", env)
+    try:
+        import torch  # noqa: F401  # torch is only needed to build/export Torch actors.
+    except ImportError as exc:
+        raise ImportError("synapse.save requires PyTorch; install the 'torch' package to export a Torch actor") from exc
+    from racing_event.ppo import ActorCritic, build_actor_critic
     policy = actor if isinstance(actor, ActorCritic) else build_actor_critic(actor, base_env.observation_size)
     contract = base_env.training_contract
     if base_env.reward_config is not None:
@@ -97,7 +104,7 @@ def save(actor: ActorCritic | nn.Module, output_dir: str | Path, args: argparse.
             reward_config_hash=base_env.reward_config.content_hash,
             reward_sha256=hashlib.sha256(reward_path.read_bytes()).hexdigest(),
         )
-    from tools.export_onnx import export_torch_policy
+    from racing_event.onnx_export import export_torch_policy
     submission = output / "submission"
     export_torch_policy(policy, contract, None, submission, source_kind="synapse")
     shutil.copyfile(args.config, output / "run_config.json")

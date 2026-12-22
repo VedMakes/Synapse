@@ -33,6 +33,7 @@ from tools.participant_ui import (
     build_onnx_package,
     build_live_race_command,
     build_training_command,
+    check_participant_model,
     parse_live_telemetry_line,
     parse_update_line,
     public_maps,
@@ -182,6 +183,25 @@ class ParticipantUiTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "different"):
             build_live_race_command({"participant_a": "same", "participant_b": "same", "artifact_a": str(artifact), "artifact_b": str(artifact)})
 
+    def test_live_race_rejects_invalid_form_values_before_the_live_probe(self) -> None:
+        artifact = ROOT / "artifacts" / "onnx-imitation"
+        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+            base = {
+                "participant_a": "alpha", "participant_b": "beta",
+                "artifact_a": str(artifact), "artifact_b": str(artifact),
+                "race_output": str(Path(directory) / "heat"),
+            }
+            for key, value in (
+                ("race_budget_ms", "0"),
+                ("race_max_steps", "0"),
+                ("race_port", "-1"),
+                ("race_late_policy", "bogus"),
+            ):
+                with self.subTest(key=key), patch.object(ui, "_ready_python") as ready:
+                    with self.assertRaises(ValueError):
+                        build_live_race_command({**base, key: value})
+                    ready.assert_not_called()
+
     @unittest.skipUnless(
         importlib.util.find_spec("onnx") and importlib.util.find_spec("onnxruntime"),
         "optional ONNX packaging checks require requirements-evaluator.lock",
@@ -316,6 +336,53 @@ class ParticipantUiTests(unittest.TestCase):
                     "ray_angles_deg": "-90,0,90.01",
                 })
 
+    def test_invalid_rays_are_rejected_before_the_environment_probe(self) -> None:
+        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+            for form in (
+                {"ray_count": 2, "ray_angles_deg": "-30,0,30"},
+                {"ray_angles_deg": "-90,0,90.01"},
+            ):
+                with self.subTest(form=form), patch.object(ui, "_ready_python") as ready:
+                    with self.assertRaises(ValueError):
+                        build_training_command({"output_dir": directory, **form})
+                    ready.assert_not_called()
+
+    def test_model_check_rejects_invalid_rays_before_the_environment_probe(self) -> None:
+        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+            model = Path(directory) / "model.py"
+            model.write_text("# placeholder model\n")
+            with patch.object(ui, "_ready_python") as ready:
+                with self.assertRaisesRegex(ValueError, "ray_angles_deg"):
+                    check_participant_model({"model": str(model), "ray_angles_deg": "91,0,-90"})
+                ready.assert_not_called()
+
+    def test_model_check_passes_form_rays_to_the_checker_config(self) -> None:
+        captured: dict[str, object] = {}
+
+        def run(command, **_kwargs):
+            captured["command"] = command
+            config_path = Path(command[command.index("--config") + 1])
+            captured["config"] = json.loads(config_path.read_text(encoding="utf-8"))
+            return subprocess.CompletedProcess(
+                command, 0,
+                stdout=json.dumps({
+                    "obs_size": 27, "parameters": 42, "nodes": 3, "latency_ms": 0.5,
+                    "latency_ok": True, "parity_max_abs_diff": 0.0,
+                }),
+                stderr="",
+            )
+
+        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+            model = Path(directory) / "model.py"
+            model.write_text("# placeholder model\n")
+            with patch.object(ui, "_ready_python", return_value=Path(sys.executable)), patch.object(ui.subprocess, "run", side_effect=run):
+                result = check_participant_model({
+                    "model": str(model), "config": "config/simulation.json",
+                    "ray_count": "3", "ray_angles_deg": "-45,0,45",
+                })
+        self.assertEqual(captured["config"]["sensors"]["ray_angles_deg"], [-45.0, 0.0, 45.0])
+        self.assertEqual(result["obs_size"], 27)
+
     def test_ui_does_not_overwrite_an_existing_run_with_new_contract_inputs(self) -> None:
         with tempfile.TemporaryDirectory(dir=ROOT) as directory:
             output_dir = Path(directory).resolve()
@@ -430,6 +497,33 @@ class ParticipantUiTests(unittest.TestCase):
         self.assertEqual(snapshot["state"], "stopped")
         self.assertEqual(snapshot["returncode"], 0)
         self.assertIsNone(snapshot["error"])
+
+    def test_stop_and_wait_continues_a_paused_process_before_terminating(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "terminated"
+            code = (
+                "import pathlib, signal, sys, time\n"
+                "marker = pathlib.Path(sys.argv[1])\n"
+                "def terminate(*_):\n"
+                "    marker.write_text('sigterm')\n"
+                "    sys.exit(0)\n"
+                "signal.signal(signal.SIGTERM, terminate)\n"
+                "print('ready', flush=True)\n"
+                "time.sleep(30)\n"
+            )
+            process = TrainingProcess()
+            process.start_command([sys.executable, "-c", code, str(marker)], kind="training")
+            self.addCleanup(process.stop)
+            wait_for(lambda: "ready" in process.snapshot()["lines"])
+            process.pause()
+            self.assertEqual(process.snapshot()["state"], "paused")
+            ui._stop_and_wait(process, timeout=5.0)
+            snapshot = process.snapshot()
+            marker_text = marker.read_text()
+        self.assertFalse(snapshot["running"])
+        self.assertEqual(snapshot["state"], "stopped")
+        # A stopped process only handles SIGTERM after SIGCONT; SIGKILL would leave no marker.
+        self.assertEqual(marker_text, "sigterm")
 
     def test_stale_output_and_completion_cannot_change_new_process(self) -> None:
         process = TrainingProcess()
@@ -776,6 +870,49 @@ class ParticipantUiApiTests(unittest.TestCase):
         self.assertEqual(code, 403)
         code, _, _ = self.request("/api/stop", headers={"Origin": f"http://127.0.0.1:{self.server.server_port}"})
         self.assertEqual(code, 200)
+
+    def test_report_endpoint_serves_regular_files_only_within_a_size_limit(self) -> None:
+        output = self.root / "report-run"
+        output.mkdir()
+        report = output / "training_report.md"
+        report.write_text("# Participant report\n")
+        status, headers, body = self.request(f"/api/report?output_dir={output}", method="GET")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"# Participant report\n")
+        self.assertEqual(headers["X-Frame-Options"], "DENY")
+        self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+
+        with tempfile.TemporaryDirectory() as outside:
+            secret = Path(outside) / "secret.md"
+            secret.write_text("secret")
+            report.unlink()
+            report.symlink_to(secret)
+            status, _, body = self.request(f"/api/report?output_dir={output}", method="GET")
+            self.assertEqual(status, 400, body)
+            self.assertNotIn(b"secret", body)
+
+        report.unlink()
+        if hasattr(os, "mkfifo"):
+            os.mkfifo(report)
+            status, _, body = self.request(f"/api/report?output_dir={output}", method="GET")
+            self.assertEqual(status, 400, body)
+            report.unlink()
+        report.write_bytes(b"x" * (ui.MAX_REPORT_BYTES + 1))
+        status, _, body = self.request(f"/api/report?output_dir={output}", method="GET")
+        self.assertEqual(status, 413, body)
+
+        report.write_text("# small again\n")
+        status, _, body = self.request(f"/api/report?output_dir={output}", method="GET")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"# small again\n")
+
+    def test_html_and_json_responses_cannot_be_framed(self) -> None:
+        for path in ("/", "/api/status"):
+            with self.subTest(path=path):
+                status, headers, _ = self.request(path, method="GET")
+                self.assertEqual(status, 200)
+                self.assertEqual(headers["X-Frame-Options"], "DENY")
+                self.assertEqual(headers["Content-Security-Policy"], "frame-ancestors 'none'")
 
     def test_watch_and_start_are_serialized_and_duplicates_rejected(self) -> None:
         entered, release = Event(), Event()

@@ -15,7 +15,7 @@ from typing import Any
 
 import numpy as np
 
-from .model_artifact import _load_json, _require_hash
+from .model_artifact import _load_json_bytes, _require_hash
 from .observation import TrainingContract
 
 FORMAT = "synapse_onnx_policy"
@@ -50,8 +50,10 @@ def validate_model(raw: bytes, observation_size: int) -> Any:
         raise ValueError("ONNX model exceeds byte limit")
     model = onnx.load_model_from_string(raw)
     graph = model.graph
-    if model.ir_version > 10 or model.functions or model.training_info or graph.sparse_initializer:
-        raise ValueError("ONNX functions/training/sparse data or newer IR are unsupported")
+    if model.ir_version != 10:
+        raise ValueError("ONNX IR version must be 10")
+    if model.functions or model.training_info or graph.sparse_initializer:
+        raise ValueError("ONNX functions/training/sparse data are unsupported")
     if [(op.domain, op.version) for op in model.opset_import] != [("", OPSET)]:
         raise ValueError("ONNX requires only standard opset 17")
     if len(graph.input) != 1 or len(graph.output) != 1 or not 1 <= len(graph.node) <= MAX_NODES:
@@ -137,7 +139,10 @@ def load_onnx_artifact(path: str | Path) -> OnnxPolicyArtifact:
     import onnxruntime as ort
 
     root = Path(path)
-    if root.is_symlink() or not root.is_dir() or {p.name for p in root.iterdir()} != FILES:
+    if root.is_symlink():
+        raise ValueError("ONNX artifact path must be a real directory")
+    root = root.resolve()
+    if not root.is_dir() or {p.name for p in root.iterdir()} != FILES:
         raise ValueError("ONNX artifact requires exactly manifest.json, training_contract.json, model.onnx")
     contents = {}
     for name in sorted(FILES):
@@ -150,7 +155,7 @@ def load_onnx_artifact(path: str | Path) -> OnnxPolicyArtifact:
         if len(raw) > limit:
             raise ValueError("ONNX artifact file exceeds limit")
         contents[name] = raw
-    manifest = _load_json(root / "manifest.json")
+    manifest = _load_json_bytes(contents["manifest.json"], "manifest.json")
     keys = {"format", "format_version", "profile", "environment_code_hash", "model_sha256", "training_contract_sha256"}
     optional = {"source_kind", "provenance"}
     if not keys.issubset(manifest) or set(manifest) - keys - optional or manifest["format"] != FORMAT or type(manifest["format_version"]) is not int or manifest["format_version"] != 1:
@@ -164,15 +169,15 @@ def load_onnx_artifact(path: str | Path) -> OnnxPolicyArtifact:
         if hashlib.sha256(contents[file]).hexdigest() != _require_hash(manifest[field], field):
             raise ValueError(f"ONNX artifact hash mismatch: {file}")
     # Reject ONNX-side normalizers and unbounded observation declarations before
-    # TrainingContract.load can construct NumPy arrays from untrusted JSON.
-    contract_data = _load_json(root / "training_contract.json")
+    # TrainingContract.from_dict can construct NumPy arrays from untrusted JSON.
+    contract_data = _load_json_bytes(contents["training_contract.json"], "training_contract.json")
     observation_data = contract_data.get("observation")
     fields = observation_data.get("fields") if isinstance(observation_data, dict) else None
     trainer_data = contract_data.get("trainer")
     if (not isinstance(fields, list) or not 1 <= len(fields) <= 256
             or not isinstance(trainer_data, dict) or trainer_data.get("normalizer") is not None):
         raise ValueError("ONNX contract must have a bounded observation and no separate normalizer")
-    contract, normalizer = TrainingContract.load(root / "training_contract.json")
+    contract, normalizer = TrainingContract.from_dict(contract_data)
     if normalizer is not None or contract_data != contract.to_dict():
         raise ValueError("ONNX contract must be canonical with preprocessing embedded, not a separate normalizer")
     if not 1 <= contract.observation.size <= 256 or not contract.track_ids or len(contract.track_ids) != len(contract.track_hashes):

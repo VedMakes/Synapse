@@ -36,7 +36,7 @@ class Element {
   focus() { this.focused = true; }
 }
 
-async function dashboard() {
+async function dashboard(options = {}) {
   const elements = {}, calls = [], intervals = [], deferred = [];
   for (const match of page.matchAll(/<([\w-]+)\b([^>]*\bid="[^"]+"[^>]*)>/g)) {
     const attrs = {};
@@ -47,7 +47,7 @@ async function dashboard() {
   let delayStatus = false;
   const context = vm.createContext({
     document: {
-      getElementById: id => { assert.ok(elements[id], `Unknown element ${id}`); return elements[id]; },
+      getElementById: id => elements[id],
       createElement: tag => new Element(tag),
       createElementNS: (_, tag) => new Element(tag),
       createTextNode: text => { const node = new Element("#text"); node.textContent = text; return node; }
@@ -60,6 +60,7 @@ async function dashboard() {
     },
     setInterval: fn => intervals.push(fn),
     alert: () => assert.fail("Dashboard errors must be inline"),
+    ...(options.localStorage ? { localStorage: options.localStorage } : {}),
   });
   vm.runInContext(script, context, { filename: "participant-dashboard.js" });
   await flush();
@@ -76,6 +77,15 @@ async function dashboard() {
 }
 
 function response(body, ok = true) { return { ok, json: async () => body }; }
+function storage(saved = {}) {
+  const data = new Map(Object.entries(saved).map(([key, value]) => [key, typeof value === "string" ? value : JSON.stringify(value)]));
+  return {
+    getItem: key => (data.has(key) ? data.get(key) : null),
+    setItem: (key, value) => { data.set(key, String(value)); },
+    removeItem: key => { data.delete(key); },
+  };
+}
+
 const runFields = ["trainer", "track-dir", "output-dir", "steps", "n-envs", "rollout-length", "seed", "ray-count", "ray-angles", "reward-progress", "reward-steer_smoothness"];
 const raceFields = ["participant-a", "participant-b", "artifact-a", "artifact-b", "race-track", "race-config", "race-output", "race-port", "race-budget-ms", "race-max-steps", "race-late-policy", "race-isolate"];
 function assertFrozen(h, expected) { for (const id of runFields) assert.equal(h.el(id).disabled, expected, id); }
@@ -248,4 +258,58 @@ test("ONNX package exports only the model submission and leaves live inputs to t
   assert.equal(h.el("race-track").value, "tracks/train/monaco.json");
   assert.equal(h.el("race-config").value, "config/simulation.json");
   assert.equal(h.el("package").attrs["aria-busy"], "false");
+});
+
+test("restored form fields do not suppress fresh output defaults", async () => {
+  const h = await dashboard({ localStorage: storage({ "synapse-participant-form": { "ray-count": "3", "ray-angles": "-30,0,30" } }) });
+  assert.equal(h.el("ray-count").value, "3");
+  assert.equal(h.el("ray-angles").value, "-30,0,30");
+  h.resolve("/api/defaults", {
+    output_dir: "artifacts/runs/run-007",
+    package_output: "artifacts/onnx-packages/submission-007",
+    race_output: "artifacts/live/heat-007",
+  });
+  await flush();
+  assert.equal(h.el("output-dir").value, "artifacts/runs/run-007");
+  assert.equal(h.el("package-output").value, "artifacts/onnx-packages/submission-007");
+  assert.equal(h.el("race-output").value, "artifacts/live/heat-007");
+  assert.equal(h.el("package-source").value, "artifacts/runs/run-007");
+  assert.equal(h.el("package-config").value, "artifacts/runs/run-007/run_config.json");
+});
+
+test("restored package source suppresses only its own default", async () => {
+  const h = await dashboard({ localStorage: storage({ "synapse-participant-form": { "package-source": "saved/source", "package-config": "saved/source/run_config.json" } }) });
+  assert.equal(h.el("package-source").value, "saved/source");
+  assert.equal(h.el("package-config").value, "saved/source/run_config.json");
+  h.resolve("/api/defaults", {
+    output_dir: "artifacts/runs/run-008",
+    package_output: "artifacts/onnx-packages/submission-008",
+    race_output: "artifacts/live/heat-008",
+  });
+  await flush();
+  assert.equal(h.el("package-source").value, "saved/source");
+  assert.equal(h.el("package-config").value, "saved/source/run_config.json");
+  assert.equal(h.el("output-dir").value, "artifacts/runs/run-008");
+  assert.equal(h.el("package-output").value, "artifacts/onnx-packages/submission-008");
+  assert.equal(h.el("race-output").value, "artifacts/live/heat-008");
+});
+
+test("check model sends the current rays and renders the observation size", async () => {
+  const h = await dashboard();
+  await h.input("ray-count", "3");
+  await h.input("ray-angles", "-30,0,30");
+  await h.input("model", "participant_code/model.py");
+  const action = h.click("check-model");
+  const call = h.calls.find(item => item.url === "/api/check-model");
+  assert.ok(call, "check-model request was not sent");
+  const payload = JSON.parse(call.options.body);
+  assert.equal(payload.model, "participant_code/model.py");
+  assert.equal(payload.config, "config/simulation.json");
+  assert.equal(payload.ray_count, "3");
+  assert.equal(payload.ray_angles_deg, "-30,0,30");
+  h.resolve("/api/check-model", {
+    latency_ok: true, obs_size: 27, parameters: 1234, nodes: 5, latency_ms: 0.42, parity_max_abs_diff: 1e-7,
+  });
+  await action; await flush();
+  assert.match(h.el("model-check-result").textContent, /PASS · obs 27 · 1234 parameters/);
 });

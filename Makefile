@@ -23,7 +23,7 @@ participant-setup:
 	python3.11 tools/setup_participant.py
 
 participant-smoke:
-	$(PYTHON) tools/train_participant.py --steps 256 --budget-steps 10000 --output-dir artifacts/runs/run-001
+	RUN_DIR="$(RUN_DIR)"; test -n "$$RUN_DIR" || RUN_DIR=$$($(PYTHON) -c 'from tools.participant_ui import default_paths; print(default_paths()["output_dir"])'); $(PYTHON) tools/train_participant.py --steps 256 --budget-steps 10000 --output-dir "$$RUN_DIR"
 
 participant-ui:
 	$(PYTHON) tools/participant_ui.py
@@ -33,6 +33,7 @@ ui-browser-check:
 	$(PYTHON) tools/check_ui_browser.py
 
 check-model:
+	@test -n "$(MODEL)" || (echo "MODEL is required: make check-model MODEL=path/to/model.onnx" >&2; exit 2)
 	$(PYTHON) tools/check_model.py $(MODEL)
 
 first-run:
@@ -45,6 +46,7 @@ evaluate-participant:
 	$(PYTHON) tools/evaluate_participant.py --artifact-dir submission --track tracks/train/monaco.json --config config/simulation.json --repeats 2
 
 evaluate-both:
+	@test -n "$(SOURCE)" || (echo "SOURCE is required: make evaluate-both SOURCE=path/to/run-or-artifact" >&2; exit 2)
 	$(PYTHON) tools/evaluate_both.py --source $(SOURCE)
 
 # Pass CLI options with: make onnx-race ARGS='--entrant team-a submission-a ...'

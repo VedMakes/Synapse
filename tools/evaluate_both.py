@@ -21,7 +21,36 @@ from racing_event.vector_env import VectorizedRacingEnv
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _track_paths(track_dir: Path) -> list[Path]:
+    if not track_dir.is_dir():
+        raise ValueError(f"track directory does not exist: {track_dir}")
+    paths = [path for path in sorted(track_dir.glob("*.json")) if path.name != "manifest.json" and path.is_file()]
+    if not paths:
+        raise ValueError(f"track directory contains no usable track JSON files (excluding manifest.json): {track_dir}")
+    return paths
+
+
+def _validate_output(output: Path, source: Path, config_path: Path, track_dir: Path) -> None:
+    target = Path(output).expanduser().resolve()
+    if target.is_dir():
+        raise ValueError(f"--output must be a file path, not a directory: {output}")
+    for label, path in (("source", source), ("config", config_path), ("track directory", track_dir)):
+        candidate = Path(path).expanduser().resolve()
+        if target == candidate or candidate in target.parents:
+            raise ValueError(f"--output must not overwrite or be inside the {label}: {path}")
+
+
 def evaluate_both(source: Path, config_path: Path, track_dir: Path, repeats: int) -> dict[str, object]:
+    if repeats <= 0:
+        raise ValueError("repeats must be positive")
+    source, config_path, track_dir = Path(source), Path(config_path), Path(track_dir)
+    if not source.exists():
+        raise ValueError(f"source does not exist: {source}")
+    if not source.is_dir():
+        raise ValueError(f"source must be a run or artifact directory: {source}")
+    if not config_path.is_file():
+        raise ValueError(f"config file does not exist: {config_path}")
+    track_paths = _track_paths(track_dir)
     config = SimulationConfig.from_file(config_path)
     reference = all((source / name).is_file() for name in ("policy.pt", "policy.json", "training_contract.json"))
     artifact = None
@@ -44,9 +73,7 @@ def evaluate_both(source: Path, config_path: Path, track_dir: Path, repeats: int
         artifact = load_submission(source)
         contract = artifact.contract
     results = []
-    for path in sorted(track_dir.glob("*.json")):
-        if path.name == "manifest.json":
-            continue
+    for path in track_paths:
         track = TrackGeometry.from_file(path)
         env = VectorizedRacingEnv(track, config, reward=None, n_envs=1)
         if reference:
@@ -69,6 +96,8 @@ def main() -> None:
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     try:
+        if args.output is not None:
+            _validate_output(args.output, args.source, args.config, args.track_dir)
         result = evaluate_both(args.source, args.config, args.track_dir, args.repeats)
     except (OSError, ValueError, RuntimeError, ImportError) as exc:
         parser.exit(2, f"both-map evaluation failed: {exc}\n")

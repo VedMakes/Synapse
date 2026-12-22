@@ -100,7 +100,9 @@ Run:
 python3.11 tools/setup_participant.py
 ```
 
-This creates `.venv/` and installs the locked CPU dependencies. A GPU is not
+This creates `.venv/` and installs the locked CPU dependencies. It also installs
+the optional evaluator and live dependencies (`requirements-evaluator.lock`,
+`requirements-live.lock`) when those files are present. A GPU is not
 required. The training UI has a separate CUDA processor option and checks GPU
 readiness when selected. If setup succeeds, check the environment with:
 
@@ -574,13 +576,14 @@ The starter reward file is:
     "crash": -10.0,
     "stuck": -8.0,
     "lap_complete": 20.0,
+    "checkpoint": 1.0,
     "time": -0.15,
     "steer_smoothness": -0.05
   }
 }
 ```
 
-Plain-English meanings:
+Plain-English meanings of the ten signals:
 
 | Signal | Meaning | Typical symptom when too weak |
 |---|---|---|
@@ -591,6 +594,7 @@ Plain-English meanings:
 | `crash` | Penalty for a crash/contact event. | The car repeatedly hits barriers. |
 | `stuck` | Penalty for failing to move. | The car sits at the start. |
 | `lap_complete` | Bonus when the episode completes its lap target. | The car gives up before a lap. |
+| `checkpoint` | Progress milestone bonus per new zone (one-time per zone, 16 zones per lap). | The car has no extra incentive to reach the next zone. |
 | `time` | Small pressure against wasting time. | The car drives safely but never commits. |
 | `steer_smoothness` | Penalty for abrupt steering changes. | The car oscillates left/right. |
 
@@ -689,18 +693,17 @@ it never runs the environment itself.
 After a dashboard training run:
 
 1. Keep **Output directory** set to the exact run directory.
-2. Choose **Training run · latest saved actor** for either the bundled actor
-   or a custom `model.py` actor.
-3. Choose `Monaco` or `Spa`.
-4. Choose **Pygame** for a local window or **Browser** for a browser replay.
-5. Click **Build / watch replay**.
-6. Use **Open browser fallback** or **Download replay JSON** if the machine has
-   no desktop display.
+2. Wait for the first background evaluation to finish. Until then the button
+   reports that no replay is saved yet.
+3. Click **Play best replay**.
+4. Watch the drive in the **Best saved drive** panel, or use **Open in a new
+   tab** to view it in the browser.
 
-The selected run must contain `run_config.json`. This file records the actual
-ray order and other settings. The dashboard refuses to guess a default when it
-is missing. You can watch or evaluate a custom actor directly from its training
-run; ONNX packaging is not required for local iteration.
+The replay is the best deterministic evaluation captured during training, saved
+as `best_replay.json` in the run folder. The adjacent `best_replay_summary.json`
+records the captured update and result. It is for inspection only: it does not
+select or replace the trained policy, and ONNX packaging is not required to
+watch it.
 
 ### 8.2 Command-line replay for a reference run
 
@@ -786,7 +789,9 @@ better.
 ## 10. Export ONNX
 
 The live interface uses ONNX, not a trainer script and not a raw Torch
-checkpoint. Install the optional evaluator dependencies once:
+checkpoint. Setup normally installs the optional evaluator dependencies
+(`requirements-evaluator.lock`). If setup skipped them, install them once
+manually:
 
 ```bash
 .venv/bin/python -m pip install -r requirements-evaluator.lock
@@ -909,7 +914,8 @@ advances physics, and records the result.
 
 ### 12.1 Direct live runner
 
-Install live dependencies:
+Setup normally installs the live dependencies (`requirements-live.lock`). If
+setup skipped them, install them once manually:
 
 ```bash
 .venv/bin/python -m pip install -r requirements-live.lock
@@ -1061,8 +1067,9 @@ Pass a folder, not a single file:
 --track-dir tracks/train
 ```
 
-For one map, create a folder and copy the JSON map into it as shown in
-section 4.2.
+For training, always pass `tracks/train`, which contains every public map. A
+single-map folder is only for replay or evaluation after training, for example
+`--track tracks/train/monaco.json`.
 
 ### “saved run_config.json is required”
 
@@ -1154,10 +1161,6 @@ run it in the model-only isolated worker.
   bounds, artifacts, and normalization.
 - [`docs/submission_runtime.md`](docs/submission_runtime.md) — ONNX graph
   profile, package contents, trusted preview, and isolated evaluation.
-- [`docs/replay_contract.md`](docs/replay_contract.md) — replay validation and
-  renderer boundary.
-- [`docs/track_sources.md`](docs/track_sources.md) — Monaco/Spa provenance and
-  deterministic map transformation.
 
 When in doubt, first run the smallest command that exercises the part you are
 changing. A 256-step training run, one replay, and a short live heat usually

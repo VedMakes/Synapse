@@ -17,13 +17,28 @@ if __package__ in (None, ""):
 
 from racing_event.evaluation import evaluate_policy, validate_evaluation_contract
 from racing_event.observation import TrainingContract
-from racing_event.ppo import FixedMLPActorCritic
 from racing_event.config import SimulationConfig
 from racing_event.track import TrackGeometry
 from racing_event.vector_env import VectorizedRacingEnv
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_actor_critic():
+    """Import the PyTorch-backed reference policy only when it is needed."""
+    try:
+        from racing_event.ppo import FixedMLPActorCritic
+    except ImportError as exc:
+        print(
+            "evaluate_policy requires PyTorch for the reference PPO policy.\n"
+            "Install the evaluator environment with `python3.11 tools/setup_participant.py` "
+            "(see requirements-evaluator.lock); PyTorch itself is pinned in requirements.lock.\n"
+            f"Missing dependency: {exc}",
+            file=sys.stderr,
+        )
+        raise SystemExit(2) from None
+    return FixedMLPActorCritic
 
 
 def parse_args() -> argparse.Namespace:
@@ -42,7 +57,7 @@ def parse_args() -> argparse.Namespace:
 def evaluate(args: argparse.Namespace) -> dict[str, object]:
     if args.repeats <= 0:
         raise ValueError("repeats must be positive")
-    policy, metadata = FixedMLPActorCritic.load_artifact(args.weights, args.metadata)
+    policy, metadata = _load_actor_critic().load_artifact(args.weights, args.metadata)
     contract, normalizer = TrainingContract.load(args.contract)
     config = SimulationConfig.from_file(args.config)
     track = TrackGeometry.from_file(args.track)

@@ -68,6 +68,27 @@ class TrackGeometryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "content_hash is mandatory"):
             TrackGeometry.from_file(path)
 
+    def test_unsafe_track_ids_are_rejected(self) -> None:
+        for bad_id in (
+            "../escape",
+            "nested/track",
+            "nested\\track",
+            ".hidden",
+            "-leading-dash",
+            "track\nname",
+            "track\x00name",
+            "a..b",
+            "x" * 65,
+        ):
+            with self.subTest(track_id=bad_id):
+                data = self._data(FIXTURES[0])
+                meta = data["meta"]
+                assert isinstance(meta, dict)
+                meta["id"] = bad_id
+                path = self._write_data(data)
+                with self.assertRaisesRegex(ValueError, "meta.id"):
+                    TrackGeometry.from_file(path)
+
     def test_invalid_schema_finite_and_arclength_are_rejected(self) -> None:
         schema = self._data(FIXTURES[0])
         schema["version"] = "9.0"
