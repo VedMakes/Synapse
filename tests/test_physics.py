@@ -55,9 +55,9 @@ class PhysicsTests(unittest.TestCase):
         braking = step_car(state, np.asarray([1.0, -1.0]), config, 1.0 / 30.0)
         self.assertLess(abs(braking.yaw_rate), abs(coasting.yaw_rate))
 
-    def test_full_throttle_in_a_corner_slides_and_countersteer_catches_it(self) -> None:
+    def test_full_throttle_in_a_slow_corner_slides_and_countersteer_catches_it(self) -> None:
         config = CarConfig()
-        state = CarState(0.0, 0.0, 0.0, speed=20.0)
+        state = CarState(0.0, 0.0, 0.0, speed=15.0)
         for _ in range(45):
             state = step_car(state, [0.4, 1.0], config, DT)
         self.assertGreater(abs(slide_angle(state)), math.radians(15))

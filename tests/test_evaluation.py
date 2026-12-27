@@ -82,7 +82,7 @@ class EvaluationTests(unittest.TestCase):
         result = evaluate_policy(self.make_env(), ZeroPolicy(), max_steps=3)
         # Deterministic snapshot including reward; checkpoint reward is only awarded on
         # forward progress, so the first step earns none.
-        self.assertEqual(result.trajectory_hash, "ac1963ac32cc6cd1e8aae106c52680cb71021f2e71f6c083aa5b706cb6d68d28")
+        self.assertEqual(result.trajectory_hash, "65a77ccca26bd5c61d08813fcc04b7a740dc4dfad335103060b2a9cfbc0ef2b3")
         audit = result.to_dict()["diagnostics"]
         self.assertEqual(audit["stalled_steps"], 3)
         self.assertEqual(audit["max_contiguous_stalled_steps"], 3)

@@ -11,7 +11,7 @@
     "max_brake_mps2": 18.0,
     "drag_mps2_per_mps2": 0.0008,
     "peak_lateral_accel_mps2": 18.0,
-    "downforce_mps2_per_mps2": 0.006,
+    "downforce_mps2_per_mps2": 0.009,
     "peak_slip_rad": 0.12,
     "slide_grip_factor": 0.8,
     "runoff_grip_factor": 0.55,

@@ -1,6 +1,6 @@
 {
   "environment": {
-    "config_hash": "9fea5978e0bae1c213ece8be65d801f1b1da758dec7659982007503ec2f33019",
+    "config_hash": "4026373b149f6c3b7fbf129aec60f873a07122aa58188a62490630b44c4af998",
     "observation_size": 23,
     "ray_angles_deg": [
       0.0,

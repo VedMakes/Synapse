@@ -58,7 +58,7 @@ class CarConfig:
     max_brake_mps2: float = 18.0
     drag_mps2_per_mps2: float = 0.0008
     peak_lateral_accel_mps2: float = 18.0
-    downforce_mps2_per_mps2: float = 0.006
+    downforce_mps2_per_mps2: float = 0.009
     peak_slip_rad: float = 0.12
     slide_grip_factor: float = 0.8
     runoff_grip_factor: float = 0.55

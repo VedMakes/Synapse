@@ -418,7 +418,7 @@ A race lasts up to 240 seconds. The house drivers lap Monaco in
 about two minutes and Spa in about three, so braking for corners matters more than holding the throttle.
 
 The car can slide. Its tyres share their grip between turning, driving and
-braking, so full throttle in a slow or medium-speed corner swings the tail out;
+braking, so full throttle in a slow corner swings the tail out;
 steer into the slide and ease off to catch it. Downforce adds grip with speed,
 and grass both cuts grip and drags the car down. The `car` section of
 `config/simulation.json` holds these settings. To feel them yourself, use the
