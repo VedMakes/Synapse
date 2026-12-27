@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { Keyboard } from './keyboard.js';
 import { carAt, hitsBarrier, isOffTrack, stepCar } from './physics.js';
 import { Progress, lapTime, lerp, lerpAngle } from './playback.js';
+import { Recorder } from './recorder.js';
 import { Road } from './road.js';
 import { buildF1CarModel, buildTrackScene, createStage, disposeScene, placeOnRoad, poseCar } from './scene.js';
 
@@ -25,6 +26,7 @@ const $ = (id) => document.getElementById(id);
 const stage = createStage($('view'));
 const clock = new THREE.Clock();
 const keyboard = new Keyboard();
+const recorder = new Recorder();
 const model = buildF1CarModel('#ffd23f', '#17130a', '1');
 const skids = new THREE.InstancedMesh(
   new THREE.PlaneGeometry(0.3, 0.9).rotateX(-Math.PI / 2),
@@ -37,6 +39,8 @@ stage.scene.add(model, skids);
 const game = await (await fetch('game.json')).json();
 const dt = 1 / game.config.tick_hz;
 let car = { ...game.config.car };
+// Models race the standard car, so only driving that car can teach them.
+const isStandard = () => Object.keys(TUNABLE).every((key) => car[key] === game.config.car[key]);
 let drive = null;
 let scenery = null;
 
@@ -70,6 +74,7 @@ function restart() {
   progress.update('me', state.x, state.y);
   drive = { track, road, state, previous: state, progress, laps: 0, lapTicks: 0, last: null, pending: 0, off: false, placed: false };
   keyboard.release();
+  recorder.start(track);
   skids.count = 0;
   drive.marks = 0;
   showLaps();
@@ -88,10 +93,14 @@ function openTrack() {
 function tick() {
   const { track, road, state } = drive;
   drive.previous = state;
-  drive.state = stepCar(state, keyboard.action(state, car, dt), car, dt, drive.off, road.at(state.x, state.y).slope);
+  const action = keyboard.action(state, car, dt);
+  if (isStandard()) recorder.add(state, action);
+  drive.state = stepCar(state, action, car, dt, drive.off, road.at(state.x, state.y).slope);
   drive.lapTicks += 1;
   if (hitsBarrier(track, drive.state, car)) {
     notify('Into the wall!');
+    recorder.crash();
+    recorder.start(track);
     drive.state = placeCar(road, drive.state.x, drive.state.y);
     drive.previous = drive.state;
     keyboard.steering = 0;
@@ -160,6 +169,7 @@ function draw(seconds) {
   drive.placed = true;
 
   $('clock').textContent = lapTime(drive.lapTicks * dt);
+  $('recorded').textContent = isStandard() ? `Recorded ${lapTime(recorder.ticks * dt)}` : 'Not recording: reset the car first.';
   $('speed').textContent = `${Math.round(speed * 3.6)} km/h${drive.off ? ', off track' : ''}`;
 }
 
@@ -171,6 +181,7 @@ function showTuning() {
     slider.value = car[key];
     value.textContent = car[key];
     slider.addEventListener('input', () => {
+      if (isStandard()) recorder.start(drive.track);
       car[key] = Number(slider.value);
       value.textContent = slider.value;
     });
@@ -193,6 +204,14 @@ $('track').addEventListener('change', openTrack);
 $('defaults').addEventListener('click', () => {
   car = { ...game.config.car };
   showTuning();
+});
+$('save').addEventListener('click', () => {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(recorder.export(game.config))], { type: 'application/json' }));
+  Object.assign(document.createElement('a'), { href: url, download: 'synapse-driving.json' }).click();
+  URL.revokeObjectURL(url);
+});
+addEventListener('beforeunload', (event) => {
+  if (!recorder.saved) event.preventDefault();
 });
 $('copy').addEventListener('click', async () => {
   const settings = JSON.stringify(Object.fromEntries(Object.keys(TUNABLE).map((key) => [key, car[key]])), null, 2);

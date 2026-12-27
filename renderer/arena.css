@@ -121,7 +121,7 @@ li .detail { color: var(--muted); font-variant-numeric: tabular-nums; }
 a { color: var(--accent); }
 #join > a { display: block; margin-top: 12px; text-align: center; }
 #laps { min-height: 1.5em; color: var(--muted); font-variant-numeric: tabular-nums; }
-#help { margin: 10px 0; color: var(--muted); font-size: 0.9rem; }
+#help, #recorded { margin: 10px 0; color: var(--muted); font-size: 0.9rem; }
 details { margin-bottom: 10px; }
 summary { cursor: pointer; }
 #tuning { max-height: 45vh; margin: 8px 0; overflow: auto; }
