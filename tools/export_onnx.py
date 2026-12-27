@@ -2,13 +2,9 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
-import os
 from pathlib import Path
-import shutil
 import sys
-import tempfile
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -16,15 +12,12 @@ if __package__ in (None, ""):
 import numpy as np
 from racing_event.model_artifact import load_participant_artifact
 from racing_event.observation import TrainingContract
-from racing_event.onnx_artifact import FORMAT, load_onnx_artifact
-from racing_event.onnx_export import export_torch_policy
+from racing_event.onnx_export import export_torch_policy, write_onnx_package
 from racing_event.trajectory import engine_code_hash
 from racing_event.participant_model import build_policy_from_model, load_policy_state
 
 
 def export(source: Path, output: Path, *, reference: bool = False, model: Path | None = None) -> Path:
-    if output.exists() or output.is_symlink():
-        raise ValueError("ONNX output must be a new directory")
     if reference:
         contract, normalizer = TrainingContract.load(source / "training_contract.json")
         metadata = json.loads((source / "policy.json").read_text(encoding="utf-8"))
@@ -55,8 +48,6 @@ def export_layers(layers, contract: TrainingContract, output: Path, *, mean=None
     """Write dense ``(weights, bias, activation)`` layers as an ONNX package."""
     from onnx import helper as h, numpy_helper as nh
 
-    if output.exists() or output.is_symlink():
-        raise ValueError("ONNX output must be a new directory")
     nodes, initializers = [], []
 
     def constant(name, value):
@@ -94,21 +85,7 @@ def export_layers(layers, contract: TrainingContract, output: Path, *, mean=None
     graph = h.make_graph(nodes, "participant_policy", [h.make_tensor_value_info("observations", 1, [1, contract.observation.size])],
                          [h.make_tensor_value_info("actions", 1, [1, 2])], initializer=initializers)
     model = h.make_model(graph, opset_imports=[h.make_opsetid("", 17)], ir_version=10)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    temporary = Path(tempfile.mkdtemp(prefix=".onnx-", dir=output.parent))
-    try:
-        (temporary / "model.onnx").write_bytes(model.SerializeToString())
-        contract.save(temporary / "training_contract.json")
-        manifest = {"format": FORMAT, "format_version": 1, "profile": "static_vector_cpu_opset17_v1", "environment_code_hash": engine_code_hash(), "source_kind": "synapse"}
-        for name, key in (("model.onnx", "model_sha256"), ("training_contract.json", "training_contract_sha256")):
-            manifest[key] = hashlib.sha256((temporary / name).read_bytes()).hexdigest()
-        (temporary / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
-        load_onnx_artifact(temporary)
-        os.rename(temporary, output)
-    finally:
-        if temporary.exists():
-            shutil.rmtree(temporary)
-    return output
+    return write_onnx_package(model.SerializeToString(), contract, output)
 
 
 def main():

@@ -14,66 +14,34 @@ import tempfile
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-import numpy as np
-
 from racing_event.arena import ARENA_PATH, Arena, Package, read_package, serve_arena
 from racing_event.arena_host import host_races, measure_step_ms
 from racing_event.config import SimulationConfig
-from racing_event.observation import TrainingContract, build_observation_schema
+from racing_event.observation import TrainingContract
+from racing_event.onnx_export import write_onnx_package
 from racing_event.track import TrackGeometry
-from tools.export_onnx import export_layers
 
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "config" / "simulation.json"
 TRACKS = ROOT / "tracks" / "train"
-HOUSE_DRIVERS = ROOT / "config" / "house_drivers.json"
+HOUSE_DRIVERS = ROOT / "config" / "house_drivers"
 WORKER_IMAGE = "synapse-evaluator:v1"
 
 
-def house_layers(driver: dict[str, dict[str, float]], fields: tuple[str, ...]) -> list[tuple]:
-    """Turn a driver's named gains into dense layers.
-
-    Each action is ``tanh(bias + sum(gain * input))``, where an input is an
-    observation field or its magnitude, written ``|field|``.
-    """
-
-    size = len(fields)
-    linear, magnitude = np.zeros((2, size)), np.zeros((2, size))
-    bias = np.zeros(2)
-    for row, action in enumerate(("steering", "throttle_brake")):
-        for name, gain in driver[action].items():
-            if name == "bias":
-                bias[row] = gain
-            elif name.startswith("|"):
-                magnitude[row, fields.index(name.strip("|"))] = gain
-            else:
-                linear[row, fields.index(name)] = gain
-    # relu(x) - relu(-x) is x and relu(x) + relu(-x) is |x|.
-    split = np.concatenate((np.eye(size), -np.eye(size)))
-    mix = np.concatenate((linear + magnitude, magnitude - linear), axis=1)
-    return [
-        (split.astype(np.float32), np.zeros(2 * size, dtype=np.float32), "relu"),
-        (mix.astype(np.float32), bias.astype(np.float32), "tanh"),
-    ]
-
-
-def build_house_packages(path: Path, config: SimulationConfig, tracks: list[TrackGeometry]) -> dict[str, Package]:
-    """Export the house drivers for the current engine, so they never go stale."""
+def build_house_packages(directory: Path, config: SimulationConfig, tracks: list[TrackGeometry]) -> dict[str, Package]:
+    """Package every ``<name>.onnx`` model for the current engine, so house drivers never go stale."""
 
     contract = TrainingContract.for_config(
         config,
         track_ids=tuple(track.track_id for track in tracks),
         track_hashes=tuple(track.content_hash for track in tracks),
     )
-    fields = build_observation_schema(config).names
-    packages = {}
-    with tempfile.TemporaryDirectory(prefix="synapse-house-") as directory:
-        for index, (name, driver) in enumerate(json.loads(path.read_text(encoding="utf-8")).items()):
-            packages[name] = read_package(
-                export_layers(house_layers(driver, fields), contract, Path(directory) / str(index))
-            )
-    return packages
+    with tempfile.TemporaryDirectory(prefix="synapse-house-") as temporary:
+        return {
+            path.stem: read_package(write_onnx_package(path.read_bytes(), contract, Path(temporary) / path.stem))
+            for path in sorted(directory.glob("*.onnx"))
+        }
 
 
 def serve(args: argparse.Namespace) -> None:
@@ -120,7 +88,7 @@ def main() -> None:
     server = commands.add_parser("serve", help="run rooms, matchmaking and the game page")
     server.add_argument("--bind", default="127.0.0.1", help="address to listen on; 0.0.0.0 accepts other computers")
     server.add_argument("--port", type=int, default=8770)
-    server.add_argument("--house", type=Path, default=HOUSE_DRIVERS, help="house driver gains")
+    server.add_argument("--house", type=Path, default=HOUSE_DRIVERS, help="folder of <name>.onnx house drivers")
     server.set_defaults(run=serve)
 
     runner = commands.add_parser("host", help="simulate races on this computer")

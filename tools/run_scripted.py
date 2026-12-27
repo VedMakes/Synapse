@@ -25,16 +25,30 @@ def environment_hash(track: TrackGeometry, config_path: Path) -> str:
     return digest.hexdigest()
 
 
-def scripted_action(env: RacingEnv) -> np.ndarray:
-    """A deliberately small controller used only for simulator smoke tests."""
+def safe_speed(env: RacingEnv, s: float, margin: float) -> float:
+    """Return the fastest speed that can still slow down for every corner ahead."""
+
+    car = env.config.car
+    braking = margin * car.max_brake_mps2
+    ahead = np.arange(0.0, env.state.speed**2 / (2.0 * braking) + 10.0, 5.0)
+    curvature = np.maximum(np.abs(env.track.curvature_at_s(s + ahead)), 1.0e-6)
+    corner_speed_squared = margin * car.peak_lateral_accel_mps2 / curvature
+    return float(np.sqrt(np.min(corner_speed_squared + 2.0 * braking * ahead)))
+
+
+def scripted_action(env: RacingEnv, margin: float = 0.7) -> np.ndarray:
+    """Follow the centerline, braking in time for the corners ahead.
+
+    ``margin`` is the share of the car's grip and brakes to use: higher is faster.
+    """
 
     projection = env.track.project(np.array([env.state.x, env.state.y], dtype=np.float64))
-    curvature = env.track.curvature_at_s(projection.s + max(15.0, env.state.speed * 0.75))
+    curvature = env.track.curvature_at_s(projection.s + max(5.0, env.state.speed * 0.3))
     desired_angle = np.arctan(env.config.car.wheelbase_m * curvature)
     steering = desired_angle / env.config.car.max_steering_rad
     steering -= 0.9 * np.clip(projection.lateral_offset / 8.0, -1.0, 1.0)
     steering -= 0.8 * env.track.observation_heading_error(env.state.heading, projection)
-    throttle = 0.65 if env.state.speed < 35.0 else 0.35
+    throttle = 0.5 * (safe_speed(env, projection.s, margin) - env.state.speed)
     return np.clip(np.asarray([steering, throttle], dtype=np.float64), -1.0, 1.0)
 
 

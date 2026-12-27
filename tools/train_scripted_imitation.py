@@ -36,34 +36,37 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--track-dir", type=Path, default=ROOT / "tracks/train")
     parser.add_argument("--config", type=Path, default=ROOT / "config/simulation.json")
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--epochs", type=int, default=80)
-    parser.add_argument("--samples-per-track", type=int, default=1200)
+    parser.add_argument("--rounds", type=int, default=8, help="the teacher drives the first round, the student the rest")
+    parser.add_argument("--epochs", type=int, default=10, help="passes over all samples after each round")
+    parser.add_argument("--samples-per-track", type=int, default=5000, help="samples per track in each round")
+    parser.add_argument("--margin", type=float, default=0.7, help="share of the car's grip the teacher uses; higher is faster")
     parser.add_argument("--seed", type=int, default=17)
     return parser.parse_args()
 
 
-def collect_teacher_data(track_paths: list[Path], config: SimulationConfig, samples_per_track: int) -> tuple[np.ndarray, np.ndarray]:
+def collect_labels(env: RacingEnv, samples: int, margin: float, driver=None) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    """Record what the teacher would do in every state the driver reaches.
+
+    The teacher drives when no driver is given. Letting the student drive is
+    what teaches it to recover from its own mistakes.
+    """
     observations: list[np.ndarray] = []
     actions: list[np.ndarray] = []
-    for track_path in track_paths:
-        track = TrackGeometry.from_file(track_path)
-        env = RacingEnv(track, config)
-        observation, _ = env.reset(seed=0, spawn_s=track.start_line_s, lateral_offset=0.0, initial_speed=0.0, heading_error=0.0)
-        for _ in range(samples_per_track):
-            action = scripted_action(env)
-            observations.append(np.asarray(observation, dtype=np.float32))
-            actions.append(np.asarray(action, dtype=np.float32))
-            observation, _, terminated, truncated, _ = env.step(action)
-            if terminated or truncated:
-                observation, _ = env.reset(seed=0, spawn_s=track.start_line_s, lateral_offset=0.0, initial_speed=0.0, heading_error=0.0)
-    if not observations:
-        raise ValueError("teacher produced no samples")
-    return np.stack(observations), np.stack(actions)
+    observation, _ = env.reset(evaluation=True)
+    for _ in range(samples):
+        label = np.asarray(scripted_action(env, margin), dtype=np.float32)
+        observations.append(np.asarray(observation, dtype=np.float32))
+        actions.append(label)
+        action = label if driver is None else driver(observation)
+        observation, _, terminated, truncated, _ = env.step(action)
+        if terminated or truncated:
+            observation, _ = env.reset()
+    return observations, actions
 
 
 def train(args: argparse.Namespace) -> dict[str, object]:
-    if args.epochs <= 0 or args.samples_per_track <= 0:
-        raise ValueError("epochs and samples-per-track must be positive")
+    if min(args.rounds, args.epochs, args.samples_per_track, args.margin) <= 0:
+        raise ValueError("rounds, epochs, samples-per-track and margin must be positive")
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
     config = SimulationConfig.from_file(args.config)
@@ -71,27 +74,34 @@ def train(args: argparse.Namespace) -> dict[str, object]:
     if not track_paths:
         raise ValueError("no training tracks found")
     tracks = tuple(TrackGeometry.from_file(path) for path in track_paths)
-    observations, actions = collect_teacher_data(track_paths, config, args.samples_per_track)
-    policy = FixedMLPActorCritic(observations.shape[1])
+    envs = [RacingEnv(track, config) for track in tracks]
+    for env in envs:
+        env.reset(seed=args.seed)
+    policy = FixedMLPActorCritic(envs[0].observation_size)
     optimizer = torch.optim.Adam(policy.parameters(), lr=3.0e-4)
-    inputs = torch.as_tensor(observations, dtype=torch.float32)
-    target = torch.atanh(torch.as_tensor(actions, dtype=torch.float32).clamp(-0.995, 0.995))
-    batch_size = min(256, len(observations))
+    observations: list[np.ndarray] = []
+    actions: list[np.ndarray] = []
     history: list[dict[str, float | int]] = []
     generator = torch.Generator().manual_seed(args.seed)
-    for epoch in range(1, args.epochs + 1):
-        order = torch.randperm(len(inputs), generator=generator)
-        losses: list[float] = []
-        for start in range(0, len(inputs), batch_size):
-            indices = order[start:start + batch_size]
-            means, _ = policy(inputs[indices])
-            loss = torch.nn.functional.mse_loss(means, target[indices])
-            optimizer.zero_grad(set_to_none=True)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(policy.parameters(), 1.0)
-            optimizer.step()
-            losses.append(float(loss.detach().cpu()))
-        history.append({"epoch": epoch, "loss": float(np.mean(losses))})
+    for round_number in range(1, args.rounds + 1):
+        driver = None if round_number == 1 else lambda observation: policy.act(observation[None], deterministic=True)[0]
+        for env in envs:
+            seen, labels = collect_labels(env, args.samples_per_track, args.margin, driver)
+            observations += seen
+            actions += labels
+        inputs = torch.as_tensor(np.stack(observations))
+        target = torch.as_tensor(np.stack(actions))
+        for epoch in range(1, args.epochs + 1):
+            losses: list[float] = []
+            for indices in torch.randperm(len(inputs), generator=generator).split(256):
+                means, _ = policy(inputs[indices])
+                loss = torch.nn.functional.mse_loss(torch.tanh(means), target[indices])
+                optimizer.zero_grad(set_to_none=True)
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(policy.parameters(), 1.0)
+                optimizer.step()
+                losses.append(float(loss.detach()))
+            history.append({"round": round_number, "epoch": epoch, "loss": float(np.mean(losses))})
 
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -108,6 +118,8 @@ def train(args: argparse.Namespace) -> dict[str, object]:
         "teacher": "tools.run_scripted.scripted_action",
         "tracks": [track.track_id for track in tracks],
         "samples": len(observations),
+        "margin": args.margin,
+        "rounds": args.rounds,
         "epochs": args.epochs,
         "seed": args.seed,
         "final_loss": history[-1]["loss"],

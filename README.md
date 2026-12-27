@@ -414,6 +414,20 @@ selected Python environment and reports the missing PyTorch/CUDA/driver/device
 component instead of silently falling back to CPU. CPU and GPU checkpoints have
 different runtime identities, so resume a run on its original processor.
 
+A race lasts up to 240 seconds. A good driver laps Monaco in about 90 seconds and
+Spa in about 150, so braking for corners matters more than holding the throttle.
+The quickest way to a model that finishes laps is to imitate the scripted driver:
+
+```bash
+.venv/bin/python tools/train_scripted_imitation.py --output-dir artifacts/runs/imitation
+.venv/bin/python tools/export_onnx.py --reference \
+  --source artifacts/runs/imitation --output artifacts/onnx/imitation
+```
+
+The scripted driver drives the first round; after that the model drives and
+learns what the scripted driver would have done, including after mistakes.
+`--margin` sets how much of the car's grip the scripted driver uses: higher is faster.
+
 Teacher demonstrations used by the optional scripted/imitation helpers are
 local diagnostic data and are not event submissions. Participant environment
 transitions collected through `tools/train_participant.py` or the `synapse`
@@ -997,7 +1011,8 @@ thread count. It intentionally labels these as shared resources.
 The arena is a small game server. Players open a web page, join a room and race
 their ONNX packages as ghosts; one player's computer runs the simulation and
 everyone watches the same stream. Empty grid places are filled by house cars, so
-a room can race before anyone has a model.
+a room can race before anyone has a model. House cars are the `.onnx` files in
+`config/house_drivers/`; any trained model can be added there.
 
 One person runs the server, which serves the page and matches rooms to race
 computers:

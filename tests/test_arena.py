@@ -11,36 +11,47 @@ import unittest
 import urllib.error
 import urllib.request
 
+import numpy as np
 from websockets.sync.client import connect
 
 from racing_event.arena import ARENA_PATH, Arena, ArenaError, Room, check_package, serve_arena
 from racing_event.arena_host import host_races, measure_step_ms
 from racing_event.config import SimulationConfig
 from racing_event.live_protocol import parse_live_message
+from racing_event.observation import TrainingContract
 from racing_event.track import TrackGeometry
 from racing_event.trajectory import engine_code_hash
 from tools.arena import build_house_packages
+from tools.export_onnx import export_layers
 
 
 ROOT = Path(__file__).resolve().parents[1]
 TRACK_PATH = ROOT / "tests/fixtures/tracks/synthetic_oval.json"
 RAW_CONFIG = json.loads((ROOT / "config/simulation.json").read_text(encoding="utf-8"))
 RAW_CONFIG["episode"]["max_steps"] = 45
-GAINS = {
-    name: {"steering": {"lateral_offset": -0.5, "heading_error": -3.0}, "throttle_brake": {"bias": bias, "|yaw_rate|": -0.1}}
-    for name, bias in (("Slow", 0.2), ("Fast", 1.0))
-}
+
+
+def write_driver(directory: Path, name: str, throttle: float, config: SimulationConfig, track: TrackGeometry) -> None:
+    """Write a small lane-keeping model that drives with a fixed throttle."""
+
+    contract = TrainingContract.for_config(config, track_ids=(track.track_id,), track_hashes=(track.content_hash,))
+    fields = contract.observation.names
+    weights = np.zeros((2, len(fields)), dtype=np.float32)
+    weights[0, fields.index("lateral_offset")] = -0.5
+    weights[0, fields.index("heading_error")] = -3.0
+    layers = [(weights, np.array([0.0, throttle], dtype=np.float32), "tanh")]
+    package = export_layers(layers, contract, directory / name)
+    (package / "model.onnx").rename(directory / f"{name}.onnx")
 
 
 class ArenaTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            gains = Path(directory) / "house.json"
-            gains.write_text(json.dumps(GAINS), encoding="utf-8")
-            cls.house = build_house_packages(
-                gains, SimulationConfig.from_dict(RAW_CONFIG), [TrackGeometry.from_file(TRACK_PATH)],
-            )
+            config, track = SimulationConfig.from_dict(RAW_CONFIG), TrackGeometry.from_file(TRACK_PATH)
+            for name, throttle in (("Slow", 0.2), ("Fast", 1.0)):
+                write_driver(Path(directory), name, throttle, config, track)
+            cls.house = build_house_packages(Path(directory), config, [track])
 
     def setUp(self) -> None:
         self.arena = Arena({"oval": json.loads(TRACK_PATH.read_text(encoding="utf-8"))}, RAW_CONFIG, self.house)
@@ -124,7 +135,7 @@ class ArenaTests(unittest.TestCase):
         fast = self.host(2.0)
         leader.send(json.dumps({"type": "start"}))
         job = self.until(fast, lambda m: m.get("type") == "race")
-        self.assertEqual([entrant["name"] for entrant in job["entrants"]], ["Ann", "Fast", "Slow", "Fast"])
+        self.assertEqual([entrant["name"] for entrant in job["entrants"]], ["Ann", "Slow", "Fast", "Slow"])
         fast.close()
         self.until(leader, lambda m: m.get("type") == "aborted")
         room = self.until(leader, lambda m: m.get("type") == "room" and not m["racing"])

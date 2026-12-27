@@ -7,6 +7,7 @@ ONNX are imported lazily: importing this module only needs NumPy.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -23,16 +24,38 @@ def _normalizer_values(normalizer):
     return normalizer.mean, normalizer.std, normalizer.clip
 
 
+def write_onnx_package(model: bytes, contract, output: Path, *, source_kind: str = "synapse") -> Path:
+    """Package an ONNX graph for the current engine, validate it, then publish it as ``output``."""
+    if output.exists() or output.is_symlink():
+        raise ValueError("ONNX output must be a new directory")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temporary = Path(tempfile.mkdtemp(prefix=".onnx-", dir=output.parent))
+    try:
+        (temporary / "model.onnx").write_bytes(model)
+        contract.save(temporary / "training_contract.json")
+        manifest = {
+            "format": FORMAT,
+            "format_version": 1,
+            "profile": "static_vector_cpu_opset17_v1",
+            "environment_code_hash": engine_code_hash(),
+            "source_kind": source_kind,
+        }
+        for name, key in (("model.onnx", "model_sha256"), ("training_contract.json", "training_contract_sha256")):
+            manifest[key] = hashlib.sha256((temporary / name).read_bytes()).hexdigest()
+        (temporary / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+        load_onnx_artifact(temporary)
+        os.rename(temporary, output)
+    finally:
+        if temporary.exists():
+            shutil.rmtree(temporary)
+    return output
+
+
 def export_torch_policy(policy, contract, normalizer, output: Path, *, source_kind: str = "synapse") -> Path:
     """Export a participant actor using the pinned generic Torch path."""
     import torch
     from torch import nn
     import onnx
-    from onnx import helper as h, numpy_helper as nh
-
-    if output.exists() or output.is_symlink():
-        raise ValueError("ONNX output must be a new directory")
-    output.parent.mkdir(parents=True, exist_ok=True)
 
     class Wrapper(nn.Module):
         def __init__(self):
@@ -52,50 +75,30 @@ def export_torch_policy(policy, contract, normalizer, output: Path, *, source_ki
             return torch.tanh(self.actor(values))
 
     wrapper = Wrapper().eval()
-    temporary = Path(tempfile.mkdtemp(prefix=".onnx-", dir=output.parent))
-    try:
-        model_path = temporary / "model.onnx"
-        dummy = torch.zeros((1, contract.observation.size), dtype=torch.float32)
-        torch.onnx.export(
-            wrapper,
-            (dummy,),
-            str(model_path),
-            input_names=["observations"],
-            output_names=["actions"],
-            opset_version=17,
-            do_constant_folding=True,
-            dynamo=False,
-        )
-        model = onnx.load(model_path)
-        # Torch may emit Constant nodes for scalar arithmetic. Convert the
-        # safe tensor form into initializers before the strict profile check.
-        retained = []
-        for node in model.graph.node:
-            if node.op_type == "Constant" and len(node.attribute) == 1 and node.attribute[0].name == "value":
-                tensor = node.attribute[0].t
-                tensor.name = node.output[0]
-                model.graph.initializer.append(tensor)
-            else:
-                retained.append(node)
-        del model.graph.node[:]
-        model.graph.node.extend(retained)
-        model.ir_version = 10
-        del model.metadata_props[:]
-        onnx.save(model, model_path)
-        contract.save(temporary / "training_contract.json")
-        manifest = {
-            "format": FORMAT,
-            "format_version": 1,
-            "profile": "static_vector_cpu_opset17_v1",
-            "environment_code_hash": engine_code_hash(),
-            "source_kind": source_kind,
-        }
-        for name, key in (("model.onnx", "model_sha256"), ("training_contract.json", "training_contract_sha256")):
-            manifest[key] = hashlib.sha256((temporary / name).read_bytes()).hexdigest()
-        (temporary / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n", encoding="utf-8")
-        load_onnx_artifact(temporary)
-        os.rename(temporary, output)
-    finally:
-        if temporary.exists():
-            shutil.rmtree(temporary)
-    return output
+    buffer = io.BytesIO()
+    torch.onnx.export(
+        wrapper,
+        (torch.zeros((1, contract.observation.size), dtype=torch.float32),),
+        buffer,
+        input_names=["observations"],
+        output_names=["actions"],
+        opset_version=17,
+        do_constant_folding=True,
+        dynamo=False,
+    )
+    model = onnx.load_from_string(buffer.getvalue())
+    # Torch may emit Constant nodes for scalar arithmetic. Convert the
+    # safe tensor form into initializers before the strict profile check.
+    retained = []
+    for node in model.graph.node:
+        if node.op_type == "Constant" and len(node.attribute) == 1 and node.attribute[0].name == "value":
+            tensor = node.attribute[0].t
+            tensor.name = node.output[0]
+            model.graph.initializer.append(tensor)
+        else:
+            retained.append(node)
+    del model.graph.node[:]
+    model.graph.node.extend(retained)
+    model.ir_version = 10
+    del model.metadata_props[:]
+    return write_onnx_package(model.SerializeToString(), contract, output, source_kind=source_kind)

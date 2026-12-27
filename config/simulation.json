@@ -9,12 +9,12 @@
     "steering_rate_rad_s": 1.8,
     "max_accel_mps2": 8.0,
     "max_brake_mps2": 18.0,
-    "drag_mps2_per_mps2": 0.008,
+    "drag_mps2_per_mps2": 0.0008,
     "peak_lateral_accel_mps2": 28.0,
     "runoff_grip_factor": 0.55
   },
   "episode": {
-    "max_steps": 2400,
+    "max_steps": 7200,
     "stuck_steps": 90,
     "backward_limit_m": 25.0,
     "standing_start_probability": 0.25

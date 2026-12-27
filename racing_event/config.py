@@ -56,14 +56,14 @@ class CarConfig:
     steering_rate_rad_s: float = 1.8
     max_accel_mps2: float = 8.0
     max_brake_mps2: float = 18.0
-    drag_mps2_per_mps2: float = 0.008
+    drag_mps2_per_mps2: float = 0.0008
     peak_lateral_accel_mps2: float = 28.0
     runoff_grip_factor: float = 0.55
 
 
 @dataclass(frozen=True)
 class EpisodeConfig:
-    max_steps: int = 2400
+    max_steps: int = 7200
     stuck_steps: int = 90
     backward_limit_m: float = 25.0
     standing_start_probability: float = 0.25

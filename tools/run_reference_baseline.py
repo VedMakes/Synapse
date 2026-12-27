@@ -333,7 +333,7 @@ def _run_locked(args: argparse.Namespace, output: Path) -> dict[str, Any]:
         requested_eval_every = getattr(args, "eval_every", None)
         eval_max_steps = getattr(args, "eval_max_steps", None)
         if eval_max_steps is None:
-            eval_max_steps = 2400
+            eval_max_steps = config.episode.max_steps
         evaluation_tracks = tuple(TrackGeometry.from_file(path) for path in _resolve_tracks(
             getattr(args, "eval_track_dir", DEFAULT_TRACK_DIR), None,
         ))
@@ -349,11 +349,17 @@ def _run_locked(args: argparse.Namespace, output: Path) -> dict[str, Any]:
         rollout_size = args.n_envs * args.rollout_length
         possible_updates = min(max_updates, (args.steps + rollout_size - 1) // rollout_size)
         auto_eval_every = requested_eval_every in (None, 0)
-        eval_every = 1 if auto_eval_every else requested_eval_every
+        evaluation_steps = len(evaluation_tracks) * eval_max_steps
+        if auto_eval_every:
+            # Evaluate as often as the diagnostic cap allows.
+            affordable = max(1, 100_000 // evaluation_steps - int(current is None))
+            eval_every = max(1, -(-possible_updates // affordable))
+        else:
+            eval_every = requested_eval_every
         if isinstance(eval_every, bool) or not isinstance(eval_every, int) or eval_every <= 0 or (not auto_eval_every and eval_every > 32):
             raise ValueError("--eval-every must be 1..32 (or 0 for an automatic interval)")
         evaluations_bound = int(current is None) + (possible_updates + eval_every - 1) // eval_every
-        if evaluations_bound * len(evaluation_tracks) * eval_max_steps > 100_000:
+        if evaluations_bound * evaluation_steps > 100_000:
             raise ValueError("evaluation cap: at most 100000 diagnostic steps per invocation; reduce eval-max-steps or increase eval-every")
         selection_settings = {
             "rule": SELECTION_RULE, "every": eval_every, "max_steps": eval_max_steps,

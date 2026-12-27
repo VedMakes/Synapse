@@ -687,7 +687,7 @@ def build_live_race_command(form: dict[str, object]) -> list[str]:
     if output_dir.exists():
         raise ValueError("race output already exists; choose a new output directory")
     budget_ms = positive_number("race_budget_ms", 20.0)
-    max_steps = positive_int("race_max_steps", 2400)
+    max_steps = positive_int("race_max_steps", 0) if str(form.get("race_max_steps", "")).strip() else None
     port = positive_int("race_port", 0)
     if form.get("race_port") in (0, "0"):
         port = 0
@@ -702,9 +702,11 @@ def build_live_race_command(form: dict[str, object]) -> list[str]:
         "--entrant", participant_b, str(artifact_b),
         "--track", str(track), "--config", str(config),
         "--output-dir", str(output_dir), "--port", str(port),
-        "--policy-budget-ms", str(budget_ms), "--max-steps", str(max_steps),
+        "--policy-budget-ms", str(budget_ms),
         "--late-policy", str(late_policy), "--telemetry-stdout",
     ]
+    if max_steps is not None:
+        command += ["--max-steps", str(max_steps)]
     if form.get("race_isolate") in (True, "true", "1", 1):
         command.append("--isolate")
     return command
@@ -1477,7 +1479,7 @@ PAGE = r'''<!doctype html>
             <label>WebSocket port<input id="race-port" type="number" min="0" max="65535" step="1" value="0"><span class="hint">0 chooses a free port.</span></label>
             <label>Renderer HTTP port<input id="renderer-port" type="number" min="1" max="65535" step="1" value="8765"></label>
              <label>Action budget (ms)<input id="race-budget-ms" type="number" min="1" step="0.1" value="20"></label>
-             <label>Live ticks<input id="race-max-steps" type="number" min="1" step="1" value="2400"></label>
+             <label>Live ticks<input id="race-max-steps" type="number" min="1" step="1" placeholder="Full race"></label>
              <label>Late action policy<select id="race-late-policy"><option value="strict_scored">Strict scored / DNF late action</option><option value="trusted_live">Demo hold-last action</option></select></label>
              <label class="race-check"><input id="race-isolate" type="checkbox"> Run model workers in organizer isolation</label>
            </div>
@@ -1742,7 +1744,7 @@ PAGE = r'''<!doctype html>
         const ids = [$("participant-a").value.trim(), $("participant-b").value.trim()];
         if (!ids[0] || !ids[1] || ids[0] === ids[1]) return "Use two different racer IDs.";
         for (const id of ["artifact-a", "artifact-b", "race-track", "race-config", "race-output"]) if (!$(id).value.trim()) return `${id} is required.`;
-         for (const id of ["race-port", "race-max-steps", "renderer-port"]) if (!/^\d+$/.test($(id).value.trim()) || Number($(id).value) < (id === "race-port" ? 0 : 1) || Number($(id).value) > 65535) return `${id} must be a valid port/positive integer.`;
+         for (const id of ["race-port", "race-max-steps", "renderer-port"]) if (!(id === "race-max-steps" && !$(id).value.trim()) && (!/^\d+$/.test($(id).value.trim()) || Number($(id).value) < (id === "race-port" ? 0 : 1) || Number($(id).value) > 65535)) return `${id} must be a valid port/positive integer.`;
         if (!Number.isFinite(Number($("race-budget-ms").value)) || Number($("race-budget-ms").value) <= 0) return "Action budget must be positive.";
         return "";
       }

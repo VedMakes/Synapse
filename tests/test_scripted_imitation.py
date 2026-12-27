@@ -19,11 +19,13 @@ class ScriptedImitationTests(unittest.TestCase):
                 "track_dir": ROOT / "tracks/train",
                 "config": ROOT / "config/simulation.json",
                 "output_dir": output,
+                "margin": 0.7,
+                "rounds": 2,
                 "epochs": 2,
                 "samples_per_track": 8,
                 "seed": 17,
             })())
-            self.assertEqual(report["samples"], 16)
+            self.assertEqual(report["samples"], 32)
             self.assertTrue((output / "policy.pt").exists())
             self.assertTrue((output / "policy.json").exists())
             contract, normalizer = TrainingContract.load(output / "training_contract.json")
