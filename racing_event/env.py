@@ -21,6 +21,21 @@ def _wrap_angle(angle: float) -> float:
     return (angle + math.pi) % (2.0 * math.pi) - math.pi
 
 
+def _normalized_lateral_offset(lateral_offset: float, left_width: float, right_width: float) -> float:
+    """Normalize a signed offset by the half-width on the side it points to.
+
+    Positive offsets are on the left, so they saturate at ``left_width``;
+    negative offsets saturate at ``right_width``. The result reaches +/-1 at
+    the boundary and stays symmetric when the two sides have different widths.
+    """
+
+    offset = float(lateral_offset)
+    half_width = float(left_width) if offset > 0.0 else float(right_width)
+    if not math.isfinite(offset) or not math.isfinite(half_width) or half_width <= 0.0:
+        return 0.0
+    return float(np.clip(offset / half_width, -1.0, 1.0))
+
+
 _DEFAULT_REWARD = object()
 
 
@@ -122,9 +137,10 @@ class RacingEnv:
         self.distance_since_spawn = 0.0
         self.steps = 0
         self.stuck_ticks = 0
+        # Sectors are spawn-relative, so the spawn point is sector 0. Coverage
+        # counts only sectors the car reaches on a forward transition; a
+        # reset/teleport is not driven coverage.
         self.sector_index = 0
-        # The spawn sector is reported, but coverage counts only sectors the
-        # car reaches on a transition. A reset/teleport is not driven coverage.
         self.sector_coverage_mask = 0
         self._done = False
         observation = self._observation()
@@ -184,10 +200,14 @@ class RacingEnv:
         stuck = bool(self.stuck_ticks >= self.config.episode.stuck_steps)
         truncated = bool(not terminated and (self.steps >= self.config.episode.max_steps or stuck))
         self._done = terminated or truncated
-        self.sector_index = sector_index(self.distance_since_spawn, self.track.length)
+        # A sector reached while reversing is not a checkpoint: clamp the
+        # reported sector at the spawn sector and only credit forward progress.
+        self.sector_index = sector_index(max(self.distance_since_spawn, 0.0), self.track.length)
         checkpoint_bit = sector_bit(self.sector_index)
-        checkpoint = not (self.sector_coverage_mask & checkpoint_bit)
-        self.sector_coverage_mask |= checkpoint_bit
+        forward_progress = delta_s > 0.0
+        checkpoint = forward_progress and not (self.sector_coverage_mask & checkpoint_bit)
+        if checkpoint:
+            self.sector_coverage_mask |= checkpoint_bit
         boundary_excess_m = max(edge.maximum_left_excess, edge.maximum_right_excess)
         off_track_progress_m = max(delta_s, 0.0) if edge.off_track else 0.0
         events: list[str] = []
@@ -272,7 +292,7 @@ class RacingEnv:
             np.clip(self.state.longitudinal_velocity / self.config.car.max_speed_mps, -1.0, 1.0),
             np.clip(self.state.lateral_velocity / self.config.car.max_speed_mps, -1.0, 1.0),
             np.clip(self.state.yaw_rate / 5.0, -1.0, 1.0),
-            np.clip(projection.lateral_offset / max(left_width, right_width), -2.0, 2.0) / 2.0,
+            _normalized_lateral_offset(projection.lateral_offset, left_width, right_width),
             heading_error / math.pi,
             self.state.previous_steering_command,
             self.state.previous_longitudinal_command,

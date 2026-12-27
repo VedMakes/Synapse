@@ -16,7 +16,7 @@ from typing import Any, Iterable, Sequence
 import numpy as np
 
 from .config import SimulationConfig
-from .env import _wrap_angle
+from .env import _normalized_lateral_offset, _wrap_angle
 from .observation import ObservationSchema, TrainingContract, build_observation_schema
 from .physics import CarStateBatch, step_car_batch
 from .reward import RewardConfig, SIGNAL_NAMES
@@ -303,9 +303,10 @@ class VectorizedRacingEnv:
         self.distance_since_spawn[selected] = 0.0
         self.steps[selected] = 0
         self.stuck_ticks[selected] = 0
+        # Sectors are spawn-relative, so the spawn point is sector 0. Coverage
+        # counts only sectors the car reaches on a forward transition; a
+        # reset/teleport is not driven coverage.
         self.sector_index[selected] = 0
-        # The spawn sector is reported, but coverage counts only sectors the
-        # car reaches on a transition. A reset/teleport is not driven coverage.
         self.sector_coverage_mask[selected] = np.uint64(0)
         self._done[selected] = False
         observation = self._observations()
@@ -326,10 +327,18 @@ class VectorizedRacingEnv:
         self.last_info = info
         return observation, info
 
-    def _validate_actions(self, actions: np.ndarray | Iterable[Iterable[float]]) -> np.ndarray:
+    def _validate_actions(
+        self,
+        actions: np.ndarray | Iterable[Iterable[float]],
+        active_mask: np.ndarray | None = None,
+    ) -> np.ndarray:
         values = np.asarray(actions, dtype=np.float64)
-        if values.shape == (2,) and self.n_envs == 1:
-            values = values.reshape(1, 2)
+        if values.shape == (2,):
+            # A single action can address the batch when there is one lane or
+            # when the active mask selects exactly one lane.
+            active_count = self.n_envs if active_mask is None else int(np.count_nonzero(active_mask))
+            if self.n_envs == 1 or active_count == 1:
+                values = np.tile(values, (self.n_envs, 1))
         if values.shape != (self.n_envs, self.action_size):
             raise ValueError(f"actions must have shape ({self.n_envs}, {self.action_size})")
         if not np.all(np.isfinite(values)):
@@ -362,13 +371,12 @@ class VectorizedRacingEnv:
         active_mask: np.ndarray | None = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]:
         mask = self._validate_active_mask(active_mask)
-        action_array = self._validate_actions(actions)
+        action_array = self._validate_actions(actions, mask)
         active_indices = np.flatnonzero(mask)
         ended = np.flatnonzero(self._done & mask).tolist()
         if ended:
             raise RuntimeError(f"episodes have ended for environments {ended}; call reset()")
         previous_distance = self.distance_since_spawn.copy()
-        previous_sector_coverage = self.sector_coverage_mask.copy()
 
         previous_projections = self._projections(active_indices)
         previous_s = np.asarray([projection.s for projection in previous_projections], dtype=np.float64)
@@ -432,14 +440,18 @@ class VectorizedRacingEnv:
             [max(edge.maximum_left_excess, edge.maximum_right_excess) for edge in edges], dtype=np.float64
         )
         off_track_progress = np.zeros(self.n_envs, dtype=np.float64)
+        checkpoint_active = np.zeros(active_indices.size, dtype=bool)
         if active_indices.size:
             delta_s_active = self.distance_since_spawn[active_indices] - previous_distance[active_indices]
             off_track_progress[active_indices] = np.where(
                 off_track[active_indices], np.maximum(delta_s_active, 0.0), 0.0
             )
+            # A sector reached while reversing is not a checkpoint: clamp the
+            # reported sector at the spawn sector and only credit forward
+            # progress, matching the scalar environment.
             sector_indices_active = np.asarray(
                 [
-                    sector_index(float(distance), float(length))
+                    sector_index(max(float(distance), 0.0), float(length))
                     for distance, length in zip(self.distance_since_spawn[active_indices], lengths[active_indices])
                 ],
                 dtype=np.int64,
@@ -448,7 +460,10 @@ class VectorizedRacingEnv:
                 [sector_bit(int(index)) for index in sector_indices_active], dtype=np.uint64
             )
             self.sector_index[active_indices] = sector_indices_active
-            self.sector_coverage_mask[active_indices] |= coverage_bits
+            forward_progress = delta_s_active > 0.0
+            uncovered = (self.sector_coverage_mask[active_indices] & coverage_bits) == 0
+            checkpoint_active = forward_progress & uncovered
+            self.sector_coverage_mask[active_indices[checkpoint_active]] |= coverage_bits[checkpoint_active]
 
         signals: dict[str, np.ndarray] = {name: np.zeros(self.n_envs, dtype=np.float64) for name in SIGNAL_NAMES}
         rewards = np.zeros(self.n_envs, dtype=np.float64)
@@ -481,10 +496,7 @@ class VectorizedRacingEnv:
                     self.stuck_ticks[index] >= self.config.episode.stuck_steps
                 ),
                 lap_complete=bool(lap_complete[index]),
-                checkpoint=not bool(
-                    int(previous_sector_coverage[index])
-                    & int(sector_bit(int(self.sector_index[index])))
-                ),
+                checkpoint=bool(checkpoint_active[position]),
             )
             for name, value in current_signals.items():
                 signals[name][index] = value
@@ -572,7 +584,7 @@ class VectorizedRacingEnv:
             np.clip(self.state.longitudinal_velocity[index] / self.config.car.max_speed_mps, -1.0, 1.0),
             np.clip(self.state.lateral_velocity[index] / self.config.car.max_speed_mps, -1.0, 1.0),
             np.clip(self.state.yaw_rate[index] / 5.0, -1.0, 1.0),
-            np.clip(projection.lateral_offset / max(left_width, right_width), -2.0, 2.0) / 2.0,
+            _normalized_lateral_offset(projection.lateral_offset, left_width, right_width),
             heading_error / np.pi,
             self.state.previous_steering_command[index],
             self.state.previous_longitudinal_command[index],

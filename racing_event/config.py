@@ -9,7 +9,40 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 import math
+from numbers import Integral
 from pathlib import Path
+
+
+def _reject_json_constant(value: str) -> None:
+    """Reject the non-standard ``NaN``/``Infinity`` literals that json accepts."""
+
+    raise ValueError(f"non-finite JSON number is not allowed: {value}")
+
+
+def _finite_number(name: str, value: object) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be a finite number")
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} must be a finite number") from exc
+    if not math.isfinite(number):
+        raise ValueError(f"{name} must be a finite number")
+    return number
+
+
+def _positive_number(name: str, value: object) -> float:
+    number = _finite_number(name, value)
+    if number <= 0.0:
+        raise ValueError(f"{name} must be positive and finite")
+    return number
+
+
+def _non_negative_number(name: str, value: object) -> float:
+    number = _finite_number(name, value)
+    if number < 0.0:
+        raise ValueError(f"{name} must be non-negative and finite")
+    return number
 
 
 @dataclass(frozen=True)
@@ -85,7 +118,9 @@ class SimulationConfig:
 
     @classmethod
     def from_file(cls, path: str | Path) -> "SimulationConfig":
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        data = json.loads(Path(path).read_text(encoding="utf-8"), parse_constant=_reject_json_constant)
+        if not isinstance(data, dict):
+            raise ValueError("simulation config must be a JSON object")
         car = CarConfig(**data.get("car", {}))
         episode = EpisodeConfig(**data.get("episode", {}))
         sensors_data = data.get("sensors", {})
@@ -99,19 +134,37 @@ class SimulationConfig:
         return config
 
     def validate(self) -> None:
-        if self.tick_hz <= 0:
-            raise ValueError("tick_hz must be positive")
-        if self.car.width_m <= 0 or self.car.length_m <= 0:
-            raise ValueError("car dimensions must be positive")
-        if self.car.max_speed_mps <= 0 or self.car.wheelbase_m <= 0:
-            raise ValueError("car speed and wheelbase must be positive")
-        if self.car.runoff_grip_factor <= 0 or self.car.runoff_grip_factor > 1:
+        if isinstance(self.tick_hz, bool) or not isinstance(self.tick_hz, Integral) or self.tick_hz <= 0:
+            raise ValueError("tick_hz must be a positive integer")
+
+        car = self.car
+        _positive_number("car.length_m", car.length_m)
+        _positive_number("car.width_m", car.width_m)
+        _positive_number("car.wheelbase_m", car.wheelbase_m)
+        _positive_number("car.max_speed_mps", car.max_speed_mps)
+        _positive_number("car.max_steering_rad", car.max_steering_rad)
+        _positive_number("car.steering_rate_rad_s", car.steering_rate_rad_s)
+        _positive_number("car.max_accel_mps2", car.max_accel_mps2)
+        _positive_number("car.max_brake_mps2", car.max_brake_mps2)
+        _non_negative_number("car.drag_mps2_per_mps2", car.drag_mps2_per_mps2)
+        _positive_number("car.peak_lateral_accel_mps2", car.peak_lateral_accel_mps2)
+        grip_factor = _positive_number("car.runoff_grip_factor", car.runoff_grip_factor)
+        if grip_factor > 1.0:
             raise ValueError("runoff_grip_factor must be in (0, 1]")
-        if self.episode.max_steps <= 0 or self.episode.stuck_steps <= 0:
-            raise ValueError("episode limits must be positive")
-        if not math.isfinite(self.episode.standing_start_probability) or not (
-            0.0 <= self.episode.standing_start_probability <= 1.0
+
+        episode = self.episode
+        for name, value in (
+            ("episode.max_steps", episode.max_steps),
+            ("episode.stuck_steps", episode.stuck_steps),
         ):
+            if isinstance(value, bool) or not isinstance(value, Integral) or value <= 0:
+                raise ValueError(f"{name} must be a positive integer")
+        _non_negative_number("episode.backward_limit_m", episode.backward_limit_m)
+        standing_start_probability = _finite_number(
+            "episode.standing_start_probability", episode.standing_start_probability
+        )
+        if not 0.0 <= standing_start_probability <= 1.0:
             raise ValueError("standing_start_probability must be in [0, 1]")
+
         if not self.sensors.ray_angles_deg or not self.sensors.lookahead_distances_m:
             raise ValueError("at least one sensor ray and lookahead are required")

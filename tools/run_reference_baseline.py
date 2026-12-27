@@ -101,7 +101,27 @@ def _load_hparams(path: Path | None) -> dict[str, Any]:
     unknown = set(value) - allowed
     if unknown:
         raise ValueError(f"hparams contains unknown fields: {sorted(unknown)}")
+    if "hidden_sizes" in value:
+        raise ValueError(
+            "hidden_sizes is not configurable for the reference actor (fixed at (64, 64)); "
+            "use --model participant_code/model.py to supply a participant architecture"
+        )
     return value
+
+
+def _normalized_identity(identity: dict[str, Any]) -> dict[str, Any]:
+    """Compare effective settings, tolerating legacy ``hparams`` duplicates.
+
+    Older artifacts stored the effective PPO block twice: always under
+    ``ppo`` and, only when ``--hparams`` was passed, again under ``hparams``.
+    Drop that legacy key only when it duplicates ``ppo`` so a genuinely
+    different value still fails the identity check.
+    """
+    normalized = dict(identity)
+    legacy = normalized.pop("hparams", None)
+    if legacy is not None and legacy != normalized.get("ppo"):
+        normalized["hparams"] = legacy
+    return normalized
 
 
 def _open_budget(path: Path, budget_steps: int) -> tuple[RunBudget, str]:
@@ -399,8 +419,6 @@ def _run_locked(args: argparse.Namespace, output: Path) -> dict[str, Any]:
         "preprocessing": "running_reference_normalizer" if origin is None else origin["preprocessing"],
         "selection": selection_settings,
     }
-    if hparams_path is not None:
-        identity["hparams"] = hp.to_dict()
     if model_identity is not None:
         identity["model"] = model_identity
     extended_budget = bool(
@@ -411,7 +429,7 @@ def _run_locked(args: argparse.Namespace, output: Path) -> dict[str, Any]:
         comparable_identity = dict(identity)
         if extended_budget:
             comparable_identity["budget_steps"] = saved_identity["budget_steps"]
-        if comparable_identity != saved_identity:
+        if _normalized_identity(comparable_identity) != _normalized_identity(saved_identity):
             raise ValueError("saved reference checkpoint identity does not match this invocation (config, tracks, seed, PPO, budget, preprocessing, selection or runtime)")
         directory, manifest = current
         if not (output / "budget.json").exists():

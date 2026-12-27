@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 import unittest
 
@@ -14,6 +15,30 @@ from racing_event.track import TrackGeometry
 ROOT = Path(__file__).resolve().parents[1]
 TRACK = TrackGeometry.from_file(ROOT / "tests" / "fixtures" / "tracks" / "synthetic_oval.json")
 CONFIG = SimulationConfig.from_file(ROOT / "config" / "simulation.json")
+EXTREME_CONFIG = replace(
+    CONFIG,
+    tick_hz=120,
+    car=replace(
+        CONFIG.car,
+        length_m=2.5,
+        width_m=1.0,
+        max_speed_mps=200.0,
+        max_steering_rad=1.0,
+        steering_rate_rad_s=6.0,
+        max_accel_mps2=40.0,
+        max_brake_mps2=60.0,
+        drag_mps2_per_mps2=0.0,
+        peak_lateral_accel_mps2=60.0,
+        runoff_grip_factor=1.0,
+    ),
+    episode=replace(CONFIG.episode, backward_limit_m=0.0, standing_start_probability=1.0),
+    sensors=replace(CONFIG.sensors, ray_max_range_m=500.0, lookahead_distances_m=(1.0, 500.0)),
+)
+ASYMMETRIC_TRACK = replace(
+    TRACK,
+    half_width_left=np.full_like(TRACK.half_width_left, 7.0),
+    half_width_right=np.full_like(TRACK.half_width_right, 3.0),
+)
 
 
 class VectorizedEnvironmentTests(unittest.TestCase):
@@ -67,6 +92,74 @@ class VectorizedEnvironmentTests(unittest.TestCase):
         scalar_step = scalar.step([0.1, 0.5])
         vector_step = vector.step([[0.1, 0.5]])
         np.testing.assert_array_equal(scalar_step[0], vector_step[0][0])
+
+    def test_extreme_but_valid_config_keeps_scalar_vector_observation_parity(self) -> None:
+        scalar = RacingEnv(TRACK, EXTREME_CONFIG)
+        vector = VectorizedRacingEnv(TRACK, EXTREME_CONFIG, n_envs=1)
+        scalar_observation, _ = scalar.reset(
+            seed=17, spawn_s=200.0, lateral_offset=0.0, initial_speed=120.0, heading_error=0.0
+        )
+        vector_observation, _ = vector.reset(
+            seed=17, spawn_s=200.0, lateral_offset=0.0, initial_speed=120.0, heading_error=0.0
+        )
+        np.testing.assert_array_equal(scalar_observation, vector_observation[0])
+        self.assertTrue(np.all(np.isfinite(scalar_observation)))
+        for action in ([0.8, 1.0], [-1.0, -1.0], [1.0, 0.0]):
+            scalar_step = scalar.step(action)
+            vector_step = vector.step([action])
+            np.testing.assert_array_equal(scalar_step[0], vector_step[0][0])
+            if scalar_step[2] or scalar_step[3]:
+                break
+
+    def test_lateral_offset_saturates_and_is_symmetric_for_unequal_widths(self) -> None:
+        scalar = RacingEnv(ASYMMETRIC_TRACK, CONFIG)
+        vector = VectorizedRacingEnv(ASYMMETRIC_TRACK, CONFIG, n_envs=4)
+        offsets = np.asarray([7.5, -3.5, 3.5, -1.5])
+        expected = (1.0, -1.0, 0.5, -0.5)
+        vector_observations, _ = vector.reset(
+            seed=6, spawn_s=0.0, lateral_offset=offsets, initial_speed=0.0, heading_error=0.0
+        )
+        for index, (offset, value) in enumerate(zip(offsets, expected)):
+            scalar_observation, _ = scalar.reset(
+                seed=6, spawn_s=0.0, lateral_offset=float(offset), initial_speed=0.0, heading_error=0.0
+            )
+            np.testing.assert_array_equal(scalar_observation, vector_observations[index])
+            if abs(value) == 1.0:
+                self.assertEqual(float(scalar_observation[4]), value)
+            else:
+                self.assertAlmostEqual(float(scalar_observation[4]), value, delta=1.0e-3)
+        self.assertEqual(float(vector_observations[0, 4]), 1.0)
+        self.assertEqual(float(vector_observations[1, 4]), -1.0)
+        self.assertAlmostEqual(
+            abs(float(vector_observations[2, 4])), abs(float(vector_observations[3, 4])), delta=1.0e-3
+        )
+
+    def test_reverse_driving_after_spawn_awards_no_last_sector_checkpoint(self) -> None:
+        env = self.make_vector()
+        env.reset(seed=9, spawn_s=100.0, lateral_offset=0.0, initial_speed=0.0, heading_error=0.0)
+        env.state.heading[0] += np.pi
+        for _ in range(10):
+            _, _, terminated, truncated, info = env.step(np.asarray([[0.0, 1.0]]))
+            self.assertFalse(terminated[0] or truncated[0])
+        self.assertLess(info["distance_since_spawn"][0], 0.0)
+        self.assertEqual(int(info["sector_index"][0]), 0)
+        self.assertEqual(int(info["sector_coverage_mask"][0]), 0)
+        self.assertEqual(info["signals"]["checkpoint"][0], 0.0)
+
+    def test_single_action_is_accepted_for_exactly_one_active_lane(self) -> None:
+        env = self.make_vector(3)
+        env.reset(seed=4, evaluation=True)
+        action = np.asarray([0.2, 0.5])
+        with self.assertRaises(ValueError):
+            env.step(action)
+        observations, rewards, terminated, truncated, info = env.step(
+            action, active_mask=np.asarray([False, True, False])
+        )
+        self.assertEqual(observations.shape, (3, env.observation_size))
+        np.testing.assert_array_equal(info["active_mask"], np.asarray([False, True, False]))
+        np.testing.assert_array_equal(rewards[[0, 2]], np.zeros(2))
+        np.testing.assert_array_equal(terminated, np.zeros(3, dtype=bool))
+        np.testing.assert_array_equal(truncated, np.zeros(3, dtype=bool))
 
     def test_batch_seed_and_actions_are_deterministic(self) -> None:
         actions = np.asarray([[0.1, 0.6], [-0.2, 0.4], [0.0, -0.3], [0.4, 0.2]])

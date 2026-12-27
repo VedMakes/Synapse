@@ -34,7 +34,11 @@ class BudgetedEnv:
     def __getattr__(self, name: str) -> Any:
         return getattr(self.env, name)
 
-    def _reserve(self, active_mask: np.ndarray | None) -> np.ndarray:
+    def _reserve(
+        self,
+        actions: Any,
+        active_mask: np.ndarray | None,
+    ) -> tuple[np.ndarray, np.ndarray]:
         if active_mask is None:
             mask = np.ones(self.env.n_envs, dtype=bool)
         else:
@@ -42,18 +46,23 @@ class BudgetedEnv:
             if mask.shape != (self.env.n_envs,) or mask.dtype != np.dtype(bool):
                 raise ValueError(f"active_mask must be a boolean array with shape ({self.env.n_envs},)")
             mask = mask.copy()
+        # Lanes that already ended cannot advance, so they are not charged.
+        mask &= ~self.env.done
+        # Validate the action before consuming: a malformed action must not
+        # burn transitions. The environment revalidates the clipped array.
+        action_array = self.env._validate_actions(actions, mask)
         count = int(np.count_nonzero(mask))
         if count:
             self.budget.consume(self.run_id, count)
-        return mask
+        return mask, action_array
 
     def step(self, actions: Any, *, active_mask: np.ndarray | None = None):
-        mask = self._reserve(active_mask)
-        return self.env.step(actions, active_mask=mask)
+        mask, action_array = self._reserve(actions, active_mask)
+        return self.env.step(action_array, active_mask=mask)
 
     def step_raw(self, actions: Any, *, active_mask: np.ndarray | None = None):
-        mask = self._reserve(active_mask)
-        return self.env.step_raw(actions, active_mask=mask)
+        mask, action_array = self._reserve(actions, active_mask)
+        return self.env.step_raw(action_array, active_mask=mask)
 
 
 __all__ = ["BudgetedEnv"]

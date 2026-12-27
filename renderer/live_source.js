@@ -2,6 +2,8 @@
 
 export const LIVE_SCHEMA_VERSION = 1;
 const MAX_MESSAGE_BYTES = 256 * 1024;
+const MAX_TRACK_POINTS = 20000;
+const TRACK_RINGS = ['centerline', 'left_boundary', 'right_boundary', 'barrier_left', 'barrier_right'];
 
 function finite(value, name) {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
@@ -30,7 +32,30 @@ function validateCar(car) {
   }
   requiredString(car.participant_id, 'participant_id');
   requiredString(car.status, 'status');
+  if (car.label != null && (typeof car.label !== 'string' || car.label.length > 200)) {
+    throw new Error('Live car.label is invalid');
+  }
   return car;
+}
+
+function validateTrack(track) {
+  if (!track || typeof track !== 'object' || !track.meta || typeof track.meta !== 'object') {
+    throw new Error('Live hello track is invalid');
+  }
+  let expectedLength = null;
+  for (const name of TRACK_RINGS) {
+    const ring = track[name];
+    if (!Array.isArray(ring) || ring.length < 1 || ring.length > MAX_TRACK_POINTS) {
+      throw new Error(`Live track.${name} is invalid`);
+    }
+    for (const point of ring) {
+      if (!Array.isArray(point) || point.length !== 2 || !Number.isFinite(point[0]) || !Number.isFinite(point[1])) {
+        throw new Error(`Live track.${name} must contain finite [x, y] pairs`);
+      }
+    }
+    if (expectedLength === null) expectedLength = ring.length;
+    else if (ring.length !== expectedLength) throw new Error('Live track rings must have equal length');
+  }
 }
 
 export function parseLiveMessage(raw, previous = {}) {
@@ -64,9 +89,7 @@ export function parseLiveMessage(raw, previous = {}) {
   if (kind === 'synapse.live.hello') {
     if (!Number.isInteger(message.physics_hz) || message.physics_hz < 1) throw new Error('Live physics_hz is invalid');
     if (!Number.isInteger(message.control_hz) || message.control_hz < 1) throw new Error('Live control_hz is invalid');
-    if (!message.track || !message.track.meta || !Array.isArray(message.track.centerline)) {
-      throw new Error('Live hello track is invalid');
-    }
+    validateTrack(message.track);
     if (!Array.isArray(message.entrants) || message.entrants.length < 1 || message.entrants.length > 4) {
       throw new Error('Live hello entrants are invalid');
     }

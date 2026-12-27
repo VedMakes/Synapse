@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 import tempfile
 import unittest
@@ -159,6 +160,21 @@ class PpoTests(unittest.TestCase):
         PPOTrainer(second, PPOHyperparameters(update_epochs=1)).update(second_batch)
         for first_value, second_value in zip(first.state_dict().values(), second.state_dict().values()):
             torch.testing.assert_close(first_value, second_value)
+
+    def test_boundary_actions_update_but_out_of_range_actions_are_rejected(self) -> None:
+        torch.manual_seed(13)
+        policy = FixedMLPActorCritic(4)
+        batch = make_batch(policy)
+        at_boundary = np.array(batch.actions, copy=True)
+        at_boundary[...] = np.asarray([1.0, -1.0])
+        result = PPOTrainer(policy, PPOHyperparameters(update_epochs=1)).update(
+            replace(batch, actions=at_boundary)
+        )
+        self.assertEqual(result.transitions, 4)
+        with self.assertRaisesRegex(ValueError, "inside \\[-1, 1\\]"):
+            PPOTrainer(policy, PPOHyperparameters(update_epochs=1)).update(
+                replace(batch, actions=at_boundary * 1.01)
+            )
 
     def test_constant_returns_have_no_explained_variance(self) -> None:
         torch.manual_seed(5)

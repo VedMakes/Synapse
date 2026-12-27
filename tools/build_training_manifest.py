@@ -50,6 +50,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output", type=Path, default=None)
     parser.add_argument("--release-id", default="synapse-local-participant-prototype")
     parser.add_argument("--config", type=Path, default=ROOT / "config" / "simulation.json")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="compare the built manifest with the existing output file instead of writing it",
+    )
     return parser.parse_args()
 
 
@@ -95,6 +100,17 @@ def main() -> None:
     args = parse_args()
     manifest = build_manifest(args.tracks_dir, args.release_id, args.config)
     output = args.output or args.tracks_dir.parent / "train_manifest.json"
+    if args.check:
+        if not output.is_file():
+            raise SystemExit(f"manifest is missing: {output}")
+        try:
+            existing = json.loads(output.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise SystemExit(f"manifest is not valid JSON: {output}: {exc}") from exc
+        if existing != manifest:
+            raise SystemExit(f"manifest is out of date: {output}")
+        print(f"manifest is up to date: {output}")
+        return
     _atomic_write(output, manifest)
     print(f"validated {len(manifest['maps'])} public training maps")
     print(f"wrote {output}")

@@ -232,6 +232,38 @@ class ReferenceCheckpointTests(unittest.TestCase):
                     runner.run(arguments(output, **overrides))
             self.assertEqual((output / "budget.json").read_bytes(), before)
 
+    def test_resume_with_or_without_explicit_hparams_keeps_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            hparams = root / "hparams.json"
+            # Restates the effective defaults, so the PPO block is unchanged.
+            hparams.write_text(json.dumps({"gamma": 0.99}), encoding="utf-8")
+            for first_with, second_with in ((False, True), (True, False)):
+                with self.subTest(first_with=first_with, second_with=second_with):
+                    output = root / f"run-{first_with}-{second_with}"
+                    first, second = arguments(output), arguments(output)
+                    if first_with:
+                        first.hparams = hparams
+                    if second_with:
+                        second.hparams = hparams
+                    runner.run(first)
+                    self.assertEqual(runner.run(second)["updates"], 2)
+
+    def test_legacy_duplicate_hparams_identity_is_normalized(self) -> None:
+        ppo = {"rollout_length": 3, "gamma": 0.99}
+        current = {"ppo": ppo, "seed": 17}
+        legacy = {**current, "hparams": ppo}
+        self.assertEqual(runner._normalized_identity(legacy), runner._normalized_identity(current))
+        divergent = {**current, "hparams": {**ppo, "gamma": 0.9}}
+        self.assertNotEqual(runner._normalized_identity(divergent), runner._normalized_identity(current))
+
+    def test_hparams_reject_fixed_actor_hidden_sizes(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "hparams.json"
+            path.write_text(json.dumps({"hidden_sizes": [128, 128]}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, r"fixed at \(64, 64\).*--model"):
+                runner._load_hparams(path)
+
     def test_mixed_optimizer_generation_is_rejected_even_with_valid_file_hashes(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / "run"

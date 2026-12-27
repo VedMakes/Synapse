@@ -194,13 +194,36 @@ def build_training_command(args: argparse.Namespace) -> list[str]:
     return command
 
 
+def checkpoint_markers(output_dir: Path) -> tuple[Path, ...]:
+    """Files whose presence means the trainer already produced durable output."""
+    return (
+        output_dir / "policy.pt",
+        output_dir / "reference_checkpoint.json",
+        output_dir / "artifact" / "manifest.json",
+        output_dir / "submission" / "manifest.json",
+    )
+
+
+def release_allocation_without_checkpoint(output_dir: Path) -> None:
+    """Return this directory's retrain slot only when no checkpoint was written."""
+    if any(path.exists() for path in checkpoint_markers(output_dir)):
+        return
+    try:
+        released = release_training_allocation(CLIENT_BUDGET_PATH, output_dir)
+        if released:
+            print("released client training allocation after failure before checkpoint", flush=True)
+    except ClientTrainingBudgetError as exc:
+        print(f"could not release failed client training allocation: {exc}", file=sys.stderr, flush=True)
+
+
 def main() -> None:
     args = parse_args()
     try:
         command = build_training_command(args)
+        output_dir = _workspace_path(str(args.output_dir), label="output_dir")
         allocation = reserve_training_allocation(
             CLIENT_BUDGET_PATH,
-            _workspace_path(str(args.output_dir), label="output_dir"),
+            output_dir,
             _positive_value(args.budget_steps, "--budget-steps"),
             max_retrains=DEFAULT_MAX_RETRAINS,
             max_steps_per_retrain=DEFAULT_MAX_STEPS_PER_RETRAIN,
@@ -213,20 +236,14 @@ def main() -> None:
         + ("; resuming existing allocation" if allocation.reused else ""),
         flush=True,
     )
-    completed = subprocess.run(command, cwd=ROOT, check=False)
-    if completed.returncode != 0:
-        output_dir = _workspace_path(str(args.output_dir), label="output_dir")
-        checkpoint_markers = (
-            output_dir / "policy.pt", output_dir / "reference_checkpoint.json",
-            output_dir / "artifact" / "manifest.json", output_dir / "submission" / "manifest.json",
-        )
-        if not any(path.exists() for path in checkpoint_markers):
-            try:
-                release_training_allocation(CLIENT_BUDGET_PATH, output_dir)
-                print("released client training allocation after failure before checkpoint", flush=True)
-            except ClientTrainingBudgetError as exc:
-                print(f"could not release failed client training allocation: {exc}", file=sys.stderr, flush=True)
-    raise SystemExit(completed.returncode)
+    returncode = 1  # A spawn failure or interrupt must still release the slot.
+    try:
+        completed = subprocess.run(command, cwd=ROOT, check=False)
+        returncode = completed.returncode
+    finally:
+        if returncode != 0:
+            release_allocation_without_checkpoint(output_dir)
+    raise SystemExit(returncode)
 
 
 if __name__ == "__main__":

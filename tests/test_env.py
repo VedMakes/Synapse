@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import math
 from pathlib import Path
+import tempfile
 import unittest
 
 import numpy as np
@@ -15,6 +17,26 @@ from racing_event.track import TrackGeometry
 ROOT = Path(__file__).resolve().parents[1]
 TRACK = TrackGeometry.from_file(ROOT / "tests" / "fixtures" / "tracks" / "synthetic_oval.json")
 CONFIG = SimulationConfig.from_file(ROOT / "config" / "simulation.json")
+
+
+class SimulationConfigValidationTests(unittest.TestCase):
+    def test_from_file_rejects_non_finite_json_constants(self) -> None:
+        template = '{"car": {"max_accel_mps2": %s, "peak_lateral_accel_mps2": %s}}'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "simulation.json"
+            for literal in ("NaN", "Infinity", "-Infinity"):
+                with self.subTest(literal=literal):
+                    path.write_text(template % (literal, 28.0), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        SimulationConfig.from_file(path)
+
+    def test_validate_rejects_negative_and_non_finite_physical_constants(self) -> None:
+        for name in ("max_accel_mps2", "peak_lateral_accel_mps2"):
+            for value in (-1.0, math.nan, math.inf):
+                with self.subTest(name=name, value=value):
+                    config = replace(CONFIG, car=replace(CONFIG.car, **{name: value}))
+                    with self.assertRaises(ValueError):
+                        config.validate()
 
 
 class RacingEnvironmentTests(unittest.TestCase):
@@ -87,6 +109,18 @@ class RacingEnvironmentTests(unittest.TestCase):
         self.assertFalse(terminated)
         self.assertTrue(truncated)
         self.assertEqual(info["signals"]["stuck"], 1.0)
+
+    def test_reverse_driving_after_spawn_awards_no_retroactive_sector_checkpoint(self) -> None:
+        env = self.make_env()
+        env.reset(seed=5, spawn_s=100.0, lateral_offset=0.0, initial_speed=0.0, heading_error=0.0)
+        env.state.heading += math.pi
+        for _ in range(10):
+            _, _, terminated, truncated, info = env.step([0.0, 1.0])
+            self.assertFalse(terminated or truncated)
+        self.assertLess(info["distance_since_spawn"], 0.0)
+        self.assertEqual(info["sector_index"], 0)
+        self.assertEqual(info["sector_coverage_mask"], 0)
+        self.assertEqual(info["signals"]["checkpoint"], 0.0)
 
     def test_training_spawn_can_match_evaluation_standing_start(self) -> None:
         config = replace(

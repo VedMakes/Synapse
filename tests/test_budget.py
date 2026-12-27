@@ -5,6 +5,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import numpy as np
+
 from racing_event.budget import (
     BudgetConfigurationError,
     BudgetCorruptionError,
@@ -12,6 +14,15 @@ from racing_event.budget import (
     RunLimitExceeded,
     StepLimitExceeded,
 )
+from racing_event.budgeted_env import BudgetedEnv
+from racing_event.config import SimulationConfig
+from racing_event.track import TrackGeometry
+from racing_event.vector_env import VectorizedRacingEnv
+
+
+ROOT = Path(__file__).resolve().parents[1]
+TRACK = TrackGeometry.from_file(ROOT / "tests" / "fixtures" / "tracks" / "synthetic_oval.json")
+CONFIG = SimulationConfig.from_file(ROOT / "config" / "simulation.json")
 
 
 def _concurrent_worker(path: str, result_queue: multiprocessing.Queue) -> None:
@@ -135,6 +146,27 @@ class RunBudgetTests(unittest.TestCase):
         self.assertEqual(stale_handle.consume(run_id, 7), 0)
         reopened = RunBudget.open(self.path, max_runs=1, max_steps_per_run=12)
         self.assertEqual(reopened.status(run_id)["used_steps"], 12)
+
+    def test_invalid_action_does_not_consume_budget(self) -> None:
+        budget = RunBudget.create(self.path, max_runs=1, max_steps_per_run=5)
+        run_id = budget.start_run()
+        env = VectorizedRacingEnv(TRACK, CONFIG, n_envs=2)
+        env.reset(seed=3, evaluation=True)
+        wrapped = BudgetedEnv(env, budget, run_id)
+        invalid_actions = (
+            np.zeros(2),  # a bare action does not address two lanes
+            np.zeros((3, 2)),  # wrong batch shape
+            np.zeros((2, 3)),  # wrong action width
+            np.asarray([[np.nan, 0.0], [0.0, 0.0]]),
+            np.asarray([[0.0, 0.0], [0.0, np.inf]]),
+        )
+        for position, action in enumerate(invalid_actions):
+            with self.subTest(position=position):
+                with self.assertRaises(ValueError):
+                    wrapped.step(action)
+                self.assertEqual(budget.remaining(run_id), 5)
+        wrapped.step(np.zeros((2, 2)))
+        self.assertEqual(budget.remaining(run_id), 3)
 
     def test_concurrent_processes_get_distinct_runs_without_lost_updates(self) -> None:
         RunBudget.create(self.path, max_runs=2, max_steps_per_run=5)

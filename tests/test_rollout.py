@@ -8,8 +8,10 @@ import unittest
 import numpy as np
 
 from racing_event.budget import RunBudget, StepLimitExceeded
+from racing_event.budgeted_env import BudgetedEnv
 from racing_event.config import EpisodeConfig, SimulationConfig
 from racing_event.observation import RunningObservationNormalizer, TrainingContract
+from racing_event.ppo import FixedMLPActorCritic, PPOTrainer
 from racing_event.rollout import PPOHyperparameters, RolloutCollector
 from racing_event.track import TrackGeometry
 from racing_event.vector_env import VectorizedRacingEnv
@@ -148,8 +150,23 @@ class RolloutCollectorTests(unittest.TestCase):
         result = collector.collect(1)
 
         np.testing.assert_array_equal(seen[0], [1.0, -1.0])
-        np.testing.assert_array_equal(result.batch.actions[0, 0], [5.0, -5.0])
+        np.testing.assert_array_equal(result.batch.actions[0, 0], [1.0, -1.0])
         np.testing.assert_array_equal(env.state.previous_longitudinal_command, [-1.0])
+
+    def test_saturating_policy_batch_is_accepted_by_ppo_update(self) -> None:
+        env = VectorizedRacingEnv(TRACK, CONFIG, reward=None, n_envs=2)
+
+        def saturating_policy(observations: np.ndarray) -> np.ndarray:
+            return np.full((observations.shape[0], 2), 5.0, dtype=np.float64)
+
+        collector = RolloutCollector(env, saturating_policy, self.budget, self.run_id, seed=3)
+        rollout = collector.collect(4)
+        active = rollout.batch.active_mask
+        np.testing.assert_array_equal(rollout.batch.actions[active], np.ones((4, 2)))
+        # The saturated batch must feed the PPO update instead of aborting it.
+        policy = FixedMLPActorCritic(collector.observation_size)
+        metrics = PPOTrainer(policy, PPOHyperparameters(update_epochs=1)).update(rollout.batch)
+        self.assertEqual(metrics.transitions, 4)
 
     def test_reward_failure_consumes_transition_and_blocks_stale_retry(self) -> None:
         env = VectorizedRacingEnv(TRACK, CONFIG, reward=None, n_envs=1)
@@ -177,6 +194,17 @@ class RolloutCollectorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "max_batch_steps"):
             collector.collect(8_193)
         self.assertEqual(self.budget.status(self.run_id)["used_steps"], 0)
+
+    def test_budget_managed_env_must_own_the_collector_ledger(self) -> None:
+        env = BudgetedEnv(VectorizedRacingEnv(TRACK, CONFIG, n_envs=2), self.budget, self.run_id)
+        other = RunBudget.create(Path(self.temp_dir.name) / "other-budget.json", max_runs=1, max_steps_per_run=8)
+        other_run = other.start_run()
+        with self.assertRaisesRegex(ValueError, "ledger owned by the budget-managed environment"):
+            RolloutCollector(env, ZeroPolicy(), other, other_run)
+        collector = RolloutCollector(env, ZeroPolicy(), self.budget, self.run_id, seed=7)
+        result = collector.collect(2)
+        self.assertEqual(result.batch.transitions, 2)
+        self.assertEqual(self.budget.status(self.run_id)["used_steps"], 2)
 
     def test_crash_reset_is_random_new_episode_and_budget_keeps_counting(self) -> None:
         class CrashProbe(VectorizedRacingEnv):

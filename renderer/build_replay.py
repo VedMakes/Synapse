@@ -37,7 +37,7 @@ def bundle_replays(racer_a_path: Path, racer_b_path: Path, output_path: Path) ->
     hash_a = data_a.get("track", {}).get("meta", {}).get("content_hash")
     hash_b = data_b.get("track", {}).get("meta", {}).get("content_hash")
     if hash_a != hash_b:
-        print(f"Warning: Replay track hashes differ ({hash_a} vs {hash_b})", file=sys.stderr)
+        raise ValueError(f"Replay track hashes differ ({hash_a} vs {hash_b})")
 
     # Embed CSS inline
     embedded_css = f"<style>\n{style_css}\n</style>"

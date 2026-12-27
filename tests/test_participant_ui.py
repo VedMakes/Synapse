@@ -711,6 +711,18 @@ class ParticipantUiApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(recording), original)
 
+    def test_replay_html_allows_same_origin_framing_but_status_does_not(self) -> None:
+        status, result = self.post("/api/watch", self.form)
+        self.assertEqual(status, 200, result)
+        status, headers, _ = self.request(result["browser_url"], method="GET")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["X-Frame-Options"], "SAMEORIGIN")
+        self.assertIn("frame-ancestors 'self'", headers["Content-Security-Policy"])
+        status, headers, _ = self.request("/api/status", method="GET")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["X-Frame-Options"], "DENY")
+        self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+
     def test_generic_watch_exports_saved_custom_rays_without_rewriting_contract(self) -> None:
         artifact = Path(self.form["artifact_dir"])
         before = {path.name: path.read_bytes() for path in artifact.iterdir()}

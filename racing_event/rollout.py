@@ -99,6 +99,12 @@ class RolloutBatch:
     ``active_mask`` before constructing PPO minibatches.  Keeping inactive
     lanes in the arrays preserves lane alignment and makes partial final
     budget reservations auditable.
+
+    ``actions`` stores the bounded command that the environment actually
+    applied (the policy output clipped to ``[-1, 1]``), so an optimizer can
+    recompute its log-probability without rejecting a saturating policy.  Raw
+    pre-clip outputs are only summarized in the rollout metrics (for example
+    ``action_saturation_rate``) and are not retained in the batch.
     """
 
     observations: np.ndarray
@@ -135,8 +141,9 @@ class RolloutCollector:
     ``policy`` receives a float32 array shaped ``(n_envs, observation_size)``
     and returns raw action commands shaped ``(n_envs, 2)``.  The collector
     accepts out-of-range finite actions so saturation can be logged; the
-    environment applies the authoritative ``[-1, 1]`` clipping. A participant
-    reward callback receives the clipped action that was actually applied.
+    environment applies the authoritative ``[-1, 1]`` clipping, and the
+    returned batch stores that applied action. A participant reward callback
+    receives the clipped action that was actually applied.
 
     A ``RunBudget`` reservation is made immediately before every environment
     step.  The reservation counts active lanes, not calls to ``step``.  If the
@@ -190,6 +197,13 @@ class RolloutCollector:
         self.training = bool(training)
         self.seed = seed
         self._budget_managed = bool(getattr(env, "budget_managed", False))
+        if self._budget_managed:
+            managed_budget = getattr(env, "budget", None)
+            managed_run_id = getattr(env, "run_id", None)
+            if managed_budget is not budget or managed_run_id != run_id:
+                raise ValueError(
+                    "budget and run_id must be the ledger owned by the budget-managed environment"
+                )
         self._raw_observation: np.ndarray | None = None
         self._invalid_reason: str | None = None
 
@@ -364,7 +378,7 @@ class RolloutCollector:
 
             observations.append(observation.copy())
             next_observations.append(next_observation.copy())
-            actions.append(raw_action.copy())
+            actions.append(applied_action.copy())
             rewards.append(np.asarray(reward, dtype=np.float64).copy())
             terminated.append(np.asarray(term, dtype=bool).copy())
             truncated.append(np.asarray(trunc, dtype=bool).copy())

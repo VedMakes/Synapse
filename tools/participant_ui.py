@@ -1681,7 +1681,7 @@ PAGE = r'''<!doctype html>
           target.textContent = `ONNX submission package ready · ${result.source_kind} · package: ${result.package_dir} · submission: ${result.submission_dir} · manifest: ${result.manifest_path}. No track or replay was included; choose the live-test/event track in section 04 or the organizer runner.`;
           $("package-state-chip").textContent = "ready";
        }
-       function renderRuns(runs) { const target = $("runs-table"); target.replaceChildren(); if (!runs.length) { target.textContent = "No saved runs yet."; return; } runs.forEach(run => { const row = document.createElement("div"); row.className = "run-row"; const identity = run.identity || {}, metrics = run.metrics || {}; row.textContent = `${run.name} · model ${identity.model ? identity.model.model_sha256.slice(0, 10) : "reference"} · steps ${metrics.budget_used ?? "—"} · `; const clone = document.createElement("button"); clone.textContent = "Clone"; clone.dataset.run = run.path; clone.addEventListener("click", () => { $("output-dir").value = `${run.path}-clone`; if (run.reward && run.reward.weights) Object.entries(run.reward.weights).forEach(([name, value]) => { if ($(`reward-${name}`)) $(`reward-${name}`).value = value; }); renderRewardWarnings(); syncControls(); }); row.appendChild(clone); const compare = document.createElement("button"); compare.textContent = "Evaluate both maps"; compare.addEventListener("click", () => action("evaluate-both", { source: run.path })); row.appendChild(compare); target.appendChild(row); }); }
+       function renderRuns(runs) { const target = $("runs-table"); target.replaceChildren(); if (!runs.length) { target.textContent = "No saved runs yet."; return; } runs.forEach(run => { const row = document.createElement("div"); row.className = "run-row"; const identity = run.identity || {}, metrics = run.metrics || {}; row.textContent = `${run.name} · model ${identity.model && identity.model.model_sha256 ? String(identity.model.model_sha256).slice(0, 10) : "reference"} · steps ${metrics.budget_used ?? "—"} · `; const clone = document.createElement("button"); clone.textContent = "Clone"; clone.dataset.run = run.path; clone.addEventListener("click", () => { $("output-dir").value = `${run.path}-clone`; if (run.reward && run.reward.weights) Object.entries(run.reward.weights).forEach(([name, value]) => { if ($(`reward-${name}`)) $(`reward-${name}`).value = value; }); renderRewardWarnings(); syncControls(); }); row.appendChild(clone); const compare = document.createElement("button"); compare.textContent = "Evaluate both maps"; compare.addEventListener("click", () => action("evaluate-both", { source: run.path })); row.appendChild(compare); target.appendChild(row); }); }
        function render(data) {
         latestStatus = data;
        const state = data.state || "idle", metrics = data.metrics || {}, used = Number(metrics.budget_used || 0), budget = Number(metrics.budget_steps || 1000000), remaining = Math.max(0, budget - used), clientBudget = data.client_budget || {};
@@ -1774,7 +1774,7 @@ PAGE = r'''<!doctype html>
        syncControls();
        try {
          const result = await request(`/api/${name}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
-            if (name === "watch") renderWatch(result); else if (name === "package") renderPackage(result); else if (name === "check-model") { const timing = result.latency_ok ? "PASS" : "WARN"; const timingNote = result.latency_ok ? "" : " · exceeds live budget"; const hint = result.hint ? ` · ${result.hint}` : ""; $("model-check-result").textContent = `${timing} · obs ${result.obs_size} · ${result.parameters} parameters · ${result.nodes} nodes · ${Number(result.latency_ms).toFixed(3)} ms${timingNote} · parity ${Number(result.parity_max_abs_diff).toExponential(2)}${hint}`; } else if (name === "evaluate-both") { $("runs-table").textContent = result.tracks.map(track => `${track.track_id}: ${track.repeats[0].status}`).join(" · "); } else if (name.startsWith("race/")) render({ ...latestStatus, race: result }); else render(result);
+            if (name === "watch") renderWatch(result); else if (name === "package") renderPackage(result); else if (name === "check-model") { const timing = result.latency_ok ? "PASS" : "WARN"; const timingNote = result.latency_ok ? "" : " · exceeds live budget"; const hint = result.hint ? ` · ${result.hint}` : ""; $("model-check-result").textContent = `${timing} · obs ${result.obs_size} · ${result.parameters} parameters · ${result.nodes} nodes · ${Number(result.latency_ms).toFixed(3)} ms${timingNote} · parity ${Number(result.parity_max_abs_diff).toExponential(2)}${hint}`; } else if (name === "evaluate-both") { $("runs-table").textContent = (result.tracks || []).map(track => `${track?.track_id ?? "track"}: ${track?.repeats?.[0]?.status ?? "unknown"}`).join(" · "); } else if (name.startsWith("race/")) render({ ...latestStatus, race: result }); else render(result);
        } catch (error) { errorTarget.textContent = error.message; errorTarget.focus(); }
        finally { pending = null; actionVersion++; syncControls(); refresh(); }
      }
@@ -1823,14 +1823,16 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _send(self, status: int, content_type: str, body: bytes, *, download: bool = False) -> None:
+    def _send(self, status: int, content_type: str, body: bytes, *, download: bool = False, frameable: bool = False) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+        # Replay HTML is embedded in the dashboard's <iframe>, so it must allow
+        # same-origin framing; every other response stays unembeddable.
+        self.send_header("X-Frame-Options", "SAMEORIGIN" if frameable else "DENY")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'self'" if frameable else "frame-ancestors 'none'")
         if download:
             self.send_header("Content-Disposition", 'attachment; filename="replay.json"')
         self.end_headers()
@@ -1905,7 +1907,7 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(replay_path, tuple):
                 download = action == "download"
                 self._send(200, "application/json" if download else "text/html; charset=utf-8",
-                           replay_path[0] if download else replay_path[1], download=download)
+                           replay_path[0] if download else replay_path[1], download=download, frameable=not download)
                 return
             try:
                 replay_path = _workspace_path(str(replay_path), label="replay")
@@ -1918,7 +1920,7 @@ class Handler(BaseHTTPRequestHandler):
                     body = stream.read(limit + 1)
                 if len(body) > limit:
                     raise ValueError("replay exceeds byte limit")
-                self._send(200, "application/json" if download else "text/html; charset=utf-8", body, download=download)
+                self._send(200, "application/json" if download else "text/html; charset=utf-8", body, download=download, frameable=not download)
             except (ValueError, OSError) as exc:
                 self._json(400, {"error": str(exc)})
         else:

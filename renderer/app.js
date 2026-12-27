@@ -990,6 +990,17 @@ function handleLiveEnd(message) {
   }
 }
 
+function failLiveConnection(text) {
+  showAlert(text, 'danger', 4000);
+  loadStatus.textContent = text;
+  loadingOverlay.classList.add('hidden');
+  setTimeout(() => { loadingOverlay.style.display = 'none'; }, 400);
+  if (!liveRunId && !scene) {
+    filePicker.style.display = 'flex';
+    btnClosePicker.style.display = 'block';
+  }
+}
+
 function startLiveConnection(url) {
   try {
     if (liveSocket) liveSocket.close();
@@ -1018,15 +1029,15 @@ function startLiveConnection(url) {
           showAlert(`LIVE PACKET ERROR: ${error.message}`, 'danger', 4000);
         }
       },
-      onError: () => showAlert('LIVE SOCKET ERROR', 'danger', 3000),
+      onError: () => {
+        if (!liveEnded) failLiveConnection('LIVE SOCKET ERROR');
+      },
       onClose: () => {
-        if (!liveEnded) showAlert('LIVE SOCKET CLOSED', 'warn', 3000);
+        if (!liveEnded) failLiveConnection('LIVE SOCKET CLOSED');
       },
     });
   } catch (error) {
-    showAlert(`LIVE CONNECTION FAILED: ${error.message}`, 'danger', 4000);
-    loadingOverlay.classList.add('hidden');
-    setTimeout(() => { loadingOverlay.style.display = 'none'; }, 400);
+    failLiveConnection(`LIVE CONNECTION FAILED: ${error.message}`);
   }
 }
 
@@ -1884,7 +1895,14 @@ btnClosePicker.addEventListener('click', () => {
 });
 
 // Keyboard Shortcuts
+function isEditableTarget(target) {
+  if (!target) return false;
+  const tag = typeof target.tagName === 'string' ? target.tagName.toLowerCase() : '';
+  return tag === 'input' || tag === 'select' || tag === 'textarea' || tag === 'button' || Boolean(target.isContentEditable);
+}
+
 document.addEventListener('keydown', (e) => {
+  if (isEditableTarget(e.target)) return;
   if (e.code === 'Space') { e.preventDefault(); btnPlay.click(); }
   if (e.code === 'KeyR') { btnRestart.click(); }
   if (e.code === 'KeyL') { btnLanes.click(); }
@@ -1999,7 +2017,18 @@ function startRace() {
 async function autoInit() {
   const liveQuery = new URLSearchParams(window.location.search).get('live');
   if (liveQuery) {
-    startLiveConnection(liveQuery);
+    let liveTarget = null;
+    try { liveTarget = new URL(liveQuery, window.location.href); } catch (_) { /* invalid URL: fall through to manual entry */ }
+    const localHosts = ['127.0.0.1', 'localhost', '[::1]'];
+    if (liveTarget && ['ws:', 'wss:'].includes(liveTarget.protocol) && localHosts.includes(liveTarget.hostname)) {
+      startLiveConnection(liveQuery);
+      return;
+    }
+    if (liveUrl) liveUrl.value = liveQuery;
+    pickerError.textContent = 'Auto-connect is limited to local ws:// or wss:// endpoints (127.0.0.1, localhost, [::1]). Review the URL and connect manually.';
+    loadingOverlay.style.display = 'none';
+    filePicker.style.display = 'flex';
+    btnClosePicker.style.display = 'block';
     return;
   }
   // 1. Check embedded data (for single-file bundled HTML distributions)

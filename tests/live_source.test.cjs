@@ -6,11 +6,23 @@ test.before(async () => {
   ({ parseLiveMessage } = await import('../renderer/live_source.js'));
 });
 
+function trackRing(length = 4) {
+  return Array.from({ length }, (_, index) => [index, index]);
+}
+
 function hello() {
   return {
     kind: 'synapse.live.hello', schema_version: 1, run_id: 'run-1',
     physics_hz: 30, control_hz: 30,
-    track: { meta: {}, centerline: [[0, 0]] }, entrants: [{ participant_id: 'a' }],
+    track: {
+      meta: {},
+      centerline: trackRing(),
+      left_boundary: trackRing(),
+      right_boundary: trackRing(),
+      barrier_left: trackRing(),
+      barrier_right: trackRing(),
+    },
+    entrants: [{ participant_id: 'a', label: 'Racer A' }],
   };
 }
 
@@ -39,4 +51,28 @@ test('live source rejects nonfinite and unsupported packets', () => {
   invalid.cars[0].speed = NaN;
   assert.throws(() => parseLiveMessage(JSON.stringify(invalid)), /finite/);
   assert.throws(() => parseLiveMessage(JSON.stringify({ ...hello(), kind: 'action' })), /Unsupported live message kind/);
+});
+
+test('live source rejects malformed hello track rings', () => {
+  const missing = hello();
+  delete missing.track.barrier_right;
+  assert.throws(() => parseLiveMessage(JSON.stringify(missing)), /track\.barrier_right/);
+
+  const unequal = hello();
+  unequal.track.left_boundary = trackRing(3);
+  assert.throws(() => parseLiveMessage(JSON.stringify(unequal)), /equal length/);
+
+  const nanPoint = hello();
+  nanPoint.track.centerline[1] = [Number.NaN, 0];
+  assert.throws(() => parseLiveMessage(JSON.stringify(nanPoint)), /finite \[x, y\] pairs/);
+
+  const oversized = hello();
+  oversized.track.centerline = Array.from({ length: 20001 }, () => [0, 0]);
+  assert.throws(() => parseLiveMessage(JSON.stringify(oversized)), /track\.centerline is invalid/);
+});
+
+test('live source rejects an over-long car label', () => {
+  const invalid = state();
+  invalid.cars[0].label = 'x'.repeat(201);
+  assert.throws(() => parseLiveMessage(JSON.stringify(invalid)), /car\.label/);
 });
