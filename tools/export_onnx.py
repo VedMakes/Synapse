@@ -23,9 +23,6 @@ from racing_event.participant_model import build_policy_from_model, load_policy_
 
 
 def export(source: Path, output: Path, *, reference: bool = False, model: Path | None = None) -> Path:
-    import onnx
-    from onnx import helper as h, numpy_helper as nh
-
     if output.exists() or output.is_symlink():
         raise ValueError("ONNX output must be a new directory")
     if reference:
@@ -50,6 +47,16 @@ def export(source: Path, output: Path, *, reference: bool = False, model: Path |
         layers = [(layer.weights, layer.bias, layer.activation) for layer in artifact.layers]
         mean, scale, clip = ((normalizer.mean, normalizer.std, normalizer.clip) if normalizer is not None
                              else (artifact._affine_mean, artifact._affine_scale, artifact._affine_clip))
+    return export_layers(layers, contract, output, mean=mean, scale=scale, clip=clip, normalizer=normalizer)
+
+
+def export_layers(layers, contract: TrainingContract, output: Path, *, mean=None, scale=None, clip=None,
+                  normalizer=None) -> Path:
+    """Write dense ``(weights, bias, activation)`` layers as an ONNX package."""
+    from onnx import helper as h, numpy_helper as nh
+
+    if output.exists() or output.is_symlink():
+        raise ValueError("ONNX output must be a new directory")
     nodes, initializers = [], []
 
     def constant(name, value):

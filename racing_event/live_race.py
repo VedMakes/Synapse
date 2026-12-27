@@ -238,28 +238,31 @@ def run_live_onnx_race(
     artifact_summaries: list[dict[str, Any]] = []
     try:
         for entrant in entrants:
-            source = Path(entrant.artifact_dir)
-            _require_onnx_manifest(source)
-            policy = (
-                stack.enter_context(IsolatedPolicy(
-                    source,
-                    image=worker_image,
-                    memory_mb=worker_memory_mb,
-                    startup_timeout=resolved["startup_timeout"],
-                    action_timeout=resolved["action_timeout"],
-                ))
-                if isolate else load_submission(source)
-            )
-            if policy.manifest.get("format") != FORMAT:
-                raise ValueError("live race accepts only synapse_onnx_policy artifacts")
-            if policy.manifest["environment_code_hash"] != engine_code_hash():
-                raise ValueError("entrant environment code hash does not match evaluator")
-            validate_evaluation_contract(env, policy.contract, policy.normalizer, require_track_match=False)
-            policies.append(policy)
-            summary = _artifact_summary(entrant, policy)
-            summary["artifact_bytes"] = sum(path.stat().st_size for path in source.iterdir() if path.is_file())
-            summary["model_bytes"] = (source / "model.onnx").stat().st_size
-            artifact_summaries.append(summary)
+            try:
+                source = Path(entrant.artifact_dir)
+                _require_onnx_manifest(source)
+                policy = (
+                    stack.enter_context(IsolatedPolicy(
+                        source,
+                        image=worker_image,
+                        memory_mb=worker_memory_mb,
+                        startup_timeout=resolved["startup_timeout"],
+                        action_timeout=resolved["action_timeout"],
+                    ))
+                    if isolate else load_submission(source)
+                )
+                if policy.manifest.get("format") != FORMAT:
+                    raise ValueError("live race accepts only synapse_onnx_policy artifacts")
+                if policy.manifest["environment_code_hash"] != engine_code_hash():
+                    raise ValueError("entrant environment code hash does not match evaluator")
+                validate_evaluation_contract(env, policy.contract, policy.normalizer, require_track_match=False)
+                policies.append(policy)
+                summary = _artifact_summary(entrant, policy)
+                summary["artifact_bytes"] = sum(path.stat().st_size for path in source.iterdir() if path.is_file())
+                summary["model_bytes"] = (source / "model.onnx").stat().st_size
+                artifact_summaries.append(summary)
+            except ValueError as exc:
+                raise ValueError(f"{entrant.display_label}: {exc}") from exc
 
         # Model/session construction and one representative inference happen
         # before the measured live clock starts.
@@ -468,6 +471,7 @@ def run_live_onnx_race(
                 "status": status,
                 "dnf_reason": dnf_reasons[index],
                 "steps": steps,
+                "distance_m": float(env.distance_since_spawn[index]),
                 "lap_time_s": steps / resolved["physics_hz"] if status == "finished" else None,
                 "mean_speed_mps": float(speed_totals[index] / steps) if steps else 0.0,
                 "trajectory_hash": trajectory_digests[index].hexdigest(),

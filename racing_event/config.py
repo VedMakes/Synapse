@@ -11,6 +11,7 @@ import json
 import math
 from numbers import Integral
 from pathlib import Path
+from typing import Any
 
 
 def _reject_json_constant(value: str) -> None:
@@ -118,7 +119,10 @@ class SimulationConfig:
 
     @classmethod
     def from_file(cls, path: str | Path) -> "SimulationConfig":
-        data = json.loads(Path(path).read_text(encoding="utf-8"), parse_constant=_reject_json_constant)
+        return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8"), parse_constant=_reject_json_constant))
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "SimulationConfig":
         if not isinstance(data, dict):
             raise ValueError("simulation config must be a JSON object")
         car = CarConfig(**data.get("car", {}))
