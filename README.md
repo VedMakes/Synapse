@@ -414,8 +414,8 @@ selected Python environment and reports the missing PyTorch/CUDA/driver/device
 component instead of silently falling back to CPU. CPU and GPU checkpoints have
 different runtime identities, so resume a run on its original processor.
 
-A race lasts up to 240 seconds. A good driver laps Monaco in about 90 seconds and
-Spa in about 150, so braking for corners matters more than holding the throttle.
+A race lasts up to 240 seconds. The house drivers lap Monaco in
+about two minutes and Spa in about three, so braking for corners matters more than holding the throttle.
 
 The car can slide. Its tyres share their grip between turning, driving and
 braking, so full throttle in a slow or medium-speed corner swings the tail out;

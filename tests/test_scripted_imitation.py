@@ -22,7 +22,8 @@ class ScriptedImitationTests(unittest.TestCase):
                 "margin": 0.7,
                 "rounds": 2,
                 "epochs": 2,
-                "samples_per_track": 8,
+                "n_envs": 2,
+                "steps": 4,
                 "seed": 17,
             })())
             self.assertEqual(report["samples"], 32)

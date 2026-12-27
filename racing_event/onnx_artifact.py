@@ -129,9 +129,10 @@ class OnnxPolicyArtifact:
         if values.shape != (1, self.observation_size) or values.dtype.kind != "f" or not np.isfinite(values).all():
             raise ValueError("ONNX input must be a finite floating-point batch of one")
         result = self.session.run(["actions"], {"observations": values.astype(np.float32)})[0]
-        if result.shape != (1, 2) or result.dtype != np.float32 or not np.isfinite(result).all() or np.any(np.abs(result) > 1):
+        if result.shape != (1, 2) or result.dtype != np.float32 or not np.isfinite(result).all():
             raise ValueError("ONNX policy produced invalid actions")
-        return result.copy()
+        # The graph ends in Tanh, but the runtime's float32 Tanh can round to just past 1.
+        return np.clip(result, -1.0, 1.0)
 
 
 def load_onnx_artifact(path: str | Path) -> OnnxPolicyArtifact:

@@ -1,6 +1,6 @@
 {
   "environment": {
-    "config_hash": "06908c903ce74ed20031e5e9409660e5dd98ed3e075fda7ed673e5b976615c22",
+    "config_hash": "9fea5978e0bae1c213ece8be65d801f1b1da758dec7659982007503ec2f33019",
     "observation_size": 23,
     "ray_angles_deg": [
       0.0,
@@ -18,23 +18,23 @@
   "manifest_version": "1",
   "maps": [
     {
-      "canonical_content_hash": "05fb50b6fa858ae9e337a2ae5587b3d7a2fe3dc95496045df0eb2e54635bb9a7",
-      "delivered_file_sha256": "624f51a008c2d860ceac86d86899b9a69a659c97b38cf7d3999de205d62b166d",
+      "canonical_content_hash": "b723032b88af062ee3d4d8321dceb827808d8cb86c1a2be4dab3304be324a572",
+      "delivered_file_sha256": "39564b9e270b8eea6167723c0a4216b08ee4ff49d91955bdbe8c047ecdad4890",
       "display_name": "Monaco",
       "geometry_version": "1.0",
       "map_id": "monaco",
-      "source_note": "Derived from the public Circuit de Monaco, current Grand Prix layout centerline in bacinger/f1-circuits (MIT); resampled, scaled, and bounded by SYNAPSE.",
+      "source_note": "Derived from the public Circuit de Monaco outline in bacinger/f1-circuits (MIT); smoothed, scaled, widened, and bounded by SYNAPSE.",
       "split": "train",
       "units": "metres",
       "validator": "TrackGeometry.validate"
     },
     {
-      "canonical_content_hash": "3b1a56f3dc3a6229e07850a56b64902a728de9dfa17ffe77b266fa93f7a562e9",
-      "delivered_file_sha256": "3042d17ecf91e507bd22247087c7be967c226bca0d5e23a8f3ab3452ccd4e061",
+      "canonical_content_hash": "b7452081e3f4ebda8dd010c4476971625302db705c123cf631190ad7b4741fb4",
+      "delivered_file_sha256": "78ed51427a024f9baa41a9ef4f23f4948daf71a7b3dc82909fbe7e9634d18cc0",
       "display_name": "Spa-Francorchamps",
       "geometry_version": "1.0",
       "map_id": "spa",
-      "source_note": "Derived from the public Circuit de Spa-Francorchamps, current Grand Prix layout centerline in bacinger/f1-circuits (MIT); resampled, scaled, and bounded by SYNAPSE.",
+      "source_note": "Derived from the public Circuit de Spa-Francorchamps outline in bacinger/f1-circuits (MIT); smoothed, scaled, widened, and bounded by SYNAPSE.",
       "split": "train",
       "units": "metres",
       "validator": "TrackGeometry.validate"

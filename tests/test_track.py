@@ -42,8 +42,10 @@ class TrackGeometryTests(unittest.TestCase):
             track = TrackGeometry.from_file(path)
             self.assertEqual(track.content_hash, track.meta["content_hash"])
             self.assertEqual(track.meta["geometry_version"], "1.0")
-            self.assertEqual(track.centerline.shape, (512, 2))
-            self.assertAlmostEqual(track.half_width_left[0] + track.half_width_right[0], 10.0)
+            self.assertAlmostEqual(track.half_width_left[0] + track.half_width_right[0], track.meta["track_width_m"])
+            # Neighbouring road segments must meet at a shallow angle to look and drive like a curve.
+            bends = np.angle(np.exp(1j * np.diff(track.heading, append=track.heading[0])))
+            self.assertLess(np.degrees(np.max(np.abs(bends))), 20.0)
             self.assertEqual(track.meta["source_license"], "MIT")
             self.assertAlmostEqual(track.meta["reference_length_m"], track.length)
 
@@ -130,8 +132,8 @@ class TrackGeometryTests(unittest.TestCase):
 
         left_ray = track.raycast(point, heading + np.pi / 2.0, 100.0)
         right_ray = track.raycast(point, heading - np.pi / 2.0, 100.0)
-        self.assertAlmostEqual(left_ray, 5.0, delta=0.2)
-        self.assertAlmostEqual(right_ray, 5.0, delta=0.2)
+        self.assertAlmostEqual(left_ray, track.half_width_left[0], delta=0.2)
+        self.assertAlmostEqual(right_ray, track.half_width_right[0], delta=0.2)
         self.assertEqual(track.raycast(point, heading, 0.0), 0.0)
 
     def test_rectangle_footprint_contacts_exported_edges(self) -> None:
@@ -139,15 +141,18 @@ class TrackGeometryTests(unittest.TestCase):
         point, heading, _ = track.point_at_s(0.0)
         left_normal = np.asarray([-np.sin(heading), np.cos(heading)])
 
+        boundary = track.half_width_left[0]
+        barrier = boundary + track.runoff_width
+
         clear = track.edge_status(point, heading, 4.8, 2.0)
         self.assertFalse(clear.off_track)
         self.assertFalse(clear.barrier_contact)
 
-        boundary_touch = track.edge_status(point + 4.0 * left_normal, heading, 4.8, 2.0)
+        boundary_touch = track.edge_status(point + (boundary - 1.0) * left_normal, heading, 4.8, 2.0)
         self.assertTrue(boundary_touch.off_track)
         self.assertFalse(boundary_touch.barrier_contact)
 
-        barrier_touch = track.edge_status(point + 9.0 * left_normal, heading, 4.8, 2.0)
+        barrier_touch = track.edge_status(point + (barrier - 1.0) * left_normal, heading, 4.8, 2.0)
         self.assertTrue(barrier_touch.barrier_contact)
 
         fully_outside_barrier = track.edge_status(point + 12.0 * left_normal, heading, 4.8, 2.0)
@@ -157,7 +162,7 @@ class TrackGeometryTests(unittest.TestCase):
         rng = np.random.default_rng(4)
         for path in FIXTURES:
             track = TrackGeometry.from_file(path)
-            positions = track.centerline[rng.integers(0, 512, 40)] + rng.normal(0.0, 7.0, (40, 2))
+            positions = track.centerline[rng.integers(0, len(track.centerline), 40)] + rng.normal(0.0, 7.0, (40, 2))
             headings = rng.uniform(-4.0, 4.0, 40)
             batches = (
                 track.project(positions),

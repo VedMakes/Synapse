@@ -103,61 +103,71 @@ function buildEdgeLine(poly, color = 0xffffff, opacity = 0.95) {
   return new THREE.Line(geometry, material);
 }
 
-/** Build 3D curbs at corner apexes with vivid red & white teeth. */
+/** Add points along a smooth curve through a closed ring, so that bends look round up close. */
+function smoothRing(ring, steps) {
+  const n = ring.length;
+  return ring.flatMap((p1, i) => {
+    const p0 = ring[(i + n - 1) % n];
+    const p2 = ring[(i + 1) % n];
+    const p3 = ring[(i + 2) % n];
+    return Array.from({ length: steps }, (_, k) => {
+      const t = k / steps;
+      return p1.map((v, axis) => THREE.MathUtils.lerp(v, p2[axis], t)
+        + 0.5 * t * (1 - t) * ((1 - t) * (2 * v - p0[axis] - p2[axis]) + t * (2 * p2[axis] - v - p3[axis])));
+    });
+  });
+}
+
+/** Return the parts of the track that are drawn, with smooth outlines. */
+function smoothTrack(track, steps = 4) {
+  const between = (values, end) => values.flatMap((v, i) => (
+    Array.from({ length: steps }, (_, k) => THREE.MathUtils.lerp(v, values[i + 1] ?? end, k / steps))
+  ));
+  const smooth = { s: between(track.s, track.L), curvature: between(track.curvature, track.curvature[0]) };
+  for (const name of ['centerline', 'left_boundary', 'right_boundary', 'barrier_left', 'barrier_right']) {
+    smooth[name] = smoothRing(track[name], steps);
+  }
+  return smooth;
+}
+
+/** Build red and white curbs along the inside of the corners. */
 function buildCurbs(track) {
-  const group = new THREE.Group();
-  const curvature = track.curvature;
-  const left = track.left_boundary;
-  const right = track.right_boundary;
-  const n = left.length;
   const CURB_WIDTH = 0.85;
   const CURB_THRESHOLD = 0.012;
+  const STRIPE_LENGTH = 3;
+  const colors = [new THREE.Color(0xe10600), new THREE.Color(0xffffff)];
+  const positions = [];
+  const vertexColors = [];
 
-  const redMat = new THREE.MeshStandardMaterial({ color: 0xe10600, roughness: 0.4, metalness: 0.1 });
-  const whiteMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0.1 });
+  track.curvature.forEach((curvature, i) => {
+    if (Math.abs(curvature) < CURB_THRESHOLD) return;
+    const boundary = curvature > 0 ? track.left_boundary : track.right_boundary;
+    const next = (i + 1) % boundary.length;
+    // Each curb quad runs along the road edge and reaches onto the road.
+    const inward = (index) => {
+      const [x, y] = boundary[index];
+      const [cx, cy] = track.centerline[index];
+      const scale = CURB_WIDTH / Math.hypot(cx - x, cy - y);
+      return [x + (cx - x) * scale, y + (cy - y) * scale];
+    };
+    const [a, b, c, d] = [boundary[i], boundary[next], inward(next), inward(i)];
+    const color = colors[Math.floor(track.s[i] / STRIPE_LENGTH) % 2];
+    // Wind both sides the same way round, so that the curbs face up to the light.
+    for (const [x, y] of curvature > 0 ? [c, b, a, d, c, a] : [a, b, c, a, c, d]) {
+      positions.push(x, 0.03, -y);
+      vertexColors.push(color.r, color.g, color.b);
+    }
+  });
 
-  for (let i = 0; i < n; i++) {
-    if (Math.abs(curvature[i]) < CURB_THRESHOLD) continue;
-
-    const next = (i + 1) % n;
-    const isLeftCurb = curvature[i] < 0;
-    const boundary = isLeftCurb ? left : right;
-
-    const bCurr = boundary[i];
-    const bNext = boundary[next];
-    const dx = bNext[0] - bCurr[0];
-    const dy = bNext[1] - bCurr[1];
-    const len = Math.sqrt(dx * dx + dy * dy);
-    if (len < 0.001) continue;
-
-    const nx = isLeftCurb ? dy / len : -dy / len;
-    const ny = isLeftCurb ? -dx / len : dx / len;
-
-    const isRed = Math.floor(i / 2) % 2 === 0;
-    const curbMat = isRed ? redMat : whiteMat;
-
-    const p0 = [bCurr[0], bCurr[1]];
-    const p1 = [bNext[0], bNext[1]];
-    const p2 = [bNext[0] + nx * CURB_WIDTH, bNext[1] + ny * CURB_WIDTH];
-    const p3 = [bCurr[0] + nx * CURB_WIDTH, bCurr[1] + ny * CURB_WIDTH];
-
-    const positions = [
-      p0[0], 0.03, -p0[1],
-      p1[0], 0.03, -p1[1],
-      p2[0], 0.03, -p2[1],
-      p3[0], 0.03, -p3[1],
-    ];
-
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geo.setIndex([0, 1, 2, 0, 2, 3]);
-    geo.computeVertexNormals();
-
-    const mesh = new THREE.Mesh(geo, curbMat);
-    mesh.receiveShadow = true;
-    group.add(mesh);
-  }
-  return group;
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(vertexColors, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(positions.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({
+    vertexColors: true, roughness: 0.4, metalness: 0.1, side: THREE.DoubleSide,
+  }));
+  mesh.receiveShadow = true;
+  return mesh;
 }
 
 /** Build start / finish checkered grid line and high overhead gantry (100% outside barriers). */
@@ -343,15 +353,15 @@ function buildStadiumLights(track, trackCenter) {
 /** Build spectator grandstands — strictly placed outside the outer barriers. */
 function buildGrandstands(track, trackCenter) {
   const group = new THREE.Group();
-  const n = track.centerline.length;
-  const count = Math.min(20, Math.floor(n / 4));
 
   const standMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.5, metalness: 0.3 });
   const roofMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.3, metalness: 0.5 });
   const seatMatRed = new THREE.MeshStandardMaterial({ color: 0xe10600 });
   const seatMatBlue = new THREE.MeshStandardMaterial({ color: 0x2563eb });
 
-  for (let i = 2; i < count; i += 6) {
+  for (const distance of [20, 80, 140]) {
+    const i = track.s.findIndex((s) => s >= distance);
+    if (i < 0) break;
     const bL = track.barrier_left[i];
     const bR = track.barrier_right[i];
 
@@ -389,7 +399,8 @@ function buildGrandstands(track, trackCenter) {
 }
 
 /** Build the complete, sunlit 3D track environment. */
-export function buildTrackScene(track) {
+export function buildTrackScene(trackData) {
+  const track = smoothTrack(trackData);
   const group = new THREE.Group();
 
   // Compute track center

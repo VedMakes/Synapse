@@ -19,7 +19,6 @@ from racing_event.track import TrackGeometry
 
 CAR_WIDTH_M = 2.0
 TOTAL_TRACK_WIDTH_M = 10.0
-HALF_TRACK_WIDTH_M = TOTAL_TRACK_WIDTH_M / 2.0
 RUNOFF_WIDTH_M = 5.0
 SAMPLE_COUNT = 512
 SOURCE_NOTE = "Original synthetic development fixture; no real-track or held-out geometry."
@@ -66,8 +65,12 @@ def _uniform_resample(curve: Callable[[np.ndarray], np.ndarray], count: int = SA
     return samples
 
 
-def _geometry_data(track_id: str, display_name: str, curve: Callable[[np.ndarray], np.ndarray]) -> dict[str, object]:
-    centerline = _uniform_resample(curve)
+def geometry_data(
+    centerline: np.ndarray, track_width: float, runoff_width: float, details: dict[str, object]
+) -> dict[str, object]:
+    """Surround a uniformly sampled, closed centerline with road edges and barriers."""
+
+    half_width = track_width / 2.0
     next_points = np.roll(centerline, -1, axis=0)
     previous_points = np.roll(centerline, 1, axis=0)
     segment_vectors = next_points - centerline
@@ -80,47 +83,37 @@ def _geometry_data(track_id: str, display_name: str, curve: Callable[[np.ndarray
     tangent_norm = np.linalg.norm(central_tangent, axis=1)
     tangent = central_tangent / tangent_norm[:, None]
     normal_left = np.column_stack((-tangent[:, 1], tangent[:, 0]))
-    left_boundary = centerline + HALF_TRACK_WIDTH_M * normal_left
-    right_boundary = centerline - HALF_TRACK_WIDTH_M * normal_left
-    barrier_left = centerline + (HALF_TRACK_WIDTH_M + RUNOFF_WIDTH_M) * normal_left
-    barrier_right = centerline - (HALF_TRACK_WIDTH_M + RUNOFF_WIDTH_M) * normal_left
 
-    first_derivative = (next_points - previous_points) / (2.0 * nominal_spacing)
+    first_derivative = central_tangent / (2.0 * nominal_spacing)
     second_derivative = (next_points - 2.0 * centerline + previous_points) / (nominal_spacing * nominal_spacing)
     first_norm = np.linalg.norm(first_derivative, axis=1)
     curvature = (
         first_derivative[:, 0] * second_derivative[:, 1]
         - first_derivative[:, 1] * second_derivative[:, 0]
     ) / np.maximum(first_norm**3, 1.0e-12)
-    heading = np.arctan2(tangent[:, 1], tangent[:, 0])
-    minimum_radius = float(1.0 / np.max(np.abs(curvature)))
-    if minimum_radius < 12.0:
-        raise ValueError(f"{track_id} is too tight to be a physically drivable fixture: radius={minimum_radius:.2f} m")
 
     meta: dict[str, object] = {
-        "id": track_id,
-        "display_name": display_name,
-        "source_note": SOURCE_NOTE,
+        **details,
         "geometry_version": "1.0",
         "car_width_m": CAR_WIDTH_M,
-        "track_width_m": TOTAL_TRACK_WIDTH_M,
-        "width_ratio": TOTAL_TRACK_WIDTH_M / CAR_WIDTH_M,
-        "minimum_radius_m": minimum_radius,
+        "track_width_m": track_width,
+        "width_ratio": track_width / CAR_WIDTH_M,
+        "minimum_radius_m": float(1.0 / np.max(np.abs(curvature))),
     }
     data: dict[str, object] = {
         "version": "1.0",
         "centerline": centerline.tolist(),
         "s": s.tolist(),
         "L": length,
-        "heading": heading.tolist(),
+        "heading": np.arctan2(tangent[:, 1], tangent[:, 0]).tolist(),
         "curvature": curvature.tolist(),
-        "half_width_left": np.full(len(centerline), HALF_TRACK_WIDTH_M).tolist(),
-        "half_width_right": np.full(len(centerline), HALF_TRACK_WIDTH_M).tolist(),
-        "left_boundary": left_boundary.tolist(),
-        "right_boundary": right_boundary.tolist(),
-        "runoff_width": RUNOFF_WIDTH_M,
-        "barrier_left": barrier_left.tolist(),
-        "barrier_right": barrier_right.tolist(),
+        "half_width_left": np.full(len(centerline), half_width).tolist(),
+        "half_width_right": np.full(len(centerline), half_width).tolist(),
+        "left_boundary": (centerline + half_width * normal_left).tolist(),
+        "right_boundary": (centerline - half_width * normal_left).tolist(),
+        "runoff_width": runoff_width,
+        "barrier_left": (centerline + (half_width + runoff_width) * normal_left).tolist(),
+        "barrier_right": (centerline - (half_width + runoff_width) * normal_left).tolist(),
         "start_line_s": 0.0,
         "meta": meta,
     }
@@ -129,60 +122,28 @@ def _geometry_data(track_id: str, display_name: str, curve: Callable[[np.ndarray
 
 
 def build_track(track_id: str) -> dict[str, object]:
-    """Build and validate one named synthetic track in memory."""
+    """Build one named synthetic track in memory."""
 
     try:
         display_name, curve = CURVES[track_id]
     except KeyError as exc:
         raise ValueError(f"unknown synthetic track {track_id!r}") from exc
-    data = _geometry_data(track_id, display_name, curve)
-    # Run the exact loader-level validation before anything is written.
-    track = _track_from_data(data)
-    if track.content_hash != data["meta"]["content_hash"]:  # type: ignore[index]
-        raise ValueError("builder produced an inconsistent content hash")
-    return data
-
-
-def _track_from_data(data: dict[str, object]) -> TrackGeometry:
-    """Validate in-memory data using the same checks as ``from_file``."""
-
-    meta = data["meta"]
-    if not isinstance(meta, dict):
-        raise ValueError("builder metadata must be an object")
-    arrays = {
-        name: np.asarray(data[name], dtype=np.float64)
-        for name in (
-            "centerline",
-            "s",
-            "heading",
-            "curvature",
-            "half_width_left",
-            "half_width_right",
-            "left_boundary",
-            "right_boundary",
-            "barrier_left",
-            "barrier_right",
-        )
-    }
-    track = TrackGeometry(
-        track_id=str(meta["id"]),
-        centerline=arrays["centerline"],
-        s=arrays["s"],
-        length=float(data["L"]),
-        heading=arrays["heading"],
-        curvature=arrays["curvature"],
-        half_width_left=arrays["half_width_left"],
-        half_width_right=arrays["half_width_right"],
-        left_boundary=arrays["left_boundary"],
-        right_boundary=arrays["right_boundary"],
-        runoff_width=float(data["runoff_width"]),
-        barrier_left=arrays["barrier_left"],
-        barrier_right=arrays["barrier_right"],
-        start_line_s=float(data["start_line_s"]),
-        meta=dict(meta),
-        content_hash=str(meta["content_hash"]),
+    return geometry_data(
+        _uniform_resample(curve), TOTAL_TRACK_WIDTH_M, RUNOFF_WIDTH_M,
+        {"id": track_id, "display_name": display_name, "source_note": SOURCE_NOTE},
     )
-    track.validate()
+
+
+def write_track(data: dict[str, object], path: Path) -> TrackGeometry:
+    """Write a track file, replacing any existing one only if the loader accepts it."""
+
+    temporary = path.with_suffix(".tmp")
+    try:
+        temporary.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        track = TrackGeometry.from_file(temporary)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
     return track
 
 
@@ -194,9 +155,8 @@ def write_tracks(output_dir: str | Path, track_ids: list[str] | None = None) -> 
     selected = track_ids or list(CURVES)
     written: list[Path] = []
     for track_id in selected:
-        data = build_track(track_id)
         path = destination / f"{track_id}.json"
-        path.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        write_track(build_track(track_id), path)
         written.append(path)
     return written
 

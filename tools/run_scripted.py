@@ -7,15 +7,16 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+from typing import Any
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import numpy as np
 
-from racing_event.config import SimulationConfig
+from racing_event.config import CarConfig, SimulationConfig
 from racing_event.env import RacingEnv
-from racing_event.physics import cornering_speed, peak_grip
+from racing_event.physics import CarState, CarStateBatch, cornering_speed, peak_grip
 from racing_event.track import TrackGeometry
 
 
@@ -26,34 +27,35 @@ def environment_hash(track: TrackGeometry, config_path: Path) -> str:
     return digest.hexdigest()
 
 
-def safe_speed(env: RacingEnv, s: float, margin: float) -> float:
+def safe_speed(track: TrackGeometry, car: CarConfig, s: Any, margin: float) -> Any:
     """Return the fastest speed that can still slow down for every corner ahead."""
 
-    car = env.config.car
     braking = margin * car.max_brake_mps2
-    ahead = np.arange(0.0, env.state.speed**2 / (2.0 * braking) + 10.0, 5.0)
-    corner_speed = cornering_speed(car, env.track.curvature_at_s(s + ahead), margin)
-    return float(np.sqrt(np.min(corner_speed**2 + 2.0 * braking * ahead)))
+    ahead = np.arange(0.0, car.max_speed_mps**2 / (2.0 * braking), 5.0)
+    corner_speed = cornering_speed(car, track.curvature_at_s(np.asarray(s)[..., None] + ahead), margin)
+    return np.sqrt(np.min(corner_speed**2 + 2.0 * braking * ahead, axis=-1))
 
 
-def scripted_action(env: RacingEnv, margin: float = 0.7) -> np.ndarray:
+def scripted_action(
+    track: TrackGeometry, car: CarConfig, state: CarState | CarStateBatch, margin: float = 0.7
+) -> np.ndarray:
     """Follow the centerline, braking in time for the corners ahead.
 
+    ``state`` is one car or a batch, giving one action or one row per car.
     ``margin`` is the share of the car's grip and brakes to use: higher is faster.
     """
 
-    car, state = env.config.car, env.state
-    projection = env.track.project(np.array([state.x, state.y], dtype=np.float64))
-    curvature = env.track.curvature_at_s(projection.s + max(5.0, state.speed * 0.3))
-    slide_angle = np.arctan2(state.lateral_velocity, max(state.speed, 1.0))
+    projection = track.project(np.stack((state.x, state.y), axis=-1))
+    curvature = track.curvature_at_s(projection.s + np.maximum(5.0, state.speed * 0.3))
+    slide_angle = np.arctan2(state.lateral_velocity, np.maximum(state.speed, 1.0))
     steering = (np.arctan(car.wheelbase_m * curvature) + slide_angle) / car.max_steering_rad
     steering -= 0.9 * np.clip(projection.lateral_offset / 8.0, -1.0, 1.0)
-    steering -= 0.8 * env.track.observation_heading_error(state.heading, projection)
+    steering -= 0.8 * track.observation_heading_error(state.heading, projection)
     # Tyres share their grip between turning and pushing, so ease off the pedals in corners.
-    turning = min(1.0, abs(state.speed * state.yaw_rate) / peak_grip(car, state.speed))
+    turning = np.minimum(1.0, np.abs(state.speed * state.yaw_rate) / peak_grip(car, state.speed))
     pedal_limit = np.sqrt(1.0 - turning**2)
-    pedal = np.clip(0.5 * (safe_speed(env, projection.s, margin) - state.speed), -pedal_limit, pedal_limit)
-    return np.clip(np.asarray([steering, pedal], dtype=np.float64), -1.0, 1.0)
+    pedal = np.clip(0.5 * (safe_speed(track, car, projection.s, margin) - state.speed), -pedal_limit, pedal_limit)
+    return np.clip(np.stack((steering, pedal), axis=-1), -1.0, 1.0)
 
 
 def run(track_path: Path, config_path: Path, steps: int, participant_id: str) -> dict[str, object]:
@@ -65,7 +67,7 @@ def run(track_path: Path, config_path: Path, steps: int, participant_id: str) ->
     status = "dnf_timeout"
     lap_time_s: float | None = None
     for tick in range(steps):
-        action = scripted_action(env)
+        action = scripted_action(track, config.car, env.state)
         _, _, terminated, truncated, info = env.step(action)
         state = info["state"]
         assert isinstance(state, dict)

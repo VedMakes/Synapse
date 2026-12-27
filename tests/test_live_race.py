@@ -101,7 +101,9 @@ class LiveRaceTests(unittest.TestCase):
         self.assertEqual(messages[-1]["kind"], "synapse.live.end")
         states = [message for message in messages if message["kind"] == "synapse.live.state"]
         self.assertGreaterEqual(len(states), 2)
-        self.assertEqual(states[0]["tick"], 0)
+        # Slow viewers skip to the latest state, so only order and the final tick are certain.
+        sequence = [state["seq"] for state in states]
+        self.assertEqual(sequence, sorted(set(sequence)))
         self.assertEqual(states[-1]["tick"], 12)
         self.assertEqual(states[-1]["cars"][0]["status"], "dnf_timeout")
 

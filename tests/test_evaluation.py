@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 import unittest
 
 import numpy as np
@@ -96,8 +95,7 @@ class EvaluationTests(unittest.TestCase):
         env = self.make_env()
 
         def policy(_observations):
-            snapshot = SimpleNamespace(track=TRACK, config=CONFIG, state=env.state.item(0))
-            return scripted_action(snapshot)[None, :]
+            return scripted_action(TRACK, CONFIG.car, env.state)
 
         result = evaluate_policy(env, policy)
         self.assertEqual(result.status, "finished")

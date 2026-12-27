@@ -16,7 +16,7 @@ from typing import Any
 
 
 LIVE_SCHEMA_VERSION = 1
-LIVE_MAX_MESSAGE_BYTES = 256 * 1024
+LIVE_MAX_MESSAGE_BYTES = 1024 * 1024
 LIVE_PATH = "/live/v1"
 
 
@@ -163,7 +163,6 @@ class LiveStatePublisher:
         encoded = encode_live_message(message)
         if self._loop is None:
             return
-        self._latest_state = encoded
         self._loop.call_soon_threadsafe(self._enqueue_state, encoded)
 
     def publish_end(self, message: dict[str, Any]) -> None:

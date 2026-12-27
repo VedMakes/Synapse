@@ -1,7 +1,7 @@
 /* Read-only live state adapter. It validates packets but never simulates. */
 
 export const LIVE_SCHEMA_VERSION = 1;
-const MAX_MESSAGE_BYTES = 256 * 1024;
+const MAX_MESSAGE_BYTES = 1024 * 1024;
 const MAX_TRACK_POINTS = 20000;
 const TRACK_RINGS = ['centerline', 'left_boundary', 'right_boundary', 'barrier_left', 'barrier_right'];
 

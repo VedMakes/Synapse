@@ -39,7 +39,7 @@ let car = { ...game.config.car };
 let drive = null;
 let scenery = null;
 
-const bestKey = () => `synapse-best-${$('track').value}`;
+const bestKey = () => `synapse-best-${game.tracks[$('track').value].meta.content_hash}`;
 
 function showLaps() {
   const best = Number(localStorage.getItem(bestKey()));

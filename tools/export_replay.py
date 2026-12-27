@@ -6,7 +6,6 @@ import argparse
 import json
 from pathlib import Path
 import sys
-from types import SimpleNamespace
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -55,10 +54,7 @@ def export(args: argparse.Namespace) -> dict:
             raise ValueError("--contract and --metadata require --weights")
 
         def policy(_observations: np.ndarray) -> np.ndarray:
-            # The smoke controller reads a scalar snapshot, never steps a
-            # second simulator. All transitions still go through evaluation.
-            snapshot = SimpleNamespace(track=track, config=config, state=env.state.item(0))
-            return scripted_action(snapshot)[None, :]
+            return scripted_action(track, config.car, env.state)
     else:
         if args.contract is None:
             raise ValueError("--weights requires --contract with saved normalizer")

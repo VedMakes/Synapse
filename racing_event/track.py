@@ -25,6 +25,8 @@ import numpy as np
 
 _GEOMETRY_VERSION = "1.0"
 _EPS = 1.0e-9
+_CELL_M = 10.0  # Smallest cell of the maps that find nearby segments.
+_NEAR_ROAD_M = 25.0  # Positions farther than this from the centerline take the slow, full search.
 _TRACK_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _MAX_TRACK_ID_LENGTH = 64
 
@@ -93,70 +95,73 @@ def _points_in_polygon(points: np.ndarray, polygon: np.ndarray) -> np.ndarray:
     return inside | np.any(on_segment, axis=1)
 
 
-def _polygon_contains_all(container: np.ndarray, points: np.ndarray) -> bool:
-    return bool(np.all(_points_in_polygon(points, container)))
+def _ring_contains(container: np.ndarray, ring: np.ndarray) -> bool:
+    """Return whether ``container`` encloses ``ring``, given that they never touch."""
+
+    return bool(_points_in_polygon(ring[:1], container)[0])
 
 
-def _edge_intersection_matrix(first: np.ndarray, second: np.ndarray) -> np.ndarray:
-    """Return a matrix indicating which closed-polyline edges touch or cross.
+def _overlapping_boxes(
+    first_start: np.ndarray, first_end: np.ndarray, second_start: np.ndarray, second_end: np.ndarray, margin: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return index pairs of the segments whose bounding boxes come within ``margin``."""
 
-    Containment is intentionally not an intersection here.  The geometry is
-    made of nested rings, so containment is expected between several pairs.
+    first_low, first_high = np.minimum(first_start, first_end) - margin, np.maximum(first_start, first_end) + margin
+    second_low, second_high = np.minimum(second_start, second_end), np.maximum(second_start, second_end)
+    order = np.argsort(second_low[:, 0])
+    sorted_low = second_low[order, 0]
+    widest = np.max(second_high[:, 0] - second_low[:, 0])
+    begin = np.searchsorted(sorted_low, first_low[:, 0] - widest, side="left")
+    counts = np.searchsorted(sorted_low, first_high[:, 0], side="right") - begin
+    first_index = np.repeat(np.arange(len(first_start)), counts)
+    within = np.arange(len(first_index)) - np.repeat(np.cumsum(counts) - counts, counts)
+    second_index = order[np.repeat(begin, counts) + within]
+    overlap = np.all(
+        (first_low[first_index] <= second_high[second_index]) & (second_low[second_index] <= first_high[first_index]),
+        axis=1,
+    )
+    return first_index[overlap], second_index[overlap]
+
+
+def _edge_contacts(first: np.ndarray, second: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Return index pairs of the closed-polyline edges that touch or cross.
+
+    Containment is intentionally not a contact here.  The geometry is made of
+    nested rings, so containment is expected between several pairs.
     """
 
-    first_start = first
-    first_end = np.roll(first, -1, axis=0)
-    second_start = second
-    second_end = np.roll(second, -1, axis=0)
-    first_delta = first_end - first_start
-    second_delta = second_end - second_start
-    first_delta_grid = first_delta[:, None, :]
-    second_delta_grid = second_delta[None, :, :]
-    between = second_start[None, :, :] - first_start[:, None, :]
-    first_to_second_end = second_end[None, :, :] - first_start[:, None, :]
-    second_to_first_end = first_end[:, None, :] - second_start[None, :, :]
+    first_end, second_end = np.roll(first, -1, axis=0), np.roll(second, -1, axis=0)
+    first_length = np.linalg.norm(first_end - first, axis=1)
+    second_length = np.linalg.norm(second_end - second, axis=1)
+    margin = _EPS * max(1.0, float(np.max(first_length)), float(np.max(second_length)))
+    i, j = _overlapping_boxes(first, first_end, second, second_end, margin)
+    scale = np.maximum(1.0, np.maximum(first_length[i], second_length[j]))
+    tolerance, point_tolerance = _EPS * scale * scale, _EPS * scale
 
-    def cross_grid(left: np.ndarray, right: np.ndarray) -> np.ndarray:
-        return left[..., 0] * right[..., 1] - left[..., 1] * right[..., 0]
-
-    orientation_1 = cross_grid(first_delta_grid, between)
-    orientation_2 = cross_grid(first_delta_grid, first_to_second_end)
-    orientation_3 = cross_grid(second_delta_grid, -between)
-    orientation_4 = cross_grid(second_delta_grid, second_to_first_end)
-    scale = np.maximum(
-        1.0,
-        np.maximum(
-            np.linalg.norm(first_delta, axis=1)[:, None],
-            np.linalg.norm(second_delta, axis=1)[None, :],
-        ),
-    )
-    tolerance = _EPS * scale * scale
+    a, b, c, d = first[i], first_end[i], second[j], second_end[j]
+    orientation_1 = _cross_rows(b - a, c - a)
+    orientation_2 = _cross_rows(b - a, d - a)
+    orientation_3 = _cross_rows(d - c, a - c)
+    orientation_4 = _cross_rows(d - c, b - c)
     proper = (
         (((orientation_1 > tolerance) & (orientation_2 < -tolerance)) | ((orientation_1 < -tolerance) & (orientation_2 > tolerance)))
         & (((orientation_3 > tolerance) & (orientation_4 < -tolerance)) | ((orientation_3 < -tolerance) & (orientation_4 > tolerance)))
     )
 
     def on_segment(points: np.ndarray, starts: np.ndarray, ends: np.ndarray, orientations: np.ndarray) -> np.ndarray:
-        point_tolerance = _EPS * scale
-        return (
-            (np.abs(orientations) <= tolerance)
-            & (points[..., 0] >= np.minimum(starts[..., 0], ends[..., 0]) - point_tolerance)
-            & (points[..., 0] <= np.maximum(starts[..., 0], ends[..., 0]) + point_tolerance)
-            & (points[..., 1] >= np.minimum(starts[..., 1], ends[..., 1]) - point_tolerance)
-            & (points[..., 1] <= np.maximum(starts[..., 1], ends[..., 1]) + point_tolerance)
+        inside = (points >= np.minimum(starts, ends) - point_tolerance[:, None]) & (
+            points <= np.maximum(starts, ends) + point_tolerance[:, None]
         )
+        return (np.abs(orientations) <= tolerance) & np.all(inside, axis=1)
 
     touching = (
-        on_segment(second_start[None, :, :], first_start[:, None, :], first_end[:, None, :], orientation_1)
-        | on_segment(second_end[None, :, :], first_start[:, None, :], first_end[:, None, :], orientation_2)
-        | on_segment(first_start[:, None, :], second_start[None, :, :], second_end[None, :, :], orientation_3)
-        | on_segment(first_end[:, None, :], second_start[None, :, :], second_end[None, :, :], orientation_4)
+        on_segment(c, a, b, orientation_1)
+        | on_segment(d, a, b, orientation_2)
+        | on_segment(a, c, d, orientation_3)
+        | on_segment(b, c, d, orientation_4)
     )
-    return proper | touching
-
-
-def _polygons_intersect(first: np.ndarray, second: np.ndarray) -> bool:
-    return bool(np.any(_edge_intersection_matrix(first, second)))
+    contact = proper | touching
+    return i[contact], j[contact]
 
 
 class Projection(NamedTuple):
@@ -192,6 +197,17 @@ class _Segments(NamedTuple):
         ends = np.concatenate([np.roll(ring, -1, axis=0) for ring in rings])
         return cls(*starts.T.copy(), *ends.T.copy(), *(ends - starts).T.copy())
 
+    def distance_squared(self, position: np.ndarray) -> np.ndarray:
+        """Return the squared distance from each position to every segment."""
+
+        from_start_x = position[..., 0, None] - self.start_x
+        from_start_y = position[..., 1, None] - self.start_y
+        length_squared = np.maximum(self.dx * self.dx + self.dy * self.dy, _EPS)
+        fraction = np.clip((from_start_x * self.dx + from_start_y * self.dy) / length_squared, 0.0, 1.0)
+        offset_x = from_start_x - fraction * self.dx
+        offset_y = from_start_y - fraction * self.dy
+        return offset_x * offset_x + offset_y * offset_y
+
     def touch_rectangle(self, position: np.ndarray, heading: np.ndarray, length: float, width: float) -> np.ndarray:
         """Return whether any segment touches the filled, oriented rectangle.
 
@@ -224,6 +240,50 @@ class _Segments(NamedTuple):
         crosses = (self.start_y > y) != (self.end_y > y)
         side = self.dx * (y - self.start_y) - self.dy * (x - self.start_x)
         return np.count_nonzero(crosses & ((side > 0.0) == (self.dy > 0.0)), axis=-1) % 2 == 1
+
+
+class _SegmentMap:
+    """Grid that lists, for each cell, the segments within ``reach`` of it.
+
+    Queries then cost the same however long or finely sampled the track is.
+    """
+
+    def __init__(self, segments: _Segments, reach: float, cell: tuple[float, float]) -> None:
+        # The extra segment is a far-away dot that fills the unused places of short lists.
+        self.segments = _Segments(*(
+            np.append(values, filler) for values, filler in zip(segments, (1.0e9, 1.0e9, 1.0e9, 1.0e9, 0.0, 0.0))
+        ))
+        starts = np.stack((segments.start_x, segments.start_y), axis=-1)
+        ends = np.stack((segments.end_x, segments.end_y), axis=-1)
+        margin = reach + 1.0e-6
+        low, high = np.minimum(starts, ends) - margin, np.maximum(starts, ends) + margin
+        self.cell = np.asarray(cell)
+        self.origin = np.min(low, axis=0)
+        # An empty border around the grid stands for everywhere outside it.
+        first = np.floor((low - self.origin) / self.cell).astype(np.int64) + 1
+        last = np.floor((high - self.origin) / self.cell).astype(np.int64) + 1
+        self.shape = np.max(last, axis=0) + 2
+        spans = last - first + 1
+        counts = spans[:, 0] * spans[:, 1]
+        index = np.repeat(np.arange(len(starts)), counts)
+        within = np.arange(len(index)) - np.repeat(np.cumsum(counts) - counts, counts)
+        column = first[index, 0] + within // spans[index, 1]
+        row = first[index, 1] + within % spans[index, 1]
+        cells = column * self.shape[1] + row
+        self.members = index[np.argsort(cells, kind="stable")]
+        self.counts = np.bincount(cells, minlength=int(np.prod(self.shape)))
+        self.begins = np.cumsum(self.counts) - self.counts
+
+    def near(self, position: np.ndarray) -> tuple[np.ndarray, _Segments]:
+        """Return the listed segments of each position, with their indices, along a new last axis."""
+
+        place = np.clip(np.floor((position - self.origin) / self.cell) + 1, 0, self.shape - 1).astype(np.int64)
+        cells = place[..., 0] * self.shape[1] + place[..., 1]
+        counts = self.counts[cells][..., None]
+        slots = np.arange(max(1, int(np.max(counts, initial=0))))
+        listed = np.minimum(self.begins[cells][..., None] + slots, len(self.members) - 1)
+        index = np.where(slots < counts, self.members[listed], len(self.segments.dx) - 1)
+        return index, _Segments(*(values[index] for values in self.segments))
 
 
 @dataclass
@@ -260,6 +320,20 @@ class TrackGeometry:
     @cached_property
     def _barrier_segments(self) -> _Segments:
         return _Segments.from_rings(self.barrier_left, self.barrier_right)
+
+    @cached_property
+    def _segment_maps(self) -> dict[tuple[str, float | None], _SegmentMap]:
+        return {}
+
+    def _segment_map(self, name: str, reach: float | None) -> _SegmentMap:
+        """Return the map of one set of segments; no reach means whole rows of the plane."""
+
+        key = (name, reach)
+        if key not in self._segment_maps:
+            side = max(_CELL_M, (reach or 0.0) / 4.0)
+            cell = (np.inf, side) if reach is None else (side, side)
+            self._segment_maps[key] = _SegmentMap(getattr(self, name), reach or 0.0, cell)
+        return self._segment_maps[key]
 
     @classmethod
     def from_file(cls, path: str | Path) -> "TrackGeometry":
@@ -466,7 +540,7 @@ class TrackGeometry:
         ring_names = ["centerline", "left_boundary", "right_boundary", "barrier_left", "barrier_right"]
         for first_index in range(len(rings)):
             for second_index in range(first_index + 1, len(rings)):
-                if _polygons_intersect(rings[first_index], rings[second_index]):
+                if len(_edge_contacts(rings[first_index], rings[second_index])[0]):
                     raise ValueError(f"{ring_names[first_index]} intersects {ring_names[second_index]}")
 
         tangents = segment_vectors / segment_lengths[:, None]
@@ -493,19 +567,19 @@ class TrackGeometry:
 
         boundary_outer, boundary_inner = self._outer_inner(self.left_boundary, self.right_boundary, "boundaries")
         barrier_outer, barrier_inner = self._outer_inner(self.barrier_left, self.barrier_right, "barriers")
-        if not _polygon_contains_all(boundary_outer, self.centerline):
+        if not _ring_contains(boundary_outer, self.centerline):
             raise ValueError("centerline must be inside the outer boundary")
-        if np.any(_points_in_polygon(self.centerline, boundary_inner)):
+        if _ring_contains(boundary_inner, self.centerline):
             raise ValueError("centerline must be outside the inner boundary")
-        if not _polygon_contains_all(barrier_outer, boundary_outer):
+        if not _ring_contains(barrier_outer, boundary_outer):
             raise ValueError("outer barrier must contain the outer boundary")
-        if not _polygon_contains_all(boundary_inner, barrier_inner):
+        if not _ring_contains(boundary_inner, barrier_inner):
             raise ValueError("inner boundary must contain the inner barrier")
 
     @staticmethod
     def _outer_inner(first: np.ndarray, second: np.ndarray, name: str) -> tuple[np.ndarray, np.ndarray]:
-        first_contains_second = _polygon_contains_all(first, second)
-        second_contains_first = _polygon_contains_all(second, first)
+        first_contains_second = _ring_contains(first, second)
+        second_contains_first = _ring_contains(second, first)
         if first_contains_second == second_contains_first:
             raise ValueError(f"{name} must be strictly nested without crossing")
         if first_contains_second:
@@ -528,16 +602,9 @@ class TrackGeometry:
             raise ValueError(f"{name} contains a zero-length segment")
         if not closed:
             raise ValueError(f"{name} must be closed for track geometry")
-        intersections = _edge_intersection_matrix(points, points)
-        index_grid = np.arange(count)[:, None]
-        other_grid = np.arange(count)[None, :]
-        adjacent = np.abs(index_grid - other_grid) == 1
-        if closed:
-            adjacent |= (index_grid == 0) & (other_grid == count - 1)
-            adjacent |= (other_grid == 0) & (index_grid == count - 1)
-        intersections &= ~adjacent
-        np.fill_diagonal(intersections, False)
-        if np.any(intersections):
+        first_index, second_index = _edge_contacts(points, points)
+        apart = np.abs(first_index - second_index)
+        if np.any((apart > 1) & (apart < count - 1)):
             raise ValueError(f"{name} self-intersects, touches, or overlaps")
         if closed:
             for index in range(count):
@@ -559,25 +626,23 @@ class TrackGeometry:
 
     def project(self, position: np.ndarray | tuple[float, float]) -> Projection:
         point = _positions(position, "position")
-        segments, lengths = self._center_segments, self._center_lengths
-        from_start_x = point[..., 0, None] - segments.start_x
-        from_start_y = point[..., 1, None] - segments.start_y
-        fraction = np.clip(
-            (from_start_x * segments.dx + from_start_y * segments.dy) / (lengths * lengths), 0.0, 1.0
-        )
-        offset_x = from_start_x - fraction * segments.dx
-        offset_y = from_start_y - fraction * segments.dy
-        distance_squared = offset_x * offset_x + offset_y * offset_y
-        index = np.argmin(distance_squared, axis=-1)
+        nearby, segments = self._segment_map("_center_segments", _NEAR_ROAD_M).near(point)
+        distance_squared = segments.distance_squared(point)
+        nearest = np.argmin(distance_squared, axis=-1)[..., None]
+        index = np.array(np.take_along_axis(nearby, nearest, axis=-1)[..., 0])
+        far = np.take_along_axis(distance_squared, nearest, axis=-1)[..., 0] > _NEAR_ROAD_M**2
+        if np.any(far):
+            index[far] = np.argmin(self._center_segments.distance_squared(point[far]), axis=-1)
 
-        def nearest(values: np.ndarray) -> np.ndarray:
-            return np.take_along_axis(values, index[..., None], axis=-1)[..., 0]
-
-        dx, dy, length = segments.dx[index], segments.dy[index], lengths[index]
+        start_x, start_y, _, _, dx, dy = (values[index] for values in self._center_segments)
+        length = self._center_lengths[index]
+        from_start_x, from_start_y = point[..., 0] - start_x, point[..., 1] - start_y
+        fraction = np.clip((from_start_x * dx + from_start_y * dy) / (length * length), 0.0, 1.0)
+        offset_x, offset_y = from_start_x - fraction * dx, from_start_y - fraction * dy
         return Projection(
-            s=(self.s[index] + nearest(fraction) * length) % self.length,
-            distance=np.sqrt(nearest(distance_squared)),
-            lateral_offset=(dx * nearest(offset_y) - dy * nearest(offset_x)) / length,
+            s=(self.s[index] + fraction * length) % self.length,
+            distance=np.sqrt(offset_x * offset_x + offset_y * offset_y),
+            lateral_offset=(dx * offset_y - dy * offset_x) / length,
             heading=np.arctan2(dy, dx),
         )
 
@@ -605,8 +670,10 @@ class TrackGeometry:
         if not (0.0 < car_length < np.inf and 0.0 < car_width < np.inf):
             raise ValueError("car dimensions must be finite and positive")
 
-        def leaves(edges: _Segments) -> np.ndarray:
-            return edges.touch_rectangle(point, heading, car_length, car_width) | ~edges.enclose(point)
+        def leaves(edges: str) -> np.ndarray:
+            _, touchable = self._segment_map(edges, 0.5 * float(np.hypot(car_length, car_width))).near(point)
+            _, level = self._segment_map(edges, None).near(point)
+            return touchable.touch_rectangle(point, heading, car_length, car_width) | ~level.enclose(point)
 
         forward = 0.5 * car_length * np.stack((np.cos(heading), np.sin(heading)), axis=-1)
         left = 0.5 * car_width * np.stack((-np.sin(heading), np.cos(heading)), axis=-1)
@@ -617,8 +684,8 @@ class TrackGeometry:
         left_width, right_width = self.width_at_s(projection.s)
         excess = np.maximum(projection.lateral_offset - left_width, -projection.lateral_offset - right_width)
         return EdgeStatus(
-            off_track=leaves(self._boundary_segments),
-            barrier_contact=leaves(self._barrier_segments),
+            off_track=leaves("_boundary_segments"),
+            barrier_contact=leaves("_barrier_segments"),
             boundary_excess=np.maximum(np.max(excess, axis=-1), 0.0),
         )
 
@@ -632,7 +699,7 @@ class TrackGeometry:
         angle = _finite(angle, "angle")
         if not 0.0 <= max_range < np.inf:
             raise ValueError("max_range must be finite and non-negative")
-        segments = self._boundary_segments
+        _, segments = self._segment_map("_boundary_segments", float(max_range)).near(point)
         to_start_x = segments.start_x - point[..., 0, None]
         to_start_y = segments.start_y - point[..., 1, None]
         direction_x, direction_y = np.cos(angle)[..., None], np.sin(angle)[..., None]

@@ -195,6 +195,11 @@ class OnnxArtifactTests(unittest.TestCase):
             (self.target / "model.onnx").write_bytes(original_model)
             (self.target / "manifest.json").write_bytes(original_manifest)
 
+    def test_runtime_rounding_past_one_is_a_full_command(self):
+        policy = load_submission(self.target)
+        policy.session = mock.Mock(run=lambda *_: [np.array([[1.0000001, -1.0000001]], dtype=np.float32)])
+        np.testing.assert_array_equal(policy(np.zeros((1, policy.observation_size))), [[1.0, -1.0]])
+
     def test_loader_rejects_symlink_root_directory(self):
         from racing_event.onnx_artifact import load_onnx_artifact
         linked = self.root / "linked-loader-root"

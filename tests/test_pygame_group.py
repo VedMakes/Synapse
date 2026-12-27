@@ -18,7 +18,7 @@ import pygame
 from racing_event.pygame_renderer import PygameReplayRenderer, run_pygame
 from racing_event.replay import sample_replay
 from racing_event.replay_group import create_replay_group
-from test_replay_group import ROOT, recording
+from tests.test_replay_group import ROOT, recording
 
 
 class PygameGroupTests(unittest.TestCase):
