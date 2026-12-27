@@ -209,5 +209,5 @@ showTuning();
 openTrack();
 stage.renderer.setAnimationLoop(() => {
   draw(clock.getDelta());
-  stage.renderer.render(stage.scene, stage.camera);
+  stage.render();
 });

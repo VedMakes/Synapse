@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from pathlib import Path
 import re
@@ -65,10 +66,12 @@ class BuildReplayRendererTests(unittest.TestCase):
         html = output.read_text(encoding="utf-8")
         imports = json.loads(html.split('<script type="importmap">', 1)[1].split("</script>", 1)[0])["imports"]
         app = html.rsplit('<script type="module">', 1)[1]
-        used = set(re.findall(r"^import .* from '([^']+)';", app, flags=re.MULTILINE))
-        self.assertTrue(used)
-        self.assertLessEqual(used, set(imports))
-        self.assertTrue(all(url.startswith("data:text/javascript") for url in imports.values()))
+        prefix = "data:text/javascript;base64,"
+        self.assertTrue(all(url.startswith(prefix) for url in imports.values()))
+        sources = [app, *(base64.b64decode(url.removeprefix(prefix)).decode("utf-8") for url in imports.values())]
+        used = {name for source in sources for name in re.findall(r"^import .* from '([^']+)';", source, flags=re.MULTILINE)}
+        self.assertEqual(used, set(imports))
+        self.assertFalse(any(name.startswith(".") for name in used))
 
     def test_rejects_invalid_input_and_output_overwrite(self) -> None:
         output = self.tmp_path / "battle.html"

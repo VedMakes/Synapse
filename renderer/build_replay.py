@@ -21,19 +21,34 @@ def encode_replay_data(data: dict) -> str:
     return encoded.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
 
 
+LOCAL_IMPORT = re.compile(r"(?<=from ')\./(?=[^']+')")
+
+
 def embed_modules(html: str, renderer_dir: Path) -> str:
-    """Inline app.js and carry every module it needs inside the import map."""
+    """Inline app.js and carry every module it needs, at any depth, inside the import map.
 
-    def data_url(path: Path) -> str:
-        return "data:text/javascript;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+    An embedded module has no folder, so ``./name.js`` imports become plain ``name.js``.
+    """
 
-    app_js = (renderer_dir / "app.js").read_text(encoding="utf-8")
+    def read(name: str) -> str:
+        return LOCAL_IMPORT.sub("", (renderer_dir / name).read_text(encoding="utf-8"))
+
+    def data_url(source: str) -> str:
+        return "data:text/javascript;base64," + base64.b64encode(source.encode("utf-8")).decode("ascii")
+
+    app_js = read("app.js")
     opening, closing = '<script type="importmap">', "</script>"
     before, rest = html.split(opening, 1)
     declared, after = rest.split(closing, 1)
-    modules = json.loads(declared)["imports"]
-    modules.update({name: name for name in re.findall(r"from '(\./[^']+)'", app_js)})
-    imports = {name: data_url(renderer_dir / path) for name, path in modules.items()}
+    paths = json.loads(declared)["imports"]
+    imports: dict[str, str] = {}
+    pending = [app_js]
+    while pending:
+        for name in re.findall(r"^import .* from '([^']+)';", pending.pop(), flags=re.MULTILINE):
+            if name not in imports:
+                source = read(paths.get(name, name))
+                imports[name] = data_url(source)
+                pending.append(source)
     html = before + opening + json.dumps({"imports": imports}) + closing + after
     return html.replace('<script type="module" src="app.js"></script>', f'<script type="module">\n{app_js}\n</script>')
 

@@ -1,6 +1,7 @@
 /* Shared Three.js scenery, car model and stage used by every SYNAPSE viewer. */
 
 import * as THREE from 'three';
+import { buildClouds, shadeWithClouds } from './clouds.js';
 import { Road } from './road.js';
 
 /** Shortest-angle linear interpolation for heading (prevents wrapping jumps). */
@@ -380,7 +381,7 @@ function buildGrandstands(track, land) {
 }
 
 const GROUND_CELL_M = 8;
-const GROUND_REACH_M = 1500; // Past the camera range on every side of the circuit.
+const VIEW_RANGE_M = 2000;
 
 /**
  * Return the height of the land at any point: hills that blend the heights of the
@@ -418,7 +419,7 @@ function buildGround(track, land) {
     const [low, high] = [Math.min(...values) - 60, Math.max(...values) + 60];
     const inner = Array.from({ length: Math.ceil((high - low) / GROUND_CELL_M) + 1 }, (_, i) => low + i * GROUND_CELL_M);
     const outer = [];
-    for (let step = 2 * GROUND_CELL_M, reach = step; reach < 2 * GROUND_REACH_M; step *= 2, reach += step) outer.push(reach);
+    for (let step = 2 * GROUND_CELL_M, reach = step; reach < 2 * VIEW_RANGE_M; step *= 2, reach += step) outer.push(reach);
     return [...outer.map((reach) => low - reach).reverse(), ...inner, ...outer.map((reach) => inner.at(-1) + reach)];
   };
   const xs = lines(0);
@@ -524,7 +525,7 @@ export function buildTrackScene(trackData) {
   // 9. Spectator Grandstands
   group.add(buildGrandstands(track, land));
 
-  return group;
+  return shadeWithClouds(group);
 }
 
 // ============================================================
@@ -767,7 +768,7 @@ export function buildF1CarModel(liveryColor, accentColor, carNumber = '1') {
   shadow.position.y = 0.025;
   carGroup.add(shadow);
 
-  return carGroup;
+  return shadeWithClouds(carGroup);
 }
 
 /** Create the daylight scene, camera and WebGL renderer, sized to the window. */
@@ -805,11 +806,11 @@ export function disposeScene(root) {
 export function createStage(canvas) {
   const scene = new THREE.Scene();
 
-  // Vibrant daylight azure sky background and soft atmospheric haze
-  scene.background = new THREE.Color(0x7ec0ee);
-  scene.fog = new THREE.FogExp2(0x9bd0f5, 0.001);
+  // The haze has the colour of the sky and is almost solid at the camera's range, so nothing ends abruptly.
+  scene.background = new THREE.Color(0x86c4f0);
+  scene.fog = new THREE.FogExp2(0x86c4f0, 2 / VIEW_RANGE_M);
 
-  const camera = new THREE.PerspectiveCamera(54, window.innerWidth / window.innerHeight, 0.4, 1200);
+  const camera = new THREE.PerspectiveCamera(54, window.innerWidth / window.innerHeight, 0.4, VIEW_RANGE_M);
   camera.position.set(0, 60, 0);
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -821,6 +822,7 @@ export function createStage(canvas) {
   renderer.toneMappingExposure = 1.15;
 
   // High-intensity warm sunlight
+  const sunOffset = new THREE.Vector3(140, 220, 100);
   const sun = new THREE.DirectionalLight(0xfff8ee, 3.2);
   sun.castShadow = true;
   sun.shadow.mapSize.width = 2048;
@@ -836,9 +838,12 @@ export function createStage(canvas) {
   /** Keep the shadows around a point; moving in steps stops their edges from shimmering. */
   const followSun = ({ x, y, z }) => {
     sun.target.position.set(...[x, y, z].map((value) => Math.round(value / 20) * 20));
-    sun.position.set(140, 220, 100).add(sun.target.position);
+    sun.position.copy(sunOffset).add(sun.target.position);
   };
   followSun(scene.position);
+
+  const { clouds, drift } = buildClouds(sunOffset, VIEW_RANGE_M);
+  scene.add(clouds);
 
   // Hemisphere Light (Sky blue above, warm green grass bounce below)
   const hemi = new THREE.HemisphereLight(0x7dd3fc, 0x55aa44, 1.4);
@@ -853,5 +858,9 @@ export function createStage(canvas) {
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
   });
-  return { scene, camera, renderer, followSun };
+  const render = () => {
+    drift(performance.now() / 1000, camera);
+    renderer.render(scene, camera);
+  };
+  return { scene, camera, renderer, followSun, render };
 }

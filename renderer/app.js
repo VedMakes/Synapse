@@ -78,7 +78,7 @@ function sampleAtTime(frames, tickHz, timeS) {
 // MAIN APPLICATION STATE
 // ============================================================
 
-let scene, camera, renderer3d, followSun, clock;
+let scene, camera, followSun, renderStage, clock;
 let replayA = null, replayB = null;
 let carModelA = null, carModelB = null;
 let trackGroup = null;
@@ -344,7 +344,7 @@ function startLiveConnection(url) {
 
 /** Initialize Three.js WebGL Renderer, Camera, Lights for a vibrant sunlit F1 Grid. */
 function initThreeJS() {
-  ({ scene, camera, renderer: renderer3d, followSun } = createStage(canvas));
+  ({ scene, camera, followSun, render: renderStage } = createStage(canvas));
   clock = new THREE.Clock();
 }
 
@@ -861,7 +861,7 @@ function animate() {
   followSun(carModelA.position);
   drawMinimap(sA, sB, rotYA, rotYB);
 
-  renderer3d.render(scene, camera);
+  renderStage();
 }
 
 // ============================================================

@@ -241,7 +241,7 @@ function drawRace(seconds) {
 stage.renderer.setAnimationLoop(() => {
   const seconds = clock.getDelta();
   if (race !== null) drawRace(seconds);
-  stage.renderer.render(stage.scene, stage.camera);
+  stage.render();
 });
 
 $('name').value = localStorage.getItem('synapse-name') ?? '';
