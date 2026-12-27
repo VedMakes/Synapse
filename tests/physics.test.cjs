@@ -38,19 +38,29 @@ test('the browser finds the same track edges and barriers as Python', async () =
   }
 });
 
-test('held keys turn the car, ease off with speed and steer into slides', async () => {
+test('held keys turn the car at any speed, even under braking, and steer into slides', async () => {
   const { Keyboard } = await import('../renderer/keyboard.js');
-  const { carAt } = await import('../renderer/physics.js');
-  const steer = (codes, state) => {
+  const { carAt, stepCar } = await import('../renderer/physics.js');
+  const hold = (codes, start, ticks) => {
     const keyboard = new Keyboard();
     for (const code of codes) assert.ok(keyboard.set(code, true));
+    let state = { ...carAt(0, 0, 0), ...start };
     let action;
-    for (let i = 0; i < 60; i++) action = keyboard.action({ ...carAt(0, 0, 0), ...state }, trace.car, trace.dt);
-    return action;
+    for (let i = 0; i < ticks; i++) {
+      action = keyboard.action(state, trace.car, trace.dt);
+      state = stepCar(state, action, trace.car, trace.dt, false);
+    }
+    return { state, action };
   };
-  assert.deepEqual(steer(['ArrowLeft', 'KeyW'], {}), [1, 1]);
-  assert.deepEqual(steer(['ArrowRight', 'KeyW', 'Space'], {}), [-1, -1]);
-  assert.ok(steer(['KeyA'], { speed: 50 })[0] < 0.5);
-  assert.ok(steer([], { speed: 20, lateral_velocity: -8 })[0] < -0.1);
+  for (const speed of [15, 30, 50]) {
+    const coasting = hold(['ArrowLeft'], { speed }, 30).state;
+    const braking = hold(['KeyA', 'Space'], { speed }, 30).state;
+    assert.ok(coasting.heading > 0.5, `${speed} m/s`);
+    assert.ok(braking.heading > 0.6 * coasting.heading, `${speed} m/s`);
+    assert.ok(braking.speed < coasting.speed - 5, `${speed} m/s`);
+    assert.ok(hold(['ArrowRight'], { speed }, 30).state.heading < -0.5, `${speed} m/s`);
+  }
+  assert.equal(hold(['ArrowUp', 'ArrowDown'], {}, 30).action[1], -1);
+  assert.ok(hold([], { speed: 20, lateral_velocity: -8 }, 5).action[0] < -0.1);
   assert.equal(new Keyboard().set('KeyQ', true), false);
 });
