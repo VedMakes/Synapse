@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -57,6 +58,17 @@ class BuildReplayRendererTests(unittest.TestCase):
             marker = f'<script id="{script_id}" type="application/json">\n'
             encoded = html.split(marker, 1)[1].split("\n</script>", 1)[0]
             self.assertEqual(validate_replay(json.loads(encoded)), load_replay(path))
+
+    def test_bundle_needs_no_neighbouring_files(self) -> None:
+        output = self.tmp_path / "battle.html"
+        bundle_replays(self.racer_a, self.racer_b, output)
+        html = output.read_text(encoding="utf-8")
+        imports = json.loads(html.split('<script type="importmap">', 1)[1].split("</script>", 1)[0])["imports"]
+        app = html.rsplit('<script type="module">', 1)[1]
+        used = set(re.findall(r"^import .* from '([^']+)';", app, flags=re.MULTILINE))
+        self.assertTrue(used)
+        self.assertLessEqual(used, set(imports))
+        self.assertTrue(all(url.startswith("data:text/javascript") for url in imports.values()))
 
     def test_rejects_invalid_input_and_output_overwrite(self) -> None:
         output = self.tmp_path / "battle.html"

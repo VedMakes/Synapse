@@ -42,8 +42,7 @@ jobs:
 
       - name: Syntax-check renderer JS
         run: |
-          node --check renderer/app.js
-          node --check renderer/live_source.js
+          for file in renderer/*.js; do node --check "$file"; done
 
       - name: Check whitespace errors
         run: git diff --check

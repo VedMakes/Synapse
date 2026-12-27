@@ -1,0 +1,768 @@
+/* Shared Three.js scenery, car model and stage used by every SYNAPSE viewer. */
+
+import * as THREE from 'three';
+
+/** Shortest-angle linear interpolation for heading (prevents wrapping jumps). */
+export function lerpAngle(a, b, t) {
+  let diff = b - a;
+  diff = diff - Math.round(diff / (2 * Math.PI)) * 2 * Math.PI;
+  return a + diff * t;
+}
+
+/** Build a closed ribbon mesh between two polylines. */
+function buildRibbonMesh(polyA, polyB, material, y_offset = 0) {
+  const n = polyA.length;
+  const positions = [];
+  const indices = [];
+
+  for (let i = 0; i < n; i++) {
+    positions.push(polyA[i][0], y_offset, -polyA[i][1]);
+    positions.push(polyB[i][0], y_offset, -polyB[i][1]);
+  }
+
+  for (let i = 0; i < n; i++) {
+    const next = (i + 1) % n;
+    const a = i * 2;
+    const b = i * 2 + 1;
+    const c = next * 2;
+    const d = next * 2 + 1;
+    indices.push(a, c, b);
+    indices.push(b, c, d);
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+/** Build vertical barrier walls from a polyline with colored sponsor banners. */
+function buildBarrierWall(poly, height, baseColor = 0xf1f5f9) {
+  const group = new THREE.Group();
+  const n = poly.length;
+  const positions = [];
+  const indices = [];
+
+  for (let i = 0; i < n; i++) {
+    positions.push(poly[i][0], 0, -poly[i][1]);
+    positions.push(poly[i][0], height, -poly[i][1]);
+  }
+
+  for (let i = 0; i < n; i++) {
+    const next = (i + 1) % n;
+    const bl = i * 2;
+    const tl = i * 2 + 1;
+    const br = next * 2;
+    const tr = next * 2 + 1;
+    indices.push(bl, br, tl);
+    indices.push(tl, br, tr);
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+
+  const mat = new THREE.MeshStandardMaterial({
+    color: baseColor,
+    roughness: 0.35,
+    metalness: 0.15,
+    side: THREE.DoubleSide,
+  });
+
+  const wallMesh = new THREE.Mesh(geometry, mat);
+  wallMesh.castShadow = true;
+  wallMesh.receiveShadow = true;
+  group.add(wallMesh);
+
+  // Top blue safety rail
+  const railMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.3, metalness: 0.4 });
+  const railPoints = poly.map(p => new THREE.Vector3(p[0], height + 0.05, -p[1]));
+  railPoints.push(railPoints[0].clone());
+  const railGeo = new THREE.BufferGeometry().setFromPoints(railPoints);
+  const railLine = new THREE.Line(railGeo, new THREE.LineBasicMaterial({ color: 0x0284c7, linewidth: 3 }));
+  group.add(railLine);
+
+  return group;
+}
+
+/** Build sharp white track edge lines. */
+function buildEdgeLine(poly, color = 0xffffff, opacity = 0.95) {
+  const points = poly.map(p => new THREE.Vector3(p[0], 0.035, -p[1]));
+  points.push(points[0].clone());
+  const geometry = new THREE.BufferGeometry().setFromPoints(points);
+  const material = new THREE.LineBasicMaterial({
+    color: color,
+    opacity: opacity,
+    transparent: true,
+  });
+  return new THREE.Line(geometry, material);
+}
+
+/** Build 3D curbs at corner apexes with vivid red & white teeth. */
+function buildCurbs(track) {
+  const group = new THREE.Group();
+  const curvature = track.curvature;
+  const left = track.left_boundary;
+  const right = track.right_boundary;
+  const n = left.length;
+  const CURB_WIDTH = 0.85;
+  const CURB_THRESHOLD = 0.012;
+
+  const redMat = new THREE.MeshStandardMaterial({ color: 0xe10600, roughness: 0.4, metalness: 0.1 });
+  const whiteMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4, metalness: 0.1 });
+
+  for (let i = 0; i < n; i++) {
+    if (Math.abs(curvature[i]) < CURB_THRESHOLD) continue;
+
+    const next = (i + 1) % n;
+    const isLeftCurb = curvature[i] < 0;
+    const boundary = isLeftCurb ? left : right;
+
+    const bCurr = boundary[i];
+    const bNext = boundary[next];
+    const dx = bNext[0] - bCurr[0];
+    const dy = bNext[1] - bCurr[1];
+    const len = Math.sqrt(dx * dx + dy * dy);
+    if (len < 0.001) continue;
+
+    const nx = isLeftCurb ? dy / len : -dy / len;
+    const ny = isLeftCurb ? -dx / len : dx / len;
+
+    const isRed = Math.floor(i / 2) % 2 === 0;
+    const curbMat = isRed ? redMat : whiteMat;
+
+    const p0 = [bCurr[0], bCurr[1]];
+    const p1 = [bNext[0], bNext[1]];
+    const p2 = [bNext[0] + nx * CURB_WIDTH, bNext[1] + ny * CURB_WIDTH];
+    const p3 = [bCurr[0] + nx * CURB_WIDTH, bCurr[1] + ny * CURB_WIDTH];
+
+    const positions = [
+      p0[0], 0.03, -p0[1],
+      p1[0], 0.03, -p1[1],
+      p2[0], 0.03, -p2[1],
+      p3[0], 0.03, -p3[1],
+    ];
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setIndex([0, 1, 2, 0, 2, 3]);
+    geo.computeVertexNormals();
+
+    const mesh = new THREE.Mesh(geo, curbMat);
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  }
+  return group;
+}
+
+/** Build start / finish checkered grid line and high overhead gantry (100% outside barriers). */
+function buildStartFinishStructure(track, trackCenter) {
+  const group = new THREE.Group();
+  const idx = 0;
+  const left = track.left_boundary[idx];
+  const right = track.right_boundary[idx];
+  const bLeft = track.barrier_left[idx];
+  const bRight = track.barrier_right[idx];
+
+  const dx = right[0] - left[0];
+  const dy = right[1] - left[1];
+  const roadWidth = Math.hypot(dx, dy);
+  const segments = 12;
+  const lineWidth = 2.0;
+
+  const next = 1;
+  const tdx = track.centerline[next][0] - track.centerline[idx][0];
+  const tdy = track.centerline[next][1] - track.centerline[idx][1];
+  const tLen = Math.hypot(tdx, tdy) || 1;
+  const fwdX = tdx / tLen;
+  const fwdY = tdy / tLen;
+
+  // 1. Checkered Finish Line on Asphalt
+  for (let s = 0; s < segments; s++) {
+    const t0 = s / segments;
+    const t1 = (s + 1) / segments;
+    const isWhite = s % 2 === 0;
+
+    const lx0 = left[0] + dx * t0;
+    const ly0 = left[1] + dy * t0;
+    const lx1 = left[0] + dx * t1;
+    const ly1 = left[1] + dy * t1;
+
+    const positions = [
+      lx0 - fwdX * lineWidth / 2, 0.035, -(ly0 - fwdY * lineWidth / 2),
+      lx1 - fwdX * lineWidth / 2, 0.035, -(ly1 - fwdY * lineWidth / 2),
+      lx1 + fwdX * lineWidth / 2, 0.035, -(ly1 + fwdY * lineWidth / 2),
+      lx0 + fwdX * lineWidth / 2, 0.035, -(ly0 + fwdY * lineWidth / 2),
+    ];
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setIndex([0, 1, 2, 0, 2, 3]);
+    geo.computeVertexNormals();
+
+    const mat = new THREE.MeshStandardMaterial({
+      color: isWhite ? 0xffffff : 0x222630,
+      roughness: 0.4,
+      metalness: 0.1,
+    });
+    group.add(new THREE.Mesh(geo, mat));
+  }
+
+  // 2. F1 Grid Slot Boxes on the Road (Slot 1 and Slot 2)
+  const slotMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const yellowSlotMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
+
+  for (const [slotNum, sideOffset] of [[1, -1.35], [2, 1.35]]) {
+    const slotX = track.centerline[idx][0] - (slotNum === 2 ? fwdX * 8 : 0);
+    const slotY = track.centerline[idx][1] - (slotNum === 2 ? fwdY * 8 : 0);
+    const perpX = -fwdY * sideOffset;
+    const perpY = fwdX * sideOffset;
+
+    // Painted slot outline box
+    const boxGeo = new THREE.PlaneGeometry(2.4, 4.6);
+    const boxMesh = new THREE.Mesh(
+      boxGeo,
+      new THREE.MeshBasicMaterial({ color: 0xffffff, wireframe: true })
+    );
+    boxMesh.rotation.x = -Math.PI / 2;
+    boxMesh.rotation.z = Math.atan2(fwdX, fwdY);
+    boxMesh.position.set(slotX + perpX, 0.032, -(slotY + perpY));
+    group.add(boxMesh);
+  }
+
+  // 3. Overhead Gantry Structure
+  // Pillars are placed 3.5m OUTSIDE the barrier walls — completely off the track & runoffs!
+  const dirLx = bLeft[0] - trackCenter.x;
+  const dirLy = bLeft[1] - trackCenter.y;
+  const lenL = Math.hypot(dirLx, dirLy) || 1;
+  const pillarLeftPos = new THREE.Vector3(bLeft[0] + (dirLx / lenL) * 3.5, 0, -(bLeft[1] + (dirLy / lenL) * 3.5));
+
+  const dirRx = bRight[0] - trackCenter.x;
+  const dirRy = bRight[1] - trackCenter.y;
+  const lenR = Math.hypot(dirRx, dirRy) || 1;
+  const pillarRightPos = new THREE.Vector3(bRight[0] + (dirRx / lenR) * 3.5, 0, -(bRight[1] + (dirRy / lenR) * 3.5));
+
+  const gantryHeight = 9.5; // High clearance over the entire circuit
+  const pillarMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.8, roughness: 0.3 });
+  const trussMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.7, roughness: 0.4 });
+
+  // Left Gantry Tower
+  const towerLeft = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.7, gantryHeight, 8), pillarMat);
+  towerLeft.position.set(pillarLeftPos.x, gantryHeight / 2, pillarLeftPos.z);
+  towerLeft.castShadow = true;
+  group.add(towerLeft);
+
+  // Right Gantry Tower
+  const towerRight = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.7, gantryHeight, 8), pillarMat);
+  towerRight.position.set(pillarRightPos.x, gantryHeight / 2, pillarRightPos.z);
+  towerRight.castShadow = true;
+  group.add(towerRight);
+
+  // Overhead Crossbeam High in the Air
+  const span = pillarLeftPos.distanceTo(pillarRightPos);
+  const midPos = pillarLeftPos.clone().add(pillarRightPos).multiplyScalar(0.5);
+  midPos.y = gantryHeight - 0.5;
+
+  const crossBeam = new THREE.Mesh(new THREE.BoxGeometry(span, 1.2, 1.8), trussMat);
+  crossBeam.position.copy(midPos);
+  const bridgeAngle = Math.atan2(pillarRightPos.z - pillarLeftPos.z, pillarRightPos.x - pillarLeftPos.x);
+  crossBeam.rotation.y = -bridgeAngle;
+  crossBeam.castShadow = true;
+  group.add(crossBeam);
+
+  // 5 Red Starting Lights Mounted on Crossbeam High Above
+  const lightGeo = new THREE.SphereGeometry(0.28, 16, 16);
+  const lightMat = new THREE.MeshBasicMaterial({ color: 0xff0022 });
+  const lightHousingMat = new THREE.MeshStandardMaterial({ color: 0x0f172a });
+
+  const housing = new THREE.Mesh(new THREE.BoxGeometry(6.5, 0.9, 0.6), lightHousingMat);
+  housing.position.set(midPos.x, midPos.y - 0.7, midPos.z);
+  housing.rotation.y = -bridgeAngle;
+  group.add(housing);
+
+  for (let l = -2; l <= 2; l++) {
+    const light = new THREE.Mesh(lightGeo, lightMat);
+    light.position.set(midPos.x + Math.cos(-bridgeAngle) * l * 1.2, midPos.y - 0.7, midPos.z - Math.sin(-bridgeAngle) * l * 1.2);
+    group.add(light);
+  }
+
+  return group;
+}
+
+/** Build stadium perimeter light towers — STRICTLY ON THE OUTSIDE PERIMETER. */
+function buildStadiumLights(track, trackCenter) {
+  const group = new THREE.Group();
+  const n = track.centerline.length;
+  const step = Math.max(1, Math.floor(n / 8));
+
+  const poleMat = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.8, roughness: 0.2 });
+  const lampMat = new THREE.MeshBasicMaterial({ color: 0xfffbeb });
+
+  for (let i = 0; i < n; i += step) {
+    const bL = track.barrier_left[i];
+    const bR = track.barrier_right[i];
+
+    // Determine which barrier is the outer perimeter (further from track center)
+    const distL = Math.hypot(bL[0] - trackCenter.x, bL[1] - trackCenter.y);
+    const distR = Math.hypot(bR[0] - trackCenter.x, bR[1] - trackCenter.y);
+    const outerBarrier = distL > distR ? bL : bR;
+
+    // Vector pointing strictly OUTWARD away from the track
+    const outDx = outerBarrier[0] - trackCenter.x;
+    const outDy = outerBarrier[1] - trackCenter.y;
+    const outLen = Math.hypot(outDx, outDy) || 1;
+    const outNormX = outDx / outLen;
+    const outNormY = outDy / outLen;
+
+    // Place pole 18 METERS OUTSIDE the outer barrier on the grass!
+    const poleX = outerBarrier[0] + outNormX * 18;
+    const poleZ = -(outerBarrier[1] + outNormY * 18);
+    const poleHeight = 22;
+
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.6, poleHeight, 8), poleMat);
+    pole.position.set(poleX, poleHeight / 2, poleZ);
+    pole.castShadow = true;
+    group.add(pole);
+
+    const head = new THREE.Mesh(new THREE.BoxGeometry(4.2, 1.4, 2.0), poleMat);
+    head.position.set(poleX, poleHeight, poleZ);
+    group.add(head);
+
+    const bulb = new THREE.Mesh(new THREE.BoxGeometry(3.6, 1.0, 0.4), lampMat);
+    bulb.position.set(poleX, poleHeight, poleZ + 1.0);
+    group.add(bulb);
+  }
+  return group;
+}
+
+/** Build spectator grandstands — strictly placed outside the outer barriers. */
+function buildGrandstands(track, trackCenter) {
+  const group = new THREE.Group();
+  const n = track.centerline.length;
+  const count = Math.min(20, Math.floor(n / 4));
+
+  const standMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.5, metalness: 0.3 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.3, metalness: 0.5 });
+  const seatMatRed = new THREE.MeshStandardMaterial({ color: 0xe10600 });
+  const seatMatBlue = new THREE.MeshStandardMaterial({ color: 0x2563eb });
+
+  for (let i = 2; i < count; i += 6) {
+    const bL = track.barrier_left[i];
+    const bR = track.barrier_right[i];
+
+    const distL = Math.hypot(bL[0] - trackCenter.x, bL[1] - trackCenter.y);
+    const distR = Math.hypot(bR[0] - trackCenter.x, bR[1] - trackCenter.y);
+    const outerP = distL > distR ? bL : bR;
+
+    const outDx = outerP[0] - trackCenter.x;
+    const outDy = outerP[1] - trackCenter.y;
+    const outLen = Math.hypot(outDx, outDy) || 1;
+
+    // Placed 14m outside the outer barrier
+    const posX = outerP[0] + (outDx / outLen) * 14;
+    const posZ = -(outerP[1] + (outDy / outLen) * 14);
+
+    const tier = new THREE.Mesh(new THREE.BoxGeometry(14, 4.5, 7), standMat);
+    tier.position.set(posX, 2.25, posZ);
+    tier.castShadow = true;
+    tier.receiveShadow = true;
+    group.add(tier);
+
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(15, 0.4, 9), roofMat);
+    roof.position.set(posX, 5.5, posZ);
+    roof.castShadow = true;
+    group.add(roof);
+
+    // Multi-colored crowd seats
+    for (let row = 0; row < 3; row++) {
+      const seats = new THREE.Mesh(new THREE.BoxGeometry(13.5, 0.3, 1.2), (row % 2 === 0) ? seatMatRed : seatMatBlue);
+      seats.position.set(posX, 1.5 + row * 0.9, posZ - 1.5 + row * 1.5);
+      group.add(seats);
+    }
+  }
+  return group;
+}
+
+/** Build the complete, sunlit 3D track environment. */
+export function buildTrackScene(track) {
+  const group = new THREE.Group();
+
+  // Compute track center
+  let cx = 0, cy = 0;
+  for (const p of track.centerline) { cx += p[0]; cy += p[1]; }
+  cx /= track.centerline.length;
+  cy /= track.centerline.length;
+  const trackCenter = { x: cx, y: cy };
+
+  // Grass reaching past the camera range on every side of the circuit
+  const reach = Math.max(...track.centerline.map(([x, y]) => Math.hypot(x - cx, y - cy))) + 1500;
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(2 * reach, 2 * reach),
+    new THREE.MeshStandardMaterial({ color: 0x3d8b37, roughness: 0.9, metalness: 0.05, depthWrite: false }),
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.set(cx, -0.06, -cy);
+  ground.receiveShadow = true;
+  ground.renderOrder = -1; // A backdrop: everything else is drawn over it.
+  group.add(ground);
+
+  // 1. Asphalt Road Surface (Realistic grey racing tarmac)
+  const roadMat = new THREE.MeshStandardMaterial({
+    color: 0x363b46,
+    roughness: 0.72,
+    metalness: 0.12,
+    side: THREE.DoubleSide,
+  });
+  group.add(buildRibbonMesh(track.left_boundary, track.right_boundary, roadMat, 0.015));
+
+  // 2. Runoff Areas:
+  // Sandy Golden Gravel Traps & F1 Royal Blue Runoff
+  const gravelMat = new THREE.MeshStandardMaterial({
+    color: 0xd9b372,
+    roughness: 0.95,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
+  });
+  const blueRunoffMat = new THREE.MeshStandardMaterial({
+    color: 0x1e3a8a,
+    roughness: 0.75,
+    metalness: 0.1,
+    side: THREE.DoubleSide,
+  });
+
+  // Assign gravel to outer runoff, blue strip to inner runoff
+  group.add(buildRibbonMesh(track.barrier_left, track.left_boundary, blueRunoffMat, 0.008));
+  group.add(buildRibbonMesh(track.right_boundary, track.barrier_right, gravelMat, 0.008));
+
+  // 3. Crisp Track Boundary Edge Lines
+  group.add(buildEdgeLine(track.left_boundary, 0xffffff, 0.95));
+  group.add(buildEdgeLine(track.right_boundary, 0xffffff, 0.95));
+
+  // 4. Dashed Centerline
+  const centerPoints = track.centerline.map(p => new THREE.Vector3(p[0], 0.025, -p[1]));
+  centerPoints.push(centerPoints[0].clone());
+  const centerGeo = new THREE.BufferGeometry().setFromPoints(centerPoints);
+  const centerLine = new THREE.Line(
+    centerGeo,
+    new THREE.LineDashedMaterial({ color: 0xffffff, opacity: 0.45, transparent: true, dashSize: 3.0, gapSize: 3.5 })
+  );
+  centerLine.computeLineDistances();
+  group.add(centerLine);
+
+  // 5. Clean White/Silver Safety Barrier Walls
+  const barrierHeight = 1.35;
+  group.add(buildBarrierWall(track.barrier_left, barrierHeight, 0xf8fafc));
+  group.add(buildBarrierWall(track.barrier_right, barrierHeight, 0xf8fafc));
+
+  // 6. Vibrant Apex Curbs (Red & White)
+  group.add(buildCurbs(track));
+
+  // 7. Start / Finish Gantry (100% outside barriers)
+  group.add(buildStartFinishStructure(track, trackCenter));
+
+  // 8. Stadium Perimeter Lights (100% on the outer perimeter)
+  group.add(buildStadiumLights(track, trackCenter));
+
+  // 9. Spectator Grandstands
+  group.add(buildGrandstands(track, trackCenter));
+
+  return group;
+}
+
+// ============================================================
+// PHASE 3: High-Detail F1 Vehicle Models & Overlap Wireframe
+// ============================================================
+
+/** Build an F1 car model with clearcoat livery, Pirelli tires, and holographic overlap wireframe. */
+export function buildF1CarModel(liveryColor, accentColor, carNumber = '1') {
+  const carGroup = new THREE.Group();
+  const L = 4.8;
+  const W = 2.0;
+
+  const chassisGroup = new THREE.Group();
+  carGroup.add(chassisGroup);
+
+  const bodyMaterials = [];
+  const edgeMaterials = [];
+  const wireMaterials = [];
+
+  // Low metalness: the scene has no environment map for metal to reflect.
+  function makeBodyMat(color, roughness = 0.35, metalness = 0.15) {
+    const m = new THREE.MeshPhysicalMaterial({
+      color,
+      roughness,
+      metalness,
+      clearcoat: 0.9,
+      clearcoatRoughness: 0.1,
+      transparent: true,
+      opacity: 1.0,
+    });
+    bodyMaterials.push(m);
+    return m;
+  }
+
+  const liveryMat = makeBodyMat(liveryColor);
+  const carbonMat = makeBodyMat(0x0f172a);
+  const accentMat = makeBodyMat(accentColor);
+  const haloMat = makeBodyMat(0x1e293b);
+  const visorMat = makeBodyMat(0x05070a, 0.05);
+
+  const tireMat = new THREE.MeshStandardMaterial({ color: 0x171717, roughness: 0.85, metalness: 0.05 });
+  const sidewallMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 }); // Pirelli Yellow Soft stripe
+  const rimMat = new THREE.MeshStandardMaterial({ color: liveryColor, roughness: 0.35, metalness: 0.15 });
+
+  function addChassisComponent(geo, mat, pos, rot = null) {
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.copy(pos);
+    if (rot) mesh.rotation.copy(rot);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    chassisGroup.add(mesh);
+
+    // Glowing Edge Outlines for Overlap
+    const edgeGeo = new THREE.EdgesGeometry(geo);
+    const edgeMat = new THREE.LineBasicMaterial({
+      color: liveryColor,
+      transparent: true,
+      opacity: 0.0,
+      linewidth: 2,
+    });
+    edgeMaterials.push(edgeMat);
+    const edgeLine = new THREE.LineSegments(edgeGeo, edgeMat);
+    edgeLine.position.copy(pos);
+    if (rot) edgeLine.rotation.copy(rot);
+    chassisGroup.add(edgeLine);
+
+    // Wireframe Matrix for X-Ray Mode
+    const wireMat = new THREE.MeshBasicMaterial({
+      color: liveryColor,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.0,
+    });
+    wireMaterials.push(wireMat);
+    const wireMesh = new THREE.Mesh(geo, wireMat);
+    wireMesh.position.copy(pos);
+    if (rot) wireMesh.rotation.copy(rot);
+    chassisGroup.add(wireMesh);
+
+    return mesh;
+  }
+
+  // 1. Aerodynamic Nose Cone (Tapers forward to +Z)
+  const noseShape = new THREE.Shape();
+  noseShape.moveTo(-0.28, 0);
+  noseShape.lineTo(0.28, 0);
+  noseShape.lineTo(0.12, L * 0.44);
+  noseShape.lineTo(-0.12, L * 0.44);
+  noseShape.closePath();
+  const noseExtrude = { depth: 0.32, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.04 };
+  const noseGeo = new THREE.ExtrudeGeometry(noseShape, noseExtrude);
+  noseGeo.rotateX(-Math.PI / 2);
+  addChassisComponent(noseGeo, liveryMat, new THREE.Vector3(0, 0.16, 0));
+
+  // Nose tip camera / carbon nose cone
+  const noseTip = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.15, 0.3), carbonMat);
+  noseTip.position.set(0, 0.22, L * 0.44 + 0.1);
+  chassisGroup.add(noseTip);
+
+  // 2. Cockpit Tub & Monocoque
+  const tubGeo = new THREE.BoxGeometry(0.78, 0.48, L * 0.44);
+  addChassisComponent(tubGeo, carbonMat, new THREE.Vector3(0, 0.36, -L * 0.02));
+
+  // 3. Sculpted Sidepods with dark intake vents
+  const sidepodGeo = new THREE.BoxGeometry(0.42, 0.42, L * 0.42);
+  addChassisComponent(sidepodGeo, liveryMat, new THREE.Vector3(-0.55, 0.34, -L * 0.06));
+  addChassisComponent(sidepodGeo, liveryMat, new THREE.Vector3(0.55, 0.34, -L * 0.06));
+
+  const intakeGeo = new THREE.PlaneGeometry(0.36, 0.34);
+  const intakeMat = new THREE.MeshBasicMaterial({ color: 0x090d16 });
+  const leftIntake = new THREE.Mesh(intakeGeo, intakeMat);
+  leftIntake.position.set(-0.55, 0.34, -L * 0.06 + L * 0.21 + 0.01);
+  chassisGroup.add(leftIntake);
+
+  const rightIntake = new THREE.Mesh(intakeGeo, intakeMat);
+  rightIntake.position.set(0.55, 0.34, -L * 0.06 + L * 0.21 + 0.01);
+  chassisGroup.add(rightIntake);
+
+  // 4. Engine Airbox & Shark Fin
+  const airbox = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.35, 0.6), carbonMat);
+  airbox.position.set(0, 0.72, -0.2);
+  chassisGroup.add(airbox);
+
+  const finShape = new THREE.Shape();
+  finShape.moveTo(0, 0);
+  finShape.lineTo(0, L * 0.34);
+  finShape.lineTo(0.38, 0);
+  finShape.closePath();
+  const finGeo = new THREE.ExtrudeGeometry(finShape, { depth: 0.04, bevelEnabled: false });
+  finGeo.rotateY(Math.PI / 2);
+  addChassisComponent(finGeo, accentMat, new THREE.Vector3(0.02, 0.58, -L * 0.4));
+
+  // 5. Cockpit Halo & Driver Helmet
+  const haloGeo = new THREE.TorusGeometry(0.25, 0.04, 8, 16, Math.PI);
+  const haloEuler = new THREE.Euler(Math.PI / 2, 0, 0);
+  addChassisComponent(haloGeo, haloMat, new THREE.Vector3(0, 0.65, 0.15), haloEuler);
+
+  const helmetGeo = new THREE.SphereGeometry(0.15, 16, 16);
+  addChassisComponent(helmetGeo, accentMat, new THREE.Vector3(0, 0.56, 0.1));
+
+  const visorGeo = new THREE.BoxGeometry(0.2, 0.07, 0.1);
+  addChassisComponent(visorGeo, visorMat, new THREE.Vector3(0, 0.56, 0.2));
+
+  // 6. Front Wing Assembly (Multi-tier with endplates at +Z)
+  const fwMainGeo = new THREE.BoxGeometry(W * 0.94, 0.07, 0.42);
+  addChassisComponent(fwMainGeo, carbonMat, new THREE.Vector3(0, 0.12, L * 0.46));
+
+  const fwFlapGeo = new THREE.BoxGeometry(W * 0.9, 0.05, 0.22);
+  addChassisComponent(fwFlapGeo, accentMat, new THREE.Vector3(0, 0.17, L * 0.44));
+
+  for (const side of [-1, 1]) {
+    const epGeo = new THREE.BoxGeometry(0.04, 0.26, 0.48);
+    addChassisComponent(epGeo, liveryMat, new THREE.Vector3(side * (W * 0.47), 0.2, L * 0.46));
+  }
+
+  // 7. Rear Wing Assembly (DRS Flap and vertical endplates at -Z)
+  const rwMainGeo = new THREE.BoxGeometry(W * 0.74, 0.06, 0.34);
+  addChassisComponent(rwMainGeo, carbonMat, new THREE.Vector3(0, 0.78, -L * 0.44));
+
+  const rwFlapGeo = new THREE.BoxGeometry(W * 0.72, 0.05, 0.2);
+  addChassisComponent(rwFlapGeo, liveryMat, new THREE.Vector3(0, 0.85, -L * 0.46));
+
+  for (const side of [-1, 1]) {
+    const rwEpGeo = new THREE.BoxGeometry(0.04, 0.48, 0.44);
+    addChassisComponent(rwEpGeo, carbonMat, new THREE.Vector3(side * (W * 0.37), 0.7, -L * 0.44));
+  }
+
+  // 8. Pulsing Red Rain Safety LED
+  const ledGeo = new THREE.BoxGeometry(0.14, 0.12, 0.05);
+  const ledMat = new THREE.MeshBasicMaterial({ color: 0xff0033 });
+  const rainLed = new THREE.Mesh(ledGeo, ledMat);
+  rainLed.position.set(0, 0.4, -L * 0.48);
+  chassisGroup.add(rainLed);
+
+  // 9. Wheels & Suspension with Pirelli Sidewall Stripe
+  const wheelRadius = 0.34;
+  const wheelWidth = 0.3;
+  const wheelGeo = new THREE.CylinderGeometry(wheelRadius, wheelRadius, wheelWidth, 24);
+  wheelGeo.rotateZ(Math.PI / 2);
+
+  const sidewallGeo = new THREE.RingGeometry(wheelRadius * 0.65, wheelRadius * 0.82, 24);
+  const rimGeo = new THREE.CylinderGeometry(wheelRadius * 0.55, wheelRadius * 0.55, wheelWidth * 1.02, 16);
+  rimGeo.rotateZ(Math.PI / 2);
+
+  const wheelPositions = [
+    { x: -W * 0.48, z: L * 0.32, isFront: true },
+    { x: W * 0.48, z: L * 0.32, isFront: true },
+    { x: -W * 0.48, z: -L * 0.32, isFront: false },
+    { x: W * 0.48, z: -L * 0.32, isFront: false },
+  ];
+
+  carGroup.userData.wheels = [];
+  carGroup.userData.frontWheels = [];
+  carGroup.userData.chassis = chassisGroup;
+  carGroup.userData.rainLed = rainLed;
+  carGroup.userData.bodyMaterials = bodyMaterials;
+  carGroup.userData.edgeMaterials = edgeMaterials;
+  carGroup.userData.wireMaterials = wireMaterials;
+
+  const wheelsParent = new THREE.Group();
+  carGroup.add(wheelsParent);
+
+  for (const wp of wheelPositions) {
+    const wheelAnchor = new THREE.Group();
+    wheelAnchor.position.set(wp.x, wheelRadius, wp.z);
+
+    const wheelMesh = new THREE.Mesh(wheelGeo, tireMat);
+    wheelMesh.castShadow = true;
+
+    // Pirelli yellow/red sidewall rings on outer tire face
+    const sideDir = Math.sign(wp.x);
+    const sidewall = new THREE.Mesh(sidewallGeo, sidewallMat);
+    sidewall.position.set(sideDir * (wheelWidth * 0.51), 0, 0);
+    sidewall.rotation.y = sideDir * Math.PI / 2;
+    wheelMesh.add(sidewall);
+
+    // Rim
+    const rimMesh = new THREE.Mesh(rimGeo, rimMat);
+    wheelMesh.add(rimMesh);
+
+    wheelAnchor.add(wheelMesh);
+    wheelsParent.add(wheelAnchor);
+
+    carGroup.userData.wheels.push(wheelMesh);
+    if (wp.isFront) {
+      carGroup.userData.frontWheels.push(wheelAnchor);
+    }
+  }
+
+  // 10. Soft Elliptical Ground Drop Shadow
+  const shadowGeo = new THREE.PlaneGeometry(W * 1.25, L * 1.15);
+  const shadowMat = new THREE.MeshBasicMaterial({
+    color: 0x000000,
+    opacity: 0.35,
+    transparent: true,
+    depthWrite: false,
+  });
+  const shadow = new THREE.Mesh(shadowGeo, shadowMat);
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.y = 0.025;
+  carGroup.add(shadow);
+
+  return carGroup;
+}
+
+/** Create the daylight scene, camera and WebGL renderer, sized to the window. */
+export function createStage(canvas) {
+  const scene = new THREE.Scene();
+
+  // Vibrant daylight azure sky background and soft atmospheric haze
+  scene.background = new THREE.Color(0x7ec0ee);
+  scene.fog = new THREE.FogExp2(0x9bd0f5, 0.001);
+
+  const camera = new THREE.PerspectiveCamera(54, window.innerWidth / window.innerHeight, 0.4, 1200);
+  camera.position.set(0, 60, 0);
+
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.15;
+
+  // High-intensity warm sunlight
+  const sun = new THREE.DirectionalLight(0xfff8ee, 3.2);
+  sun.position.set(140, 220, 100);
+  sun.castShadow = true;
+  sun.shadow.mapSize.width = 2048;
+  sun.shadow.mapSize.height = 2048;
+  sun.shadow.camera.near = 10;
+  sun.shadow.camera.far = 500;
+  sun.shadow.camera.left = -220;
+  sun.shadow.camera.right = 220;
+  sun.shadow.camera.top = 220;
+  sun.shadow.camera.bottom = -220;
+  sun.shadow.bias = -0.0005;
+  scene.add(sun);
+
+  // Hemisphere Light (Sky blue above, warm green grass bounce below)
+  const hemi = new THREE.HemisphereLight(0x7dd3fc, 0x55aa44, 1.4);
+  scene.add(hemi);
+
+  // Ambient daylight fill
+  const ambient = new THREE.AmbientLight(0xdbeafe, 0.9);
+  scene.add(ambient);
+
+  window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  });
+  return { scene, camera, renderer };
+}

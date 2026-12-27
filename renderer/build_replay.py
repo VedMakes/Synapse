@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 from pathlib import Path
 import re
@@ -20,6 +21,23 @@ def encode_replay_data(data: dict) -> str:
     return encoded.replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
 
 
+def embed_modules(html: str, renderer_dir: Path) -> str:
+    """Inline app.js and carry every module it needs inside the import map."""
+
+    def data_url(path: Path) -> str:
+        return "data:text/javascript;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+
+    app_js = (renderer_dir / "app.js").read_text(encoding="utf-8")
+    opening, closing = '<script type="importmap">', "</script>"
+    before, rest = html.split(opening, 1)
+    declared, after = rest.split(closing, 1)
+    modules = json.loads(declared)["imports"]
+    modules.update({name: name for name in re.findall(r"from '(\./[^']+)'", app_js)})
+    imports = {name: data_url(renderer_dir / path) for name, path in modules.items()}
+    html = before + opening + json.dumps({"imports": imports}) + closing + after
+    return html.replace('<script type="module" src="app.js"></script>', f'<script type="module">\n{app_js}\n</script>')
+
+
 def bundle_replays(racer_a_path: Path, racer_b_path: Path, output_path: Path) -> None:
     if output_path.resolve() in (racer_a_path.resolve(), racer_b_path.resolve()):
         raise ValueError("HTML output must not overwrite an input replay")
@@ -28,7 +46,6 @@ def bundle_replays(racer_a_path: Path, racer_b_path: Path, output_path: Path) ->
 
     index_html = (renderer_dir / "index.html").read_text(encoding="utf-8")
     style_css = (renderer_dir / "style.css").read_text(encoding="utf-8")
-    app_js = (renderer_dir / "app.js").read_text(encoding="utf-8")
 
     data_a = load_replay(racer_a_path)
     data_b = load_replay(racer_b_path)
@@ -50,9 +67,7 @@ def bundle_replays(racer_a_path: Path, racer_b_path: Path, output_path: Path) ->
     )
     html = html.replace('<!-- 3D canvas', f'{embedded_data}\n  <!-- 3D canvas')
 
-    # Embed JS inline
-    embedded_js = f"<script type=\"module\">\n{app_js}\n</script>"
-    html = re.sub(r'<script type="module" src="app\.js"></script>', lambda _: embedded_js, html)
+    html = embed_modules(html, renderer_dir)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(html, encoding="utf-8")
