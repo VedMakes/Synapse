@@ -4,16 +4,21 @@ The JSON format is deliberately small.  Every polyline is an implicit closed
 loop: its last point is unique and the segment from the last point back to the
 first point is part of the geometry.  The Python implementation is the
 authoritative interpretation of that format.
+
+Every query broadcasts: a position has shape ``(..., 2)``, headings, angles and
+arclengths have shape ``(...)``, and results keep those leading dimensions.
+One car and a batch of cars therefore share a single implementation.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from functools import cached_property
 import hashlib
 import json
 from pathlib import Path
 import re
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 
@@ -45,24 +50,22 @@ def _cross_rows(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]
 
 
-def _wrap_angle(angle: float) -> float:
+def _wrap_angle(angle: Any) -> Any:
     return (angle + np.pi) % (2.0 * np.pi) - np.pi
 
 
-def _point_on_segment(point: np.ndarray, start: np.ndarray, end: np.ndarray) -> bool:
-    delta = end - start
-    scale = max(1.0, float(np.linalg.norm(delta)), float(np.linalg.norm(point - start)))
-    if abs(_cross2(delta, point - start)) > _EPS * scale * scale:
-        return False
-    return bool(
-        np.dot(point - start, point - end) <= _EPS * scale * scale
-    )
+def _finite(value: Any, name: str) -> np.ndarray:
+    result = np.asarray(value, dtype=np.float64)
+    if not np.all(np.isfinite(result)):
+        raise ValueError(f"{name} must be finite")
+    return result
 
 
-def _point_in_polygon(point: np.ndarray, polygon: np.ndarray) -> bool:
-    """Return true for points inside or exactly on a simple closed polygon."""
-
-    return bool(_points_in_polygon(np.asarray(point, dtype=np.float64)[None, :], polygon)[0])
+def _positions(value: Any, name: str) -> np.ndarray:
+    result = _finite(value, name)
+    if result.shape[-1:] != (2,):
+        raise ValueError(f"{name} must have shape (..., 2)")
+    return result
 
 
 def _points_in_polygon(points: np.ndarray, polygon: np.ndarray) -> np.ndarray:
@@ -156,22 +159,71 @@ def _polygons_intersect(first: np.ndarray, second: np.ndarray) -> bool:
     return bool(np.any(_edge_intersection_matrix(first, second)))
 
 
-@dataclass(frozen=True)
-class Projection:
-    s: float
-    distance: float
-    lateral_offset: float
-    heading: float
-    segment_index: int
-    point: np.ndarray
+class Projection(NamedTuple):
+    """Nearest centerline point for each queried position."""
+
+    s: np.ndarray
+    distance: np.ndarray
+    lateral_offset: np.ndarray
+    heading: np.ndarray
 
 
-@dataclass(frozen=True)
-class EdgeStatus:
-    off_track: bool
-    barrier_contact: bool
-    maximum_left_excess: float
-    maximum_right_excess: float
+class EdgeStatus(NamedTuple):
+    """Contact between each car footprint and the track edges."""
+
+    off_track: np.ndarray
+    barrier_contact: np.ndarray
+    boundary_excess: np.ndarray
+
+
+class _Segments(NamedTuple):
+    """Line segments stored by coordinate for elementwise arithmetic."""
+
+    start_x: np.ndarray
+    start_y: np.ndarray
+    end_x: np.ndarray
+    end_y: np.ndarray
+    dx: np.ndarray
+    dy: np.ndarray
+
+    @classmethod
+    def from_rings(cls, *rings: np.ndarray) -> "_Segments":
+        starts = np.concatenate(rings)
+        ends = np.concatenate([np.roll(ring, -1, axis=0) for ring in rings])
+        return cls(*starts.T.copy(), *ends.T.copy(), *(ends - starts).T.copy())
+
+    def touch_rectangle(self, position: np.ndarray, heading: np.ndarray, length: float, width: float) -> np.ndarray:
+        """Return whether any segment touches the filled, oriented rectangle.
+
+        Separating-axis test in the rectangle's own frame: a segment misses it
+        only if one of the rectangle's axes or the segment's normal separates
+        them.
+        """
+
+        cos, sin = np.cos(heading)[..., None], np.sin(heading)[..., None]
+        middle_x = 0.5 * (self.start_x + self.end_x) - position[..., 0, None]
+        middle_y = 0.5 * (self.start_y + self.end_y) - position[..., 1, None]
+        along, across = middle_x * cos + middle_y * sin, middle_y * cos - middle_x * sin
+        half_along, half_across = 0.5 * (self.dx * cos + self.dy * sin), 0.5 * (self.dy * cos - self.dx * sin)
+        reach_along, reach_across = np.abs(half_along), np.abs(half_across)
+        half_length, half_width = 0.5 * length + _EPS, 0.5 * width + _EPS
+        return np.any(
+            (np.abs(along) <= half_length + reach_along)
+            & (np.abs(across) <= half_width + reach_across)
+            & (
+                np.abs(along * half_across - across * half_along)
+                <= half_length * reach_across + half_width * reach_along
+            ),
+            axis=-1,
+        )
+
+    def enclose(self, position: np.ndarray) -> np.ndarray:
+        """Even-odd test: for two nested rings, true only between them."""
+
+        x, y = position[..., 0, None], position[..., 1, None]
+        crosses = (self.start_y > y) != (self.end_y > y)
+        side = self.dx * (y - self.start_y) - self.dy * (x - self.start_x)
+        return np.count_nonzero(crosses & ((side > 0.0) == (self.dy > 0.0)), axis=-1) % 2 == 1
 
 
 @dataclass
@@ -192,43 +244,22 @@ class TrackGeometry:
     start_line_s: float
     meta: dict[str, Any]
     content_hash: str
-    _segment_vectors_cache: np.ndarray = field(init=False, repr=False)
-    _segment_lengths_cache: np.ndarray = field(init=False, repr=False)
-    _boundary_outer_cache: np.ndarray = field(init=False, repr=False)
-    _boundary_inner_cache: np.ndarray = field(init=False, repr=False)
-    _barrier_outer_cache: np.ndarray = field(init=False, repr=False)
-    _barrier_inner_cache: np.ndarray = field(init=False, repr=False)
-    _ray_starts_cache: np.ndarray = field(init=False, repr=False)
-    _ray_ends_cache: np.ndarray = field(init=False, repr=False)
 
-    def __post_init__(self) -> None:
-        if self.centerline.ndim == 2 and self.centerline.shape[1] == 2:
-            self._segment_vectors_cache = np.roll(self.centerline, -1, axis=0) - self.centerline
-            self._segment_lengths_cache = np.linalg.norm(self._segment_vectors_cache, axis=1)
-        else:
-            self._segment_vectors_cache = np.empty((0, 2), dtype=np.float64)
-            self._segment_lengths_cache = np.empty(0, dtype=np.float64)
-        rings = (self.left_boundary, self.right_boundary, self.barrier_left, self.barrier_right)
-        rings_ready = all(ring.ndim == 2 and ring.shape[1] == 2 and len(ring) >= 3 for ring in rings)
-        if rings_ready:
-            self._boundary_outer_cache, self._boundary_inner_cache = self._outer_inner(
-                self.left_boundary, self.right_boundary, "boundaries"
-            )
-            self._barrier_outer_cache, self._barrier_inner_cache = self._outer_inner(
-                self.barrier_left, self.barrier_right, "barriers"
-            )
-            self._ray_starts_cache = np.concatenate((self.left_boundary, self.right_boundary), axis=0)
-            self._ray_ends_cache = np.concatenate(
-                (np.roll(self.left_boundary, -1, axis=0), np.roll(self.right_boundary, -1, axis=0)), axis=0
-            )
-        else:
-            empty_ring = np.empty((0, 2), dtype=np.float64)
-            self._boundary_outer_cache = empty_ring
-            self._boundary_inner_cache = empty_ring
-            self._barrier_outer_cache = empty_ring
-            self._barrier_inner_cache = empty_ring
-            self._ray_starts_cache = empty_ring
-            self._ray_ends_cache = empty_ring
+    @cached_property
+    def _center_segments(self) -> _Segments:
+        return _Segments.from_rings(self.centerline)
+
+    @cached_property
+    def _center_lengths(self) -> np.ndarray:
+        return np.hypot(self._center_segments.dx, self._center_segments.dy)
+
+    @cached_property
+    def _boundary_segments(self) -> _Segments:
+        return _Segments.from_rings(self.left_boundary, self.right_boundary)
+
+    @cached_property
+    def _barrier_segments(self) -> _Segments:
+        return _Segments.from_rings(self.barrier_left, self.barrier_right)
 
     @classmethod
     def from_file(cls, path: str | Path) -> "TrackGeometry":
@@ -464,7 +495,7 @@ class TrackGeometry:
         barrier_outer, barrier_inner = self._outer_inner(self.barrier_left, self.barrier_right, "barriers")
         if not _polygon_contains_all(boundary_outer, self.centerline):
             raise ValueError("centerline must be inside the outer boundary")
-        if any(_point_in_polygon(point, boundary_inner) for point in self.centerline):
+        if np.any(_points_in_polygon(self.centerline, boundary_inner)):
             raise ValueError("centerline must be outside the inner boundary")
         if not _polygon_contains_all(barrier_outer, boundary_outer):
             raise ValueError("outer barrier must contain the outer boundary")
@@ -517,183 +548,102 @@ class TrackGeometry:
                 if abs(_cross2(first_vector, second_vector)) <= _EPS * scale * scale and np.dot(first_vector, second_vector) < 0.0:
                     raise ValueError(f"{name} has overlapping adjacent collinear segments")
 
-    @staticmethod
-    def _segments_intersect(a: np.ndarray, b: np.ndarray, c: np.ndarray, d: np.ndarray) -> bool:
-        scale = max(1.0, float(np.linalg.norm(b - a)), float(np.linalg.norm(d - c)))
-        tolerance = _EPS * scale * scale
-        o1 = _cross2(b - a, c - a)
-        o2 = _cross2(b - a, d - a)
-        o3 = _cross2(d - c, a - c)
-        o4 = _cross2(d - c, b - c)
-        if abs(o1) <= tolerance and _point_on_segment(c, a, b):
-            return True
-        if abs(o2) <= tolerance and _point_on_segment(d, a, b):
-            return True
-        if abs(o3) <= tolerance and _point_on_segment(a, c, d):
-            return True
-        if abs(o4) <= tolerance and _point_on_segment(b, c, d):
-            return True
-        return ((o1 > tolerance and o2 < -tolerance) or (o1 < -tolerance and o2 > tolerance)) and ((o3 > tolerance and o4 < -tolerance) or (o3 < -tolerance and o4 > tolerance))
+    def _interpolate(self, s_value: Any, *samples: np.ndarray) -> tuple[Any, ...]:
+        """Linearly interpolate per-sample track values at arclength ``s_value``."""
 
-    def _segment_lengths(self) -> np.ndarray:
-        return self._segment_lengths_cache
-
-    def _segment_at_s(self, s_value: float) -> tuple[int, float]:
-        try:
-            value = float(s_value)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("s must be a finite scalar") from exc
-        if not np.isfinite(value):
-            raise ValueError("s must be a finite scalar")
-        wrapped = value % self.length
-        index = int(np.searchsorted(self.s, wrapped, side="right") - 1)
-        index = max(0, min(index, len(self.centerline) - 1))
-        fraction = (wrapped - float(self.s[index])) / float(self._segment_lengths()[index])
-        return index, float(np.clip(fraction, 0.0, 1.0))
+        wrapped = _finite(s_value, "s") % self.length
+        index = np.searchsorted(self.s, wrapped, side="right") - 1
+        fraction = np.clip((wrapped - self.s[index]) / self._center_lengths[index], 0.0, 1.0)
+        following = (index + 1) % len(self.s)
+        return tuple((1.0 - fraction) * values[index] + fraction * values[following] for values in samples)
 
     def project(self, position: np.ndarray | tuple[float, float]) -> Projection:
-        point = np.asarray(position, dtype=np.float64)
-        if point.shape != (2,) or not np.all(np.isfinite(point)):
-            raise ValueError("position must be a finite point with shape (2,)")
-        starts = self.centerline
-        deltas = self._segment_vectors_cache
-        squared_lengths = self._segment_lengths_cache * self._segment_lengths_cache
-        fractions = np.einsum("ij,ij->i", point - starts, deltas) / squared_lengths
-        fractions = np.clip(fractions, 0.0, 1.0)
-        candidates = starts + fractions[:, None] * deltas
-        distances_squared = np.einsum("ij,ij->i", point - candidates, point - candidates)
-        index = int(np.argmin(distances_squared))
-        candidate = candidates[index]
-        segment_length = float(np.sqrt(squared_lengths[index]))
-        tangent = deltas[index] / segment_length
-        projected_s = float(self.s[index] + fractions[index] * segment_length)
-        if projected_s >= self.length:
-            projected_s -= self.length
+        point = _positions(position, "position")
+        segments, lengths = self._center_segments, self._center_lengths
+        from_start_x = point[..., 0, None] - segments.start_x
+        from_start_y = point[..., 1, None] - segments.start_y
+        fraction = np.clip(
+            (from_start_x * segments.dx + from_start_y * segments.dy) / (lengths * lengths), 0.0, 1.0
+        )
+        offset_x = from_start_x - fraction * segments.dx
+        offset_y = from_start_y - fraction * segments.dy
+        distance_squared = offset_x * offset_x + offset_y * offset_y
+        index = np.argmin(distance_squared, axis=-1)
+
+        def nearest(values: np.ndarray) -> np.ndarray:
+            return np.take_along_axis(values, index[..., None], axis=-1)[..., 0]
+
+        dx, dy, length = segments.dx[index], segments.dy[index], lengths[index]
         return Projection(
-            s=projected_s,
-            distance=float(np.sqrt(distances_squared[index])),
-            lateral_offset=_cross2(tangent, point - candidate),
-            heading=float(np.arctan2(tangent[1], tangent[0])),
-            segment_index=index,
-            point=np.array(candidate, dtype=np.float64),
+            s=(self.s[index] + nearest(fraction) * length) % self.length,
+            distance=np.sqrt(nearest(distance_squared)),
+            lateral_offset=(dx * nearest(offset_y) - dy * nearest(offset_x)) / length,
+            heading=np.arctan2(dy, dx),
         )
 
-    def point_at_s(self, s_value: float) -> tuple[np.ndarray, float, float]:
-        index, fraction = self._segment_at_s(s_value)
-        next_index = (index + 1) % len(self.centerline)
-        point = self.centerline[index] + fraction * (self.centerline[next_index] - self.centerline[index])
-        tangent = self.centerline[next_index] - self.centerline[index]
-        tangent /= np.linalg.norm(tangent)
-        curvature = (1.0 - fraction) * self.curvature[index] + fraction * self.curvature[next_index]
-        return np.array(point, dtype=np.float64), float(np.arctan2(tangent[1], tangent[0])), float(curvature)
+    def point_at_s(self, s_value: Any) -> tuple[np.ndarray, Any, Any]:
+        x, y, curvature = self._interpolate(s_value, *self.centerline.T, self.curvature)
+        index = np.searchsorted(self.s, np.asarray(s_value) % self.length, side="right") - 1
+        heading = np.arctan2(self._center_segments.dy[index], self._center_segments.dx[index])
+        return np.stack((x, y), axis=-1), heading, curvature
 
-    def width_at_s(self, s_value: float) -> tuple[float, float]:
-        index, fraction = self._segment_at_s(s_value)
-        next_index = (index + 1) % len(self.centerline)
-        left = (1.0 - fraction) * self.half_width_left[index] + fraction * self.half_width_left[next_index]
-        right = (1.0 - fraction) * self.half_width_right[index] + fraction * self.half_width_right[next_index]
-        return float(left), float(right)
+    def width_at_s(self, s_value: Any) -> tuple[Any, Any]:
+        return self._interpolate(s_value, self.half_width_left, self.half_width_right)
 
-    def curvature_at_s(self, s_value: float) -> float:
-        index, fraction = self._segment_at_s(s_value)
-        next_index = (index + 1) % len(self.centerline)
-        return float((1.0 - fraction) * self.curvature[index] + fraction * self.curvature[next_index])
+    def curvature_at_s(self, s_value: Any) -> Any:
+        return self._interpolate(s_value, self.curvature)[0]
 
-    @staticmethod
-    def _footprint(position: np.ndarray, heading: float, car_length: float, car_width: float) -> np.ndarray:
-        forward = np.array([np.cos(heading), np.sin(heading)], dtype=np.float64)
-        side = np.array([-np.sin(heading), np.cos(heading)], dtype=np.float64)
-        corners = np.array(
-            [
-                position - 0.5 * car_length * forward - 0.5 * car_width * side,
-                position + 0.5 * car_length * forward - 0.5 * car_width * side,
-                position + 0.5 * car_length * forward + 0.5 * car_width * side,
-                position - 0.5 * car_length * forward + 0.5 * car_width * side,
-            ],
-            dtype=np.float64,
+    def edge_status(self, position: np.ndarray, heading: Any, car_length: float, car_width: float) -> EdgeStatus:
+        """Classify each car footprint against the track boundary and barrier.
+
+        A footprint that touches no edge lies wholly on one side of all of
+        them, so its center alone decides whether it is between them.
+        """
+
+        point = _positions(position, "position")
+        heading = _finite(heading, "heading")
+        if not (0.0 < car_length < np.inf and 0.0 < car_width < np.inf):
+            raise ValueError("car dimensions must be finite and positive")
+
+        def leaves(edges: _Segments) -> np.ndarray:
+            return edges.touch_rectangle(point, heading, car_length, car_width) | ~edges.enclose(point)
+
+        forward = 0.5 * car_length * np.stack((np.cos(heading), np.sin(heading)), axis=-1)
+        left = 0.5 * car_width * np.stack((-np.sin(heading), np.cos(heading)), axis=-1)
+        corners = np.stack(
+            (point + forward + left, point + forward - left, point - forward + left, point - forward - left), axis=-2
         )
-        return corners
-
-    @staticmethod
-    def _footprint_intersects_ring(footprint: np.ndarray, ring: np.ndarray) -> bool:
-        if np.any(_edge_intersection_matrix(footprint, ring)):
-            return True
-        # A footprint wholly inside an outer ring is safe; only a ring vertex
-        # inside the footprint indicates that the footprint encloses/touches
-        # the ring without an edge crossing.
-        return bool(np.any(_points_in_polygon(ring, footprint)))
-
-    def edge_status(self, position: np.ndarray, heading: float, car_length: float, car_width: float) -> EdgeStatus:
-        point = np.asarray(position, dtype=np.float64)
-        if point.shape != (2,) or not np.all(np.isfinite(point)):
-            raise ValueError("position must be a finite point with shape (2,)")
-        if not np.isfinite(heading) or not np.isfinite(car_length) or not np.isfinite(car_width) or car_length <= 0 or car_width <= 0:
-            raise ValueError("heading and car dimensions must be finite and positive")
-        footprint = self._footprint(point, float(heading), float(car_length), float(car_width))
-        boundary_outer, boundary_inner = self._boundary_outer_cache, self._boundary_inner_cache
-        barrier_outer, barrier_inner = self._barrier_outer_cache, self._barrier_inner_cache
-
-        outside_boundary = any(not _point_in_polygon(corner, boundary_outer) for corner in footprint)
-        inside_inner_boundary = any(_point_in_polygon(corner, boundary_inner) for corner in footprint)
-        boundary_contact = self._footprint_intersects_ring(footprint, boundary_outer) or self._footprint_intersects_ring(footprint, boundary_inner)
-        off_track = outside_boundary or inside_inner_boundary or boundary_contact
-
-        outside_barrier = any(not _point_in_polygon(corner, barrier_outer) for corner in footprint)
-        inside_inner_barrier = any(_point_in_polygon(corner, barrier_inner) for corner in footprint)
-        barrier_contact = outside_barrier or inside_inner_barrier
-        barrier_contact = barrier_contact or self._footprint_intersects_ring(footprint, barrier_outer) or self._footprint_intersects_ring(footprint, barrier_inner)
-
-        maximum_left_excess = 0.0
-        maximum_right_excess = 0.0
-        for corner in footprint:
-            projection = self.project(corner)
-            left, right = self.width_at_s(projection.s)
-            maximum_left_excess = max(maximum_left_excess, projection.lateral_offset - left)
-            maximum_right_excess = max(maximum_right_excess, -projection.lateral_offset - right)
+        projection = self.project(corners)
+        left_width, right_width = self.width_at_s(projection.s)
+        excess = np.maximum(projection.lateral_offset - left_width, -projection.lateral_offset - right_width)
         return EdgeStatus(
-            off_track=bool(off_track),
-            barrier_contact=bool(barrier_contact),
-            maximum_left_excess=float(maximum_left_excess),
-            maximum_right_excess=float(maximum_right_excess),
+            off_track=leaves(self._boundary_segments),
+            barrier_contact=leaves(self._barrier_segments),
+            boundary_excess=np.maximum(np.max(excess, axis=-1), 0.0),
         )
 
-    def raycast(self, origin: np.ndarray, angle: float, max_range: float) -> float:
-        point = np.asarray(origin, dtype=np.float64)
-        if point.shape != (2,) or not np.all(np.isfinite(point)):
-            raise ValueError("origin must be a finite point with shape (2,)")
-        if not np.isfinite(angle) or not np.isfinite(max_range) or max_range < 0:
-            raise ValueError("angle must be finite and max_range must be finite and non-negative")
-        if max_range == 0:
-            return 0.0
-        direction = np.array([np.cos(angle), np.sin(angle)], dtype=np.float64)
-        starts = self._ray_starts_cache
-        ends = self._ray_ends_cache
-        segments = ends - starts
-        origin_to_start = starts - point
-        denominators = _cross_rows(np.broadcast_to(direction, segments.shape), segments)
-        parallel = np.abs(denominators) <= 1.0e-12
-        distances: list[float] = []
+    def raycast(self, origin: np.ndarray, angle: Any, max_range: float) -> Any:
+        """Distance to the track boundary along each ray, capped at ``max_range``.
 
-        nonparallel = ~parallel
-        if np.any(nonparallel):
-            t = _cross_rows(origin_to_start[nonparallel], segments[nonparallel]) / denominators[nonparallel]
-            u = _cross_rows(origin_to_start[nonparallel], np.broadcast_to(direction, (int(np.sum(nonparallel)), 2))) / denominators[nonparallel]
-            valid = (t >= -_EPS) & (u >= -_EPS) & (u <= 1.0 + _EPS)
-            distances.extend(np.maximum(t[valid], 0.0).tolist())
+        ``origin`` without its last axis broadcasts against ``angle``.
+        """
 
-        if np.any(parallel):
-            parallel_starts = starts[parallel]
-            parallel_ends = ends[parallel]
-            collinear = np.abs(_cross_rows(parallel_starts - point, np.broadcast_to(direction, parallel_starts.shape))) <= 1.0e-9
-            if np.any(collinear):
-                start_distance = np.einsum("ij,j->i", parallel_starts[collinear] - point, direction)
-                end_distance = np.einsum("ij,j->i", parallel_ends[collinear] - point, direction)
-                nearest = np.maximum(np.minimum(start_distance, end_distance), 0.0)
-                valid = np.maximum(start_distance, end_distance) >= -_EPS
-                distances.extend(nearest[valid].tolist())
-        if distances:
-            return float(min(max_range, max(0.0, min(distances))))
-        return float(max_range)
+        point = _positions(origin, "origin")
+        angle = _finite(angle, "angle")
+        if not 0.0 <= max_range < np.inf:
+            raise ValueError("max_range must be finite and non-negative")
+        segments = self._boundary_segments
+        to_start_x = segments.start_x - point[..., 0, None]
+        to_start_y = segments.start_y - point[..., 1, None]
+        direction_x, direction_y = np.cos(angle)[..., None], np.sin(angle)[..., None]
+        # Parallel segments divide by zero and fail the hit test; a ray along
+        # an edge still meets the neighbouring segment at their shared vertex.
+        with np.errstate(divide="ignore", invalid="ignore"):
+            scale = 1.0 / (direction_x * segments.dy - direction_y * segments.dx)
+            distance = (to_start_x * segments.dy - to_start_y * segments.dx) * scale
+            along = (to_start_x * direction_y - to_start_y * direction_x) * scale
+            hit = (distance >= -_EPS) & (along >= -_EPS) & (along <= 1.0 + _EPS)
+        return np.clip(np.min(np.where(hit, distance, np.inf), axis=-1), 0.0, max_range)
 
-    def observation_heading_error(self, vehicle_heading: float, projection: Projection) -> float:
+    def observation_heading_error(self, vehicle_heading: Any, projection: Projection) -> Any:
         return _wrap_angle(vehicle_heading - projection.heading)

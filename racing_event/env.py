@@ -12,28 +12,9 @@ from .config import SimulationConfig
 from .physics import CarState, step_car
 from .reward import RewardConfig, SIGNAL_NAMES
 from .signals import compute_signals
-from .track import TrackGeometry
-from .observation import TrainingContract, build_observation_schema
+from .track import EdgeStatus, Projection, TrackGeometry
+from .observation import TrainingContract, build_observation_schema, observe
 from .telemetry import DEFAULT_SECTOR_COUNT, sector_bit, sector_coverage_count, sector_index
-
-
-def _wrap_angle(angle: float) -> float:
-    return (angle + math.pi) % (2.0 * math.pi) - math.pi
-
-
-def _normalized_lateral_offset(lateral_offset: float, left_width: float, right_width: float) -> float:
-    """Normalize a signed offset by the half-width on the side it points to.
-
-    Positive offsets are on the left, so they saturate at ``left_width``;
-    negative offsets saturate at ``right_width``. The result reaches +/-1 at
-    the boundary and stays symmetric when the two sides have different widths.
-    """
-
-    offset = float(lateral_offset)
-    half_width = float(left_width) if offset > 0.0 else float(right_width)
-    if not math.isfinite(offset) or not math.isfinite(half_width) or half_width <= 0.0:
-        return 0.0
-    return float(np.clip(offset / half_width, -1.0, 1.0))
 
 
 _DEFAULT_REWARD = object()
@@ -143,7 +124,7 @@ class RacingEnv:
         self.sector_index = 0
         self.sector_coverage_mask = 0
         self._done = False
-        observation = self._observation()
+        observation = self._observation(self._locate()[0])
         info = {
             "track_id": self.track.track_id,
             "spawn_s": self.previous_s,
@@ -169,27 +150,24 @@ class RacingEnv:
             raise ValueError("action must contain only finite values")
         action_array = np.clip(action_array, -1.0, 1.0)
         previous_state = self.state.copy()
-        previous_projection = self.track.project(np.array([previous_state.x, previous_state.y]))
-        previous_s = previous_projection.s
+        previous_projection, previous_edge = self._locate()
+        previous_s = float(previous_projection.s)
         previous_steering = previous_state.previous_steering_command
         previous_distance = self.distance_since_spawn
-        previous_off_track = self.track.edge_status(
-            np.array([previous_state.x, previous_state.y]), previous_state.heading, self.config.car.length_m, self.config.car.width_m
-        ).off_track
+        previous_off_track = bool(previous_edge.off_track)
         grip_factor = self.config.car.runoff_grip_factor if previous_off_track else 1.0
         self.state = step_car(self.state, action_array, self.config.car, self.config.dt, grip_factor)
-        projection = self.track.project(np.array([self.state.x, self.state.y]))
-        delta_s = projection.s - previous_s
+        projection, edge = self._locate()
+        current_s = float(projection.s)
+        off_track = bool(edge.off_track)
+        delta_s = current_s - previous_s
         if delta_s < -self.track.length / 2.0:
             delta_s += self.track.length
         elif delta_s > self.track.length / 2.0:
             delta_s -= self.track.length
         self.distance_since_spawn += delta_s
-        edge = self.track.edge_status(
-            np.array([self.state.x, self.state.y]), self.state.heading, self.config.car.length_m, self.config.car.width_m
-        )
         lap_complete = self.distance_since_spawn >= self.track.length
-        crash = edge.barrier_contact
+        crash = bool(edge.barrier_contact)
         if abs(delta_s) < 0.01:
             self.stuck_ticks += 1
         else:
@@ -208,12 +186,12 @@ class RacingEnv:
         checkpoint = forward_progress and not (self.sector_coverage_mask & checkpoint_bit)
         if checkpoint:
             self.sector_coverage_mask |= checkpoint_bit
-        boundary_excess_m = max(edge.maximum_left_excess, edge.maximum_right_excess)
-        off_track_progress_m = max(delta_s, 0.0) if edge.off_track else 0.0
+        boundary_excess_m = float(edge.boundary_excess)
+        off_track_progress_m = max(delta_s, 0.0) if off_track else 0.0
         events: list[str] = []
-        if edge.off_track and not previous_off_track:
+        if off_track and not previous_off_track:
             events.append("off_track_start")
-        if not edge.off_track and previous_off_track:
+        if not off_track and previous_off_track:
             events.append("off_track_end")
         if crash:
             events.append("barrier_contact")
@@ -221,33 +199,33 @@ class RacingEnv:
             events.append("lap_complete")
         if checkpoint:
             events.append("checkpoint")
-        curvature_ahead = self.track.curvature_at_s(projection.s + max(self.config.sensors.lookahead_distances_m[0], self.state.speed * 0.75))
+        curvature_ahead = float(self.track.curvature_at_s(current_s + max(self.config.sensors.lookahead_distances_m[0], self.state.speed * 0.75)))
         signals = compute_signals(
             track=self.track,
             car=self.config.car,
             dt=self.config.dt,
             previous_s=previous_s,
-            current_s=projection.s,
+            current_s=current_s,
             speed=self.state.speed,
             previous_steering_command=previous_steering,
             steering_command=float(action_array[0]),
             curvature_ahead=curvature_ahead,
-            off_track=edge.off_track,
+            off_track=off_track,
             crash=crash,
             stuck=stuck,
             lap_complete=lap_complete,
             checkpoint=checkpoint,
         )
         reward = 0.0 if self.reward_config is None else self.reward_config.calculate(signals)
-        observation = self._observation()
+        observation = self._observation(projection)
         info = {
             "track_id": self.track.track_id,
             "signals": signals,
             "events": events,
             "state": self.state_to_dict(),
-            "s": projection.s,
+            "s": current_s,
             "distance_since_spawn": self.distance_since_spawn,
-            "off_track": edge.off_track,
+            "off_track": off_track,
             "crash": crash,
             "lap_complete": lap_complete,
             "step": self.steps,
@@ -259,7 +237,7 @@ class RacingEnv:
             "boundary_excess_m": boundary_excess_m,
             "off_track_progress_m": off_track_progress_m,
         }
-        self.previous_s = projection.s
+        self.previous_s = current_s
         self.last_info = info
         return observation, reward, terminated, truncated, info
 
@@ -276,36 +254,15 @@ class RacingEnv:
         observation, _legacy_reward, terminated, truncated, info = self.step(action)
         return observation, terminated, truncated, info
 
-    def _observation(self) -> np.ndarray:
+    def _locate(self) -> tuple[Projection, EdgeStatus]:
+        """Project the car onto the track and classify its footprint."""
+
         position = np.array([self.state.x, self.state.y], dtype=np.float64)
-        projection = self.track.project(position)
-        left_width, right_width = self.track.width_at_s(projection.s)
-        heading_error = self.track.observation_heading_error(self.state.heading, projection)
-        ray_values = []
-        for relative_angle in self.config.sensors.ray_angles_deg:
-            ray_values.append(self.track.raycast(position, self.state.heading + math.radians(relative_angle), self.config.sensors.ray_max_range_m) / self.config.sensors.ray_max_range_m)
-        lookahead_values = []
-        for distance in self.config.sensors.lookahead_distances_m:
-            lookahead_values.append(np.clip(self.track.curvature_at_s(projection.s + distance) * 100.0, -1.0, 1.0))
-        values = [
-            np.clip(self.state.speed / self.config.car.max_speed_mps, 0.0, 1.0),
-            np.clip(self.state.longitudinal_velocity / self.config.car.max_speed_mps, -1.0, 1.0),
-            np.clip(self.state.lateral_velocity / self.config.car.max_speed_mps, -1.0, 1.0),
-            np.clip(self.state.yaw_rate / 5.0, -1.0, 1.0),
-            _normalized_lateral_offset(projection.lateral_offset, left_width, right_width),
-            heading_error / math.pi,
-            self.state.previous_steering_command,
-            self.state.previous_longitudinal_command,
-            self.state.steering_angle / self.config.car.max_steering_rad,
-            *ray_values,
-            *lookahead_values,
-            np.clip(min(left_width, right_width) / (5.0 * self.config.car.width_m), 0.0, 1.0),
-        ]
-        observation = np.asarray(values, dtype=np.float32)
-        if len(observation) != self.observation_size:
-            raise RuntimeError(f"observation size changed: expected {self.observation_size}, got {len(observation)}")
-        self.observation_schema.validate(observation)
-        return observation
+        car = self.config.car
+        return self.track.project(position), self.track.edge_status(position, self.state.heading, car.length_m, car.width_m)
+
+    def _observation(self, projection: Projection) -> np.ndarray:
+        return self.observation_schema.validate(observe(self.track, self.config, self.state, projection))
 
     def state_to_dict(self) -> dict[str, float]:
         return {

@@ -19,6 +19,8 @@ from typing import Any, Iterable, Mapping
 import numpy as np
 
 from .config import SensorConfig, SimulationConfig
+from .physics import CarState, CarStateBatch
+from .track import Projection, TrackGeometry
 
 
 OBSERVATION_SCHEMA_VERSION = "1.0"
@@ -118,6 +120,48 @@ class ObservationSchema:
             "ray_count": len(self.ray_angles_deg),
             "fields": [field.to_dict() for field in self.fields],
         }
+
+
+def observe(
+    track: TrackGeometry,
+    config: SimulationConfig,
+    state: CarState | CarStateBatch,
+    projection: Projection,
+) -> np.ndarray:
+    """Build observations in schema order for one car or a batch on ``track``."""
+
+    car, sensors = config.car, config.sensors
+    position = np.stack((state.x, state.y), axis=-1)
+    heading = np.asarray(state.heading)
+    left_width, right_width = track.width_at_s(projection.s)
+    # Normalize by the half-width on the side the offset points to, so +/-1 is
+    # the boundary even where the two sides have different widths.
+    side_width = np.where(projection.lateral_offset > 0.0, left_width, right_width)
+    rays = track.raycast(
+        position[..., None, :], heading[..., None] + np.deg2rad(sensors.ray_angles_deg), sensors.ray_max_range_m
+    )
+    curvature = track.curvature_at_s(np.asarray(projection.s)[..., None] + np.asarray(sensors.lookahead_distances_m))
+    before = (
+        np.clip(state.speed / car.max_speed_mps, 0.0, 1.0),
+        np.clip(state.longitudinal_velocity / car.max_speed_mps, -1.0, 1.0),
+        np.clip(state.lateral_velocity / car.max_speed_mps, -1.0, 1.0),
+        np.clip(state.yaw_rate / 5.0, -1.0, 1.0),
+        np.clip(projection.lateral_offset / side_width, -1.0, 1.0),
+        track.observation_heading_error(heading, projection) / np.pi,
+        state.previous_steering_command,
+        state.previous_longitudinal_command,
+        state.steering_angle / car.max_steering_rad,
+    )
+    local_width = np.clip(np.minimum(left_width, right_width) / (5.0 * car.width_m), 0.0, 1.0)
+    return np.concatenate(
+        (
+            np.stack(before, axis=-1),
+            rays / sensors.ray_max_range_m,
+            np.clip(curvature * 100.0, -1.0, 1.0),
+            np.asarray(local_width)[..., None],
+        ),
+        axis=-1,
+    ).astype(np.float32)
 
 
 def build_observation_schema(config: SimulationConfig) -> ObservationSchema:

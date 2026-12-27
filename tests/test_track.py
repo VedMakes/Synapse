@@ -153,6 +153,50 @@ class TrackGeometryTests(unittest.TestCase):
         fully_outside_barrier = track.edge_status(point + 12.0 * left_normal, heading, 4.8, 2.0)
         self.assertTrue(fully_outside_barrier.barrier_contact)
 
+    def test_batched_queries_match_single_queries(self) -> None:
+        rng = np.random.default_rng(4)
+        for path in FIXTURES:
+            track = TrackGeometry.from_file(path)
+            positions = track.centerline[rng.integers(0, 512, 40)] + rng.normal(0.0, 7.0, (40, 2))
+            headings = rng.uniform(-4.0, 4.0, 40)
+            batches = (
+                track.project(positions),
+                track.edge_status(positions, headings, 4.8, 2.0),
+                (track.raycast(positions, headings, 100.0),),
+            )
+            for index, (position, heading) in enumerate(zip(positions, headings)):
+                singles = (
+                    track.project(position),
+                    track.edge_status(position, heading, 4.8, 2.0),
+                    (track.raycast(position, heading, 100.0),),
+                )
+                for batch, single in zip(batches, singles):
+                    np.testing.assert_array_equal([values[index] for values in batch], single)
+
+    def test_edge_touch_agrees_with_dense_outline_sampling(self) -> None:
+        """A footprint is on track exactly when all of its outline is."""
+
+        rng = np.random.default_rng(9)
+        track = TrackGeometry.from_file(FIXTURES[0])
+        sides = np.linspace(-1.0, 1.0, 41)
+        ends = np.ones_like(sides)
+        outline = np.concatenate([
+            np.stack(pair, axis=-1) for pair in ((sides, ends), (sides, -ends), (ends, sides), (-ends, sides))
+        ]) * (2.4, 1.0)
+        counts = {"on": 0, "off": 0, "missed": 0}
+        for _ in range(200):
+            position = track.centerline[rng.integers(0, len(track.centerline))] + rng.normal(0.0, 4.0, 2)
+            heading = rng.uniform(-np.pi, np.pi)
+            forward = np.array([np.cos(heading), np.sin(heading)])
+            axes = np.stack((forward, (-forward[1], forward[0])))
+            inside = bool(track._boundary_segments.enclose(position + outline @ axes).all())
+            off_track = bool(track.edge_status(position, heading, 4.8, 2.0).off_track)
+            self.assertTrue(inside or off_track)
+            counts["missed" if inside and off_track else "off" if off_track else "on"] += 1
+        # Sampling can only miss contacts thinner than its spacing.
+        self.assertLess(counts["missed"], 5)
+        self.assertGreater(min(counts["on"], counts["off"]), 20)
+
 
 if __name__ == "__main__":
     unittest.main()

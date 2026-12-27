@@ -1,23 +1,19 @@
 """Batched NumPy racing environment.
 
-The physics transition is vectorized over cars while the existing
-``TrackGeometry`` implementation remains the single geometry authority.  The
-small per-car geometry loops are intentional in this first slice: they make
-scalar/vector parity easy to verify and leave ray/projection optimization to
-the measured E1 benchmark.
+Physics and track geometry both run over the whole batch at once.  The geometry
+and observation code is the same code the scalar environment uses for one car.
 """
 
 from __future__ import annotations
 
 from numbers import Integral
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Callable, Iterable, NamedTuple, Sequence
 
 import numpy as np
 
 from .config import SimulationConfig
-from .env import _normalized_lateral_offset, _wrap_angle
-from .observation import ObservationSchema, TrainingContract, build_observation_schema
+from .observation import ObservationSchema, TrainingContract, build_observation_schema, observe
 from .physics import CarStateBatch, step_car_batch
 from .reward import RewardConfig, SIGNAL_NAMES
 from .signals import compute_signals
@@ -345,24 +341,27 @@ class VectorizedRacingEnv:
             raise ValueError("action must contain only finite values")
         return np.clip(values, -1.0, 1.0)
 
-    def _projections(self, indices: Iterable[int] | None = None) -> list[Projection]:
-        selected = range(self.n_envs) if indices is None else indices
-        return [
-            self.tracks[int(track_index)].project(np.array([self.state.x[index], self.state.y[index]], dtype=np.float64))
-            for index, track_index in ((index, self.track_indices[index]) for index in selected)
-        ]
+    def _query_tracks(self, query: Callable[[TrackGeometry, np.ndarray], NamedTuple]) -> Any:
+        """Run a batched query on each track's lanes; return results in lane order."""
 
-    def _edge_statuses(self, indices: Iterable[int] | None = None) -> list[EdgeStatus]:
-        selected = range(self.n_envs) if indices is None else indices
-        return [
-            self.tracks[int(track_index)].edge_status(
-                np.array([self.state.x[index], self.state.y[index]], dtype=np.float64),
-                float(self.state.heading[index]),
-                self.config.car.length_m,
-                self.config.car.width_m,
+        lanes = [np.flatnonzero(self.track_indices == index) for index in np.unique(self.track_indices)]
+        parts = [query(self.tracks[int(self.track_indices[group[0]])], group) for group in lanes]
+        order = np.argsort(np.concatenate(lanes))
+        return type(parts[0])(*(np.concatenate(values)[order] for values in zip(*parts)))
+
+    def _positions(self, lanes: np.ndarray) -> np.ndarray:
+        return np.stack((self.state.x[lanes], self.state.y[lanes]), axis=-1)
+
+    def _projections(self) -> Projection:
+        return self._query_tracks(lambda track, lanes: track.project(self._positions(lanes)))
+
+    def _edge_statuses(self) -> EdgeStatus:
+        car = self.config.car
+        return self._query_tracks(
+            lambda track, lanes: track.edge_status(
+                self._positions(lanes), self.state.heading[lanes], car.length_m, car.width_m
             )
-            for index, track_index in ((index, self.track_indices[index]) for index in selected)
-        ]
+        )
 
     def step(
         self,
@@ -378,17 +377,13 @@ class VectorizedRacingEnv:
             raise RuntimeError(f"episodes have ended for environments {ended}; call reset()")
         previous_distance = self.distance_since_spawn.copy()
 
-        previous_projections = self._projections(active_indices)
-        previous_s = np.asarray([projection.s for projection in previous_projections], dtype=np.float64)
+        previous_s = self._projections().s[active_indices]
         previous_steering = self.state.previous_steering_command[active_indices].copy()
-        previous_edges = self._edge_statuses(active_indices)
-        previous_off_track = np.asarray([edge.off_track for edge in previous_edges], dtype=bool)
+        previous_off_track = self._edge_statuses().off_track[active_indices]
 
         terminated = np.zeros(self.n_envs, dtype=bool)
         truncated = np.zeros(self.n_envs, dtype=bool)
         lap_complete = np.zeros(self.n_envs, dtype=bool)
-        active_projections: list[Projection] = []
-        active_edges: list[EdgeStatus] = []
         if active_indices.size:
             grip_factors = np.where(previous_off_track, self.config.car.runoff_grip_factor, 1.0)
             active_state = CarStateBatch(*(np.asarray(field[active_indices], dtype=np.float64).copy() for field in self.state.fields))
@@ -402,18 +397,20 @@ class VectorizedRacingEnv:
             for destination, values in zip(self.state.fields, updated_state.fields):
                 destination[active_indices] = values
 
-            active_projections = self._projections(active_indices)
-            current_s_active = np.asarray([projection.s for projection in active_projections], dtype=np.float64)
-            lengths_active = np.asarray(
-                [self.tracks[int(index)].length for index in self.track_indices[active_indices]], dtype=np.float64
-            )
-            delta_s = current_s_active - previous_s
+        projections = self._projections()
+        edges = self._edge_statuses()
+        current_s = projections.s
+        off_track = edges.off_track
+        crash = edges.barrier_contact
+        lengths = np.asarray([self.tracks[int(index)].length for index in self.track_indices], dtype=np.float64)
+        if active_indices.size:
+            lengths_active = lengths[active_indices]
+            delta_s = current_s[active_indices] - previous_s
             delta_s = np.where(delta_s < -lengths_active / 2.0, delta_s + lengths_active, delta_s)
             delta_s = np.where(delta_s > lengths_active / 2.0, delta_s - lengths_active, delta_s)
             self.distance_since_spawn[active_indices] += delta_s
 
-            active_edges = self._edge_statuses(active_indices)
-            crash_active = np.asarray([edge.barrier_contact for edge in active_edges], dtype=bool)
+            crash_active = crash[active_indices]
             lap_complete_active = self.distance_since_spawn[active_indices] >= lengths_active
             self.stuck_ticks[active_indices] = np.where(np.abs(delta_s) < 0.01, self.stuck_ticks[active_indices] + 1, 0)
             self.steps[active_indices] += 1
@@ -429,16 +426,7 @@ class VectorizedRacingEnv:
             lap_complete[active_indices] = lap_complete_active
             self._done[active_indices] = terminated_active | truncated_active
 
-        projections = self._projections()
-        current_s = np.asarray([projection.s for projection in projections], dtype=np.float64)
-        lengths = np.asarray([self.tracks[int(index)].length for index in self.track_indices], dtype=np.float64)
-        edges = self._edge_statuses()
-        off_track = np.asarray([edge.off_track for edge in edges], dtype=bool)
-        crash = np.asarray([edge.barrier_contact for edge in edges], dtype=bool)
         lap_complete |= self.distance_since_spawn >= lengths
-        boundary_excess = np.asarray(
-            [max(edge.maximum_left_excess, edge.maximum_right_excess) for edge in edges], dtype=np.float64
-        )
         off_track_progress = np.zeros(self.n_envs, dtype=np.float64)
         checkpoint_active = np.zeros(active_indices.size, dtype=bool)
         if active_indices.size:
@@ -468,29 +456,23 @@ class VectorizedRacingEnv:
         signals: dict[str, np.ndarray] = {name: np.zeros(self.n_envs, dtype=np.float64) for name in SIGNAL_NAMES}
         rewards = np.zeros(self.n_envs, dtype=np.float64)
         events: list[list[str]] = [[] for _ in range(self.n_envs)]
-        for position, (index, track, projection, edge) in enumerate(
-            zip(
-                active_indices,
-                (self.tracks[int(value)] for value in self.track_indices[active_indices]),
-                active_projections,
-                active_edges,
-            )
-        ):
-            index = int(index)
-            curvature_ahead = track.curvature_at_s(
-                projection.s + max(self.config.sensors.lookahead_distances_m[0], self.state.speed[index] * 0.75)
-            )
+        for position, index in enumerate(active_indices.tolist()):
+            track = self.tracks[int(self.track_indices[index])]
+            lane_off_track = bool(off_track[index])
+            curvature_ahead = float(track.curvature_at_s(
+                current_s[index] + max(self.config.sensors.lookahead_distances_m[0], self.state.speed[index] * 0.75)
+            ))
             current_signals = compute_signals(
                 track=track,
                 car=self.config.car,
                 dt=self.config.dt,
                 previous_s=float(previous_s[position]),
-                current_s=float(projection.s),
+                current_s=float(current_s[index]),
                 speed=float(self.state.speed[index]),
                 previous_steering_command=float(previous_steering[position]),
                 steering_command=float(action_array[index, 0]),
                 curvature_ahead=curvature_ahead,
-                off_track=bool(edge.off_track),
+                off_track=lane_off_track,
                 crash=bool(crash[index]),
                 stuck=bool(
                     self.stuck_ticks[index] >= self.config.episode.stuck_steps
@@ -503,9 +485,9 @@ class VectorizedRacingEnv:
             if self.reward_config is not None:
                 rewards[index] = self.reward_config.calculate(current_signals)
             current_events: list[str] = []
-            if edge.off_track and not previous_off_track[position]:
+            if lane_off_track and not previous_off_track[position]:
                 current_events.append("off_track_start")
-            if not edge.off_track and previous_off_track[position]:
+            if not lane_off_track and previous_off_track[position]:
                 current_events.append("off_track_end")
             if crash[index]:
                 current_events.append("barrier_contact")
@@ -515,7 +497,7 @@ class VectorizedRacingEnv:
                 current_events.append("checkpoint")
             events[index] = current_events
 
-        observation = self._observations()
+        observation = self._observations(projections)
         info = {
             "track_id": tuple(self.tracks[int(index)].track_id for index in self.track_indices),
             "signals": signals,
@@ -535,7 +517,7 @@ class VectorizedRacingEnv:
             "sector_coverage_count": np.asarray(
                 [sector_coverage_count(int(mask_value)) for mask_value in self.sector_coverage_mask], dtype=np.int64
             ),
-            "boundary_excess_m": boundary_excess,
+            "boundary_excess_m": edges.boundary_excess,
             "off_track_progress_m": off_track_progress,
         }
         self.previous_s[active_indices] = current_s[active_indices]
@@ -560,49 +542,18 @@ class VectorizedRacingEnv:
         )
         return observation, terminated, truncated, info
 
-    def _observation_at(self, index: int, projection: Projection | None = None) -> np.ndarray:
-        track = self.tracks[int(self.track_indices[index])]
-        position = np.array([self.state.x[index], self.state.y[index]], dtype=np.float64)
-        projection = projection or track.project(position)
-        left_width, right_width = track.width_at_s(projection.s)
-        heading_error = track.observation_heading_error(float(self.state.heading[index]), projection)
-        ray_values = [
-            track.raycast(
-                position,
-                float(self.state.heading[index]) + np.deg2rad(relative_angle),
-                self.config.sensors.ray_max_range_m,
+    def _observations(self, projections: Projection | None = None) -> np.ndarray:
+        projections = projections or self._projections()
+        observations = np.empty((self.n_envs, self.observation_size), dtype=np.float32)
+        for index in np.unique(self.track_indices):
+            lanes = np.flatnonzero(self.track_indices == index)
+            observations[lanes] = observe(
+                self.tracks[int(index)],
+                self.config,
+                CarStateBatch(*(values[lanes] for values in self.state.fields)),
+                Projection(*(values[lanes] for values in projections)),
             )
-            / self.config.sensors.ray_max_range_m
-            for relative_angle in self.config.sensors.ray_angles_deg
-        ]
-        lookahead_values = [
-            np.clip(track.curvature_at_s(projection.s + distance) * 100.0, -1.0, 1.0)
-            for distance in self.config.sensors.lookahead_distances_m
-        ]
-        values = [
-            np.clip(self.state.speed[index] / self.config.car.max_speed_mps, 0.0, 1.0),
-            np.clip(self.state.longitudinal_velocity[index] / self.config.car.max_speed_mps, -1.0, 1.0),
-            np.clip(self.state.lateral_velocity[index] / self.config.car.max_speed_mps, -1.0, 1.0),
-            np.clip(self.state.yaw_rate[index] / 5.0, -1.0, 1.0),
-            _normalized_lateral_offset(projection.lateral_offset, left_width, right_width),
-            heading_error / np.pi,
-            self.state.previous_steering_command[index],
-            self.state.previous_longitudinal_command[index],
-            self.state.steering_angle[index] / self.config.car.max_steering_rad,
-            *ray_values,
-            *lookahead_values,
-            np.clip(min(left_width, right_width) / (5.0 * self.config.car.width_m), 0.0, 1.0),
-        ]
-        observation = np.asarray(values, dtype=np.float32)
-        self.observation_schema.validate(observation)
-        return observation
-
-    def _observations(self) -> np.ndarray:
-        projections = self._projections()
-        observations = np.stack([self._observation_at(index, projection) for index, projection in enumerate(projections)])
-        if observations.shape != (self.n_envs, self.observation_size):
-            raise RuntimeError(f"observation shape changed: expected {(self.n_envs, self.observation_size)}, got {observations.shape}")
-        return observations
+        return self.observation_schema.validate(observations)
 
     def state_to_dict(self) -> dict[str, np.ndarray]:
         return {

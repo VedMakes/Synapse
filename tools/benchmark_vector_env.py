@@ -123,7 +123,7 @@ def benchmark(n_envs_values: tuple[int, ...], steps: int) -> str:
             "",
             "## Interpretation",
             "",
-            "These are local measurements for the current Python process and fixture track, not a portable performance guarantee. The full environment currently retains per-car geometry calls for scalar parity. Optimize raycasts/projection only after comparing this baseline with the required training workload.",
+            "These are local measurements for the current Python process and fixture track, not a portable performance guarantee.",
             "",
         ]
     )
