@@ -1,0 +1,46 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const ring = [[0, 0], [100, 0], [100, 100], [0, 100]];
+const hello = {
+  kind: 'synapse.live.hello', schema_version: 1, run_id: 'r', physics_hz: 30, control_hz: 30,
+  track: { meta: {}, centerline: ring, left_boundary: ring, right_boundary: ring, barrier_left: ring, barrier_right: ring },
+  entrants: [{ participant_id: 'a', label: 'A' }],
+};
+const state = (seq, time, x, heading = 0) => JSON.stringify({
+  kind: 'synapse.live.state', schema_version: 1, run_id: 'r', seq, tick: seq, sim_time_s: time,
+  cars: [{
+    participant_id: 'a', status: 'running', x, y: 0, heading, speed: 10, lateral_velocity: 0, yaw_rate: 0,
+    steer: 0, steering_command: null, throttle_brake: null, events: [],
+  }],
+});
+const end = JSON.stringify({
+  kind: 'synapse.live.end', schema_version: 1, run_id: 'r', seq: 99, tick: 99, sim_time_s: 2, results: [],
+});
+
+test('playback counts down, interpolates and waits for a stalled stream', async () => {
+  const { DELAY_S, Playback } = await import('../renderer/playback.js');
+  const playback = new Playback(JSON.stringify(hello));
+  assert.equal(playback.advance(1), null);
+  playback.push(state(0, 0, 0, 3));
+  playback.push(state(1, 1, 10, -3));
+  assert.equal(playback.advance(1)[0].x, 0);
+  assert.equal(playback.time, 1 - DELAY_S);
+  const [car] = playback.advance(DELAY_S - 0.5);
+  assert.equal(car.x, 5);
+  assert.ok(Math.abs(Math.cos(car.heading) + 1) < 1e-9, 'heading takes the short way round');
+  playback.advance(10);
+  assert.equal(playback.time, 1);
+  assert.equal(playback.finished, false);
+});
+
+test('playback finishes only after the picture reaches the end', async () => {
+  const { Playback } = await import('../renderer/playback.js');
+  const playback = new Playback(JSON.stringify(hello));
+  playback.push(state(0, 0, 0));
+  playback.push(state(1, 2, 100));
+  playback.push(end);
+  assert.equal(playback.finished, false);
+  assert.equal(playback.advance(100)[0].distance, 100);
+  assert.equal(playback.finished, true);
+});

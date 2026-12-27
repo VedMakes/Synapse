@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SYNAPSE Arena</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="arena.css">
+</head>
+<body>
+  <canvas id="view" aria-label="Race view"></canvas>
+
+  <main id="join" class="panel">
+    <h1>SYNAPSE Arena</h1>
+    <p>Train a driver. Race it against everyone else's.</p>
+    <form id="join-form">
+      <label for="name">Name</label>
+      <input id="name" maxlength="20" autocomplete="nickname" required>
+      <button type="submit" value="quick" class="primary">Play</button>
+      <div class="row">
+        <input id="code" maxlength="5" placeholder="Room code" aria-label="Room code" autocapitalize="characters">
+        <button type="submit" value="code">Join room</button>
+      </div>
+      <button type="submit" value="private" class="link">Create a private room</button>
+    </form>
+  </main>
+
+  <main id="room" class="panel" hidden>
+    <header>
+      <h2>Room <span id="room-code"></span></h2>
+      <button id="invite" type="button">Copy invite link</button>
+    </header>
+    <section id="results" hidden>
+      <h3>Last race</h3>
+      <ol id="result-list"></ol>
+    </section>
+    <section>
+      <h3>Drivers</h3>
+      <ul id="players"></ul>
+    </section>
+    <section>
+      <h3>Your car</h3>
+      <p id="model-status"></p>
+      <div class="row">
+        <label class="button" for="model-files">Use my model…</label>
+        <input id="model-files" type="file" multiple accept=".json,.onnx">
+        <button id="model-clear" type="button" hidden>Use the house car</button>
+      </div>
+    </section>
+    <section>
+      <label for="track">Track</label>
+      <select id="track"></select>
+    </section>
+    <button id="start" type="button" class="primary"></button>
+    <p id="host-status"></p>
+  </main>
+
+  <aside id="standings" hidden>
+    <p id="clock"></p>
+    <ol id="standing-list"></ol>
+  </aside>
+  <div id="countdown" hidden></div>
+  <p id="notice" role="status" hidden></p>
+
+  <script type="importmap">{"imports": {"three": "./vendor/three.module.min.js"}}</script>
+  <script type="module" src="arena.js"></script>
+</body>
+</html>

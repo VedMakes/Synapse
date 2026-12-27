@@ -992,6 +992,38 @@ The dashboard's **Grid control / live heat** panel has the same controls:
 The terminal panel also reports shared live-process RSS, process count, and
 thread count. It intentionally labels these as shared resources.
 
+### 12.4 Race other people online
+
+The arena is a small game server. Players open a web page, join a room and race
+their ONNX packages as ghosts; one player's computer runs the simulation and
+everyone watches the same stream. Empty grid places are filled by house cars, so
+a room can race before anyone has a model.
+
+One person runs the server, which serves the page and matches rooms to race
+computers:
+
+```bash
+.venv/bin/python tools/arena.py serve --bind 0.0.0.0
+```
+
+Anyone with a capable computer offers it for races. The server gives each race
+to the computer with the shortest measured simulation step:
+
+```bash
+docker build -t synapse-evaluator:v1 .
+.venv/bin/python tools/arena.py host --url ws://SERVER-ADDRESS:8770/arena/v1
+```
+
+Players' models run inside that Docker image. In a group that trusts each other,
+`--trust-models` skips Docker. `--room CODE` offers the computer to one room only.
+
+Players open `http://SERVER-ADDRESS:8770`, press **Play** or enter a room code,
+and choose the three files of their exported package under **Use my model**. The
+package must come from the same engine version and `config/simulation.json` as
+the server. Finishers rank by lap time and the rest by distance, with one point
+for each car beaten. The race computer sees every model and could alter a
+result, so treat the standings as friendly.
+
 ## 13. Optional reference resume and fine-tuning
 
 The reference PPO has a checkpoint-aware command for experiments. This is the

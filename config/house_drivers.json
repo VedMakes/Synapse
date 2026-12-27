@@ -1,0 +1,98 @@
+{
+  "Mika": {
+    "steering": {
+      "lateral_velocity": -0.2703,
+      "yaw_rate": -0.5013,
+      "lateral_offset": -0.7746,
+      "heading_error": -2.4968,
+      "steering_angle": 0.2457,
+      "ray_1": -0.0796,
+      "ray_2": 0.0796,
+      "ray_3": -0.3393,
+      "ray_4": 0.3393,
+      "ray_5": -0.0249,
+      "ray_6": 0.0249,
+      "curvature_lookahead_0": 0.0982,
+      "curvature_lookahead_1": -0.0366,
+      "curvature_lookahead_2": 0.1228
+    },
+    "throttle_brake": {
+      "bias": 0.8166,
+      "speed": -0.8437,
+      "ray_0": 2.0653,
+      "ray_1": 0.7882,
+      "ray_2": 0.7882,
+      "ray_3": 0.1073,
+      "ray_4": 0.1073,
+      "|lateral_offset|": -0.1382,
+      "|curvature_lookahead_0|": -0.3114,
+      "|curvature_lookahead_1|": -0.2556,
+      "|curvature_lookahead_2|": -0.1248,
+      "|curvature_lookahead_3|": -0.1682
+    }
+  },
+  "Juno": {
+    "steering": {
+      "lateral_velocity": -0.0033,
+      "yaw_rate": 0.5319,
+      "lateral_offset": -0.7832,
+      "heading_error": -3.5463,
+      "steering_angle": 0.2082,
+      "ray_1": 0.0816,
+      "ray_2": -0.0816,
+      "ray_3": 0.4311,
+      "ray_4": -0.4311,
+      "ray_5": -0.1019,
+      "ray_6": 0.1019,
+      "curvature_lookahead_0": 0.1315,
+      "curvature_lookahead_1": -0.1525,
+      "curvature_lookahead_2": -0.0229
+    },
+    "throttle_brake": {
+      "bias": 0.6741,
+      "speed": -1.8075,
+      "ray_0": 2.3346,
+      "ray_1": 0.9096,
+      "ray_2": 0.9096,
+      "ray_3": 0.0465,
+      "ray_4": 0.0465,
+      "|lateral_offset|": -0.0533,
+      "|curvature_lookahead_0|": -0.2447,
+      "|curvature_lookahead_1|": -0.3179,
+      "|curvature_lookahead_2|": -0.3821,
+      "|curvature_lookahead_3|": 0.1153
+    }
+  },
+  "Otto": {
+    "steering": {
+      "lateral_velocity": -0.3479,
+      "yaw_rate": -0.7733,
+      "lateral_offset": -0.4763,
+      "heading_error": -2.6749,
+      "steering_angle": -0.2301,
+      "ray_1": -0.0997,
+      "ray_2": 0.0997,
+      "ray_3": 0.1678,
+      "ray_4": -0.1678,
+      "ray_5": -0.3069,
+      "ray_6": 0.3069,
+      "curvature_lookahead_0": 0.141,
+      "curvature_lookahead_1": 0.1091,
+      "curvature_lookahead_2": 0.0181
+    },
+    "throttle_brake": {
+      "bias": 0.8375,
+      "speed": -3.0308,
+      "ray_0": 1.4335,
+      "ray_1": 0.4628,
+      "ray_2": 0.4628,
+      "ray_3": 0.1322,
+      "ray_4": 0.1322,
+      "|lateral_offset|": -0.0823,
+      "|curvature_lookahead_0|": -0.2093,
+      "|curvature_lookahead_1|": -0.4992,
+      "|curvature_lookahead_2|": -0.0066,
+      "|curvature_lookahead_3|": -0.0594
+    }
+  }
+}
