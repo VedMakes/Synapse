@@ -66,9 +66,12 @@ def _uniform_resample(curve: Callable[[np.ndarray], np.ndarray], count: int = SA
 
 
 def geometry_data(
-    centerline: np.ndarray, track_width: float, runoff_width: float, details: dict[str, object]
+    centerline: np.ndarray, height: np.ndarray, track_width: float, runoff_width: float, details: dict[str, object]
 ) -> dict[str, object]:
-    """Surround a uniformly sampled, closed centerline with road edges and barriers."""
+    """Surround a uniformly sampled, closed centerline with road edges and barriers.
+
+    ``height`` is the height of the road in metres at each centerline point.
+    """
 
     half_width = track_width / 2.0
     next_points = np.roll(centerline, -1, axis=0)
@@ -107,6 +110,7 @@ def geometry_data(
         "L": length,
         "heading": np.arctan2(tangent[:, 1], tangent[:, 0]).tolist(),
         "curvature": curvature.tolist(),
+        "height": height.tolist(),
         "half_width_left": np.full(len(centerline), half_width).tolist(),
         "half_width_right": np.full(len(centerline), half_width).tolist(),
         "left_boundary": (centerline + half_width * normal_left).tolist(),
@@ -129,7 +133,7 @@ def build_track(track_id: str) -> dict[str, object]:
     except KeyError as exc:
         raise ValueError(f"unknown synthetic track {track_id!r}") from exc
     return geometry_data(
-        _uniform_resample(curve), TOTAL_TRACK_WIDTH_M, RUNOFF_WIDTH_M,
+        _uniform_resample(curve), np.zeros(SAMPLE_COUNT), TOTAL_TRACK_WIDTH_M, RUNOFF_WIDTH_M,
         {"id": track_id, "display_name": display_name, "source_note": SOURCE_NOTE},
     )
 

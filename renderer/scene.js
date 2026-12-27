@@ -1,6 +1,7 @@
 /* Shared Three.js scenery, car model and stage used by every SYNAPSE viewer. */
 
 import * as THREE from 'three';
+import { Road } from './road.js';
 
 /** Shortest-angle linear interpolation for heading (prevents wrapping jumps). */
 export function lerpAngle(a, b, t) {
@@ -9,15 +10,15 @@ export function lerpAngle(a, b, t) {
   return a + diff * t;
 }
 
-/** Build a closed ribbon mesh between two polylines. */
+/** Build a closed ribbon mesh between two rings of [x, y, height] points. */
 function buildRibbonMesh(polyA, polyB, material, y_offset = 0) {
   const n = polyA.length;
   const positions = [];
   const indices = [];
 
   for (let i = 0; i < n; i++) {
-    positions.push(polyA[i][0], y_offset, -polyA[i][1]);
-    positions.push(polyB[i][0], y_offset, -polyB[i][1]);
+    positions.push(polyA[i][0], polyA[i][2] + y_offset, -polyA[i][1]);
+    positions.push(polyB[i][0], polyB[i][2] + y_offset, -polyB[i][1]);
   }
 
   for (let i = 0; i < n; i++) {
@@ -40,16 +41,16 @@ function buildRibbonMesh(polyA, polyB, material, y_offset = 0) {
   return mesh;
 }
 
-/** Build vertical barrier walls from a polyline with colored sponsor banners. */
-function buildBarrierWall(poly, height, baseColor = 0xf1f5f9) {
+/** Build barrier walls that stand on a base level, so they also hold up a road built above the land. */
+function buildBarrierWall(poly, base, height, baseColor = 0xf1f5f9) {
   const group = new THREE.Group();
   const n = poly.length;
   const positions = [];
   const indices = [];
 
   for (let i = 0; i < n; i++) {
-    positions.push(poly[i][0], 0, -poly[i][1]);
-    positions.push(poly[i][0], height, -poly[i][1]);
+    positions.push(poly[i][0], base, -poly[i][1]);
+    positions.push(poly[i][0], poly[i][2] + height, -poly[i][1]);
   }
 
   for (let i = 0; i < n; i++) {
@@ -81,7 +82,7 @@ function buildBarrierWall(poly, height, baseColor = 0xf1f5f9) {
 
   // Top blue safety rail
   const railMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.3, metalness: 0.4 });
-  const railPoints = poly.map(p => new THREE.Vector3(p[0], height + 0.05, -p[1]));
+  const railPoints = poly.map(p => new THREE.Vector3(p[0], p[2] + height + 0.05, -p[1]));
   railPoints.push(railPoints[0].clone());
   const railGeo = new THREE.BufferGeometry().setFromPoints(railPoints);
   const railLine = new THREE.Line(railGeo, new THREE.LineBasicMaterial({ color: 0x0284c7, linewidth: 3 }));
@@ -92,7 +93,7 @@ function buildBarrierWall(poly, height, baseColor = 0xf1f5f9) {
 
 /** Build sharp white track edge lines. */
 function buildEdgeLine(poly, color = 0xffffff, opacity = 0.95) {
-  const points = poly.map(p => new THREE.Vector3(p[0], 0.035, -p[1]));
+  const points = poly.map(p => new THREE.Vector3(p[0], p[2] + 0.035, -p[1]));
   points.push(points[0].clone());
   const geometry = new THREE.BufferGeometry().setFromPoints(points);
   const material = new THREE.LineBasicMaterial({
@@ -118,14 +119,14 @@ function smoothRing(ring, steps) {
   });
 }
 
-/** Return the parts of the track that are drawn, with smooth outlines. */
-function smoothTrack(track, steps = 4) {
+/** Return the parts of the track that are drawn, as smooth rings of [x, y, height] points. */
+function smoothTrack(track, height, steps = 4) {
   const between = (values, end) => values.flatMap((v, i) => (
     Array.from({ length: steps }, (_, k) => THREE.MathUtils.lerp(v, values[i + 1] ?? end, k / steps))
   ));
   const smooth = { s: between(track.s, track.L), curvature: between(track.curvature, track.curvature[0]) };
   for (const name of ['centerline', 'left_boundary', 'right_boundary', 'barrier_left', 'barrier_right']) {
-    smooth[name] = smoothRing(track[name], steps);
+    smooth[name] = smoothRing(track[name].map(([x, y], i) => [x, y, height[i]]), steps);
   }
   return smooth;
 }
@@ -145,16 +146,16 @@ function buildCurbs(track) {
     const next = (i + 1) % boundary.length;
     // Each curb quad runs along the road edge and reaches onto the road.
     const inward = (index) => {
-      const [x, y] = boundary[index];
+      const [x, y, z] = boundary[index];
       const [cx, cy] = track.centerline[index];
       const scale = CURB_WIDTH / Math.hypot(cx - x, cy - y);
-      return [x + (cx - x) * scale, y + (cy - y) * scale];
+      return [x + (cx - x) * scale, y + (cy - y) * scale, z];
     };
     const [a, b, c, d] = [boundary[i], boundary[next], inward(next), inward(i)];
     const color = colors[Math.floor(track.s[i] / STRIPE_LENGTH) % 2];
     // Wind both sides the same way round, so that the curbs face up to the light.
-    for (const [x, y] of curvature > 0 ? [c, b, a, d, c, a] : [a, b, c, a, c, d]) {
-      positions.push(x, 0.03, -y);
+    for (const [x, y, z] of curvature > 0 ? [c, b, a, d, c, a] : [a, b, c, a, c, d]) {
+      positions.push(x, z + 0.03, -y);
       vertexColors.push(color.r, color.g, color.b);
     }
   });
@@ -171,13 +172,11 @@ function buildCurbs(track) {
 }
 
 /** Build start / finish checkered grid line and high overhead gantry (100% outside barriers). */
-function buildStartFinishStructure(track, trackCenter) {
+function buildStartFinishStructure(track) {
   const group = new THREE.Group();
   const idx = 0;
   const left = track.left_boundary[idx];
   const right = track.right_boundary[idx];
-  const bLeft = track.barrier_left[idx];
-  const bRight = track.barrier_right[idx];
 
   const dx = right[0] - left[0];
   const dy = right[1] - left[1];
@@ -246,16 +245,10 @@ function buildStartFinishStructure(track, trackCenter) {
   }
 
   // 3. Overhead Gantry Structure
-  // Pillars are placed 3.5m OUTSIDE the barrier walls — completely off the track & runoffs!
-  const dirLx = bLeft[0] - trackCenter.x;
-  const dirLy = bLeft[1] - trackCenter.y;
-  const lenL = Math.hypot(dirLx, dirLy) || 1;
-  const pillarLeftPos = new THREE.Vector3(bLeft[0] + (dirLx / lenL) * 3.5, 0, -(bLeft[1] + (dirLy / lenL) * 3.5));
-
-  const dirRx = bRight[0] - trackCenter.x;
-  const dirRy = bRight[1] - trackCenter.y;
-  const lenR = Math.hypot(dirRx, dirRy) || 1;
-  const pillarRightPos = new THREE.Vector3(bRight[0] + (dirRx / lenR) * 3.5, 0, -(bRight[1] + (dirRy / lenR) * 3.5));
+  const [pillarLeftPos, pillarRightPos] = ['barrier_left', 'barrier_right'].map((side) => {
+    const { x, y } = beside(track, idx, side, 3.5);
+    return new THREE.Vector3(x, 0, -y);
+  });
 
   const gantryHeight = 9.5; // High clearance over the entire circuit
   const pillarMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.8, roughness: 0.3 });
@@ -304,123 +297,169 @@ function buildStartFinishStructure(track, trackCenter) {
   return group;
 }
 
-/** Build stadium perimeter light towers — STRICTLY ON THE OUTSIDE PERIMETER. */
-function buildStadiumLights(track, trackCenter) {
-  const group = new THREE.Group();
-  const n = track.centerline.length;
-  const step = Math.max(1, Math.floor(n / 8));
+/** Return the point a given distance outside a barrier, and the direction away from the road there. */
+function beside(track, index, side, distance) {
+  const [x, y] = track[side][index];
+  const [roadX, roadY] = track.centerline[index];
+  const width = Math.hypot(x - roadX, y - roadY);
+  const away = [(x - roadX) / width, (y - roadY) / width];
+  return { x: x + away[0] * distance, y: y + away[1] * distance, away, width };
+}
 
+/**
+ * Stand an object of the given radius beside the road, its back to the open land,
+ * on the side with more room. Return null where neither side has enough.
+ */
+function placeBeside(track, index, gap, radius, land) {
+  const [spot] = ['barrier_left', 'barrier_right'].map((side) => {
+    const place = beside(track, index, side, gap + radius);
+    const nearest = Math.min(...track.centerline.map(([x, y]) => Math.hypot(x - place.x, y - place.y)));
+    return { ...place, room: nearest - place.width - radius };
+  }).sort((a, b) => b.room - a.room);
+  if (spot.room < 0) return null;
+  const object = new THREE.Group();
+  object.position.set(spot.x, land(spot.x, spot.y), -spot.y);
+  object.rotation.y = Math.atan2(spot.away[0], -spot.away[1]);
+  return object;
+}
+
+/** Build floodlight poles spread evenly around the lap. */
+function buildStadiumLights(track, land) {
+  const group = new THREE.Group();
+  const count = 8;
+  const poleHeight = 22;
   const poleMat = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.8, roughness: 0.2 });
   const lampMat = new THREE.MeshBasicMaterial({ color: 0xfffbeb });
 
-  for (let i = 0; i < n; i += step) {
-    const bL = track.barrier_left[i];
-    const bR = track.barrier_right[i];
-
-    // Determine which barrier is the outer perimeter (further from track center)
-    const distL = Math.hypot(bL[0] - trackCenter.x, bL[1] - trackCenter.y);
-    const distR = Math.hypot(bR[0] - trackCenter.x, bR[1] - trackCenter.y);
-    const outerBarrier = distL > distR ? bL : bR;
-
-    // Vector pointing strictly OUTWARD away from the track
-    const outDx = outerBarrier[0] - trackCenter.x;
-    const outDy = outerBarrier[1] - trackCenter.y;
-    const outLen = Math.hypot(outDx, outDy) || 1;
-    const outNormX = outDx / outLen;
-    const outNormY = outDy / outLen;
-
-    // Place pole 18 METERS OUTSIDE the outer barrier on the grass!
-    const poleX = outerBarrier[0] + outNormX * 18;
-    const poleZ = -(outerBarrier[1] + outNormY * 18);
-    const poleHeight = 22;
+  for (let i = 0; i < count; i++) {
+    const light = placeBeside(track, Math.floor((i * track.centerline.length) / count), 15, 3, land);
+    if (light === null) continue;
 
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.6, poleHeight, 8), poleMat);
-    pole.position.set(poleX, poleHeight / 2, poleZ);
+    pole.position.y = poleHeight / 2;
     pole.castShadow = true;
-    group.add(pole);
-
     const head = new THREE.Mesh(new THREE.BoxGeometry(4.2, 1.4, 2.0), poleMat);
-    head.position.set(poleX, poleHeight, poleZ);
-    group.add(head);
-
+    head.position.y = poleHeight;
     const bulb = new THREE.Mesh(new THREE.BoxGeometry(3.6, 1.0, 0.4), lampMat);
-    bulb.position.set(poleX, poleHeight, poleZ + 1.0);
-    group.add(bulb);
+    bulb.position.set(0, poleHeight, -1.0);
+    light.add(pole, head, bulb);
+    group.add(light);
   }
   return group;
 }
 
-/** Build spectator grandstands — strictly placed outside the outer barriers. */
-function buildGrandstands(track, trackCenter) {
+/** Build spectator stands facing the road after the start. */
+function buildGrandstands(track, land) {
   const group = new THREE.Group();
-
   const standMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.5, metalness: 0.3 });
   const roofMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.3, metalness: 0.5 });
-  const seatMatRed = new THREE.MeshStandardMaterial({ color: 0xe10600 });
-  const seatMatBlue = new THREE.MeshStandardMaterial({ color: 0x2563eb });
+  const seatMats = [0xe10600, 0x2563eb].map((color) => new THREE.MeshStandardMaterial({ color }));
+  const footing = 3; // Reaches into the ground, so that no side floats on a slope.
 
   for (const distance of [20, 80, 140]) {
-    const i = track.s.findIndex((s) => s >= distance);
-    if (i < 0) break;
-    const bL = track.barrier_left[i];
-    const bR = track.barrier_right[i];
+    const index = track.s.findIndex((s) => s >= distance);
+    if (index < 0) break;
+    const stand = placeBeside(track, index, 4, 9, land);
+    if (stand === null) continue;
 
-    const distL = Math.hypot(bL[0] - trackCenter.x, bL[1] - trackCenter.y);
-    const distR = Math.hypot(bR[0] - trackCenter.x, bR[1] - trackCenter.y);
-    const outerP = distL > distR ? bL : bR;
-
-    const outDx = outerP[0] - trackCenter.x;
-    const outDy = outerP[1] - trackCenter.y;
-    const outLen = Math.hypot(outDx, outDy) || 1;
-
-    // Placed 14m outside the outer barrier
-    const posX = outerP[0] + (outDx / outLen) * 14;
-    const posZ = -(outerP[1] + (outDy / outLen) * 14);
-
-    const tier = new THREE.Mesh(new THREE.BoxGeometry(14, 4.5, 7), standMat);
-    tier.position.set(posX, 2.25, posZ);
-    tier.castShadow = true;
+    const tier = new THREE.Mesh(new THREE.BoxGeometry(14, 4.5 + footing, 7), standMat);
+    tier.position.y = (4.5 - footing) / 2;
     tier.receiveShadow = true;
-    group.add(tier);
-
     const roof = new THREE.Mesh(new THREE.BoxGeometry(15, 0.4, 9), roofMat);
-    roof.position.set(posX, 5.5, posZ);
-    roof.castShadow = true;
-    group.add(roof);
-
-    // Multi-colored crowd seats
+    roof.position.y = 5.5;
+    for (const part of [tier, roof]) part.castShadow = true;
+    stand.add(tier, roof);
     for (let row = 0; row < 3; row++) {
-      const seats = new THREE.Mesh(new THREE.BoxGeometry(13.5, 0.3, 1.2), (row % 2 === 0) ? seatMatRed : seatMatBlue);
-      seats.position.set(posX, 1.5 + row * 0.9, posZ - 1.5 + row * 1.5);
-      group.add(seats);
+      const seats = new THREE.Mesh(new THREE.BoxGeometry(13.5, 0.3, 1.2), seatMats[row % 2]);
+      seats.position.set(0, 1.5 + row * 0.9, -1.5 + row * 1.5);
+      stand.add(seats);
     }
+    group.add(stand);
   }
   return group;
+}
+
+const GROUND_CELL_M = 8;
+const GROUND_REACH_M = 1500; // Past the camera range on every side of the circuit.
+
+/**
+ * Return the height of the land at any point: hills that blend the heights of the
+ * roads around it, kept just under any road close enough to share a ground cell.
+ */
+function landAround(track, road) {
+  const verge = Math.max(...['barrier_left', 'barrier_right'].flatMap((name) => (
+    track[name].map(([x, y], i) => Math.hypot(x - track.centerline[i][0], y - track.centerline[i][1]))
+  )));
+  const near = (verge + Math.SQRT2 * GROUND_CELL_M) ** 2;
+  const xs = Float64Array.from(road.points, ([x]) => x);
+  const ys = Float64Array.from(road.points, ([, y]) => y);
+  const heights = Float64Array.from(road.height);
+  return (x, y) => {
+    let total = 0;
+    let weights = 0;
+    let lowest = Infinity;
+    for (let i = 0; i < heights.length; i++) {
+      const dx = xs[i] - x;
+      const dy = ys[i] - y;
+      const distance = dx * dx + dy * dy;
+      const weight = 1 / ((distance + 1) * (distance + 1));
+      total += weight * heights[i];
+      weights += weight;
+      if (distance < near && heights[i] < lowest) lowest = heights[i];
+    }
+    return Math.min(total / weights, lowest - 0.3);
+  };
+}
+
+/** Build the grass: an even grid around the circuit whose outer cells grow towards the horizon. */
+function buildGround(track, land) {
+  const lines = (axis) => {
+    const values = track.centerline.map((point) => point[axis]);
+    const [low, high] = [Math.min(...values) - 60, Math.max(...values) + 60];
+    const inner = Array.from({ length: Math.ceil((high - low) / GROUND_CELL_M) + 1 }, (_, i) => low + i * GROUND_CELL_M);
+    const outer = [];
+    for (let step = 2 * GROUND_CELL_M, reach = step; reach < 2 * GROUND_REACH_M; step *= 2, reach += step) outer.push(reach);
+    return [...outer.map((reach) => low - reach).reverse(), ...inner, ...outer.map((reach) => inner.at(-1) + reach)];
+  };
+  const xs = lines(0);
+  const ys = lines(1);
+  const positions = ys.flatMap((y) => xs.flatMap((x) => [x, land(x, y), -y]));
+  const indices = [];
+  for (let row = 0; row + 1 < ys.length; row++) {
+    for (let column = 0; column + 1 < xs.length; column++) {
+      const a = row * xs.length + column;
+      const c = a + xs.length;
+      indices.push(a, a + 1, c + 1, a, c + 1, c);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  const ground = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: 0x3d8b37, roughness: 0.9, metalness: 0.05 }));
+  ground.receiveShadow = true;
+  return ground;
+}
+
+/** Shift a group that was built on flat ground onto the sloping road, keeping its posts upright. */
+function standOnSlope(group, { x, y, height, slope: [climbX, climbY] }) {
+  group.matrixAutoUpdate = false;
+  group.matrix.set(
+    1, 0, 0, 0,
+    climbX, 1, -climbY, height - climbX * x - climbY * y,
+    0, 0, 1, 0,
+    0, 0, 0, 1,
+  );
 }
 
 /** Build the complete, sunlit 3D track environment. */
 export function buildTrackScene(trackData) {
-  const track = smoothTrack(trackData);
+  const road = new Road(trackData);
+  const track = smoothTrack(trackData, road.height);
   const group = new THREE.Group();
 
-  // Compute track center
-  let cx = 0, cy = 0;
-  for (const p of track.centerline) { cx += p[0]; cy += p[1]; }
-  cx /= track.centerline.length;
-  cy /= track.centerline.length;
-  const trackCenter = { x: cx, y: cy };
-
-  // Grass reaching past the camera range on every side of the circuit
-  const reach = Math.max(...track.centerline.map(([x, y]) => Math.hypot(x - cx, y - cy))) + 1500;
-  const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(2 * reach, 2 * reach),
-    new THREE.MeshStandardMaterial({ color: 0x3d8b37, roughness: 0.9, metalness: 0.05, depthWrite: false }),
-  );
-  ground.rotation.x = -Math.PI / 2;
-  ground.position.set(cx, -0.06, -cy);
-  ground.receiveShadow = true;
-  ground.renderOrder = -1; // A backdrop: everything else is drawn over it.
-  group.add(ground);
+  const land = landAround(trackData, road);
+  group.add(buildGround(trackData, land));
 
   // 1. Asphalt Road Surface (Realistic grey racing tarmac)
   const roadMat = new THREE.MeshStandardMaterial({
@@ -455,7 +494,7 @@ export function buildTrackScene(trackData) {
   group.add(buildEdgeLine(track.right_boundary, 0xffffff, 0.95));
 
   // 4. Dashed Centerline
-  const centerPoints = track.centerline.map(p => new THREE.Vector3(p[0], 0.025, -p[1]));
+  const centerPoints = track.centerline.map(p => new THREE.Vector3(p[0], p[2] + 0.025, -p[1]));
   centerPoints.push(centerPoints[0].clone());
   const centerGeo = new THREE.BufferGeometry().setFromPoints(centerPoints);
   const centerLine = new THREE.Line(
@@ -467,20 +506,23 @@ export function buildTrackScene(trackData) {
 
   // 5. Clean White/Silver Safety Barrier Walls
   const barrierHeight = 1.35;
-  group.add(buildBarrierWall(track.barrier_left, barrierHeight, 0xf8fafc));
-  group.add(buildBarrierWall(track.barrier_right, barrierHeight, 0xf8fafc));
+  const base = Math.min(...road.height) - 1;
+  group.add(buildBarrierWall(track.barrier_left, base, barrierHeight, 0xf8fafc));
+  group.add(buildBarrierWall(track.barrier_right, base, barrierHeight, 0xf8fafc));
 
   // 6. Vibrant Apex Curbs (Red & White)
   group.add(buildCurbs(track));
 
   // 7. Start / Finish Gantry (100% outside barriers)
-  group.add(buildStartFinishStructure(track, trackCenter));
+  const start = buildStartFinishStructure(track);
+  standOnSlope(start, road.at(...trackData.centerline[0]));
+  group.add(start);
 
   // 8. Stadium Perimeter Lights (100% on the outer perimeter)
-  group.add(buildStadiumLights(track, trackCenter));
+  group.add(buildStadiumLights(track, land));
 
   // 9. Spectator Grandstands
-  group.add(buildGrandstands(track, trackCenter));
+  group.add(buildGrandstands(track, land));
 
   return group;
 }
@@ -731,10 +773,20 @@ export function buildF1CarModel(liveryColor, accentColor, carNumber = '1') {
 /** Create the daylight scene, camera and WebGL renderer, sized to the window. */
 const WHEEL_RADIUS_M = 0.34;
 
+/** Stand an object on the road at (x, y), facing along the heading and tilted with the slope. */
+export function placeOnRoad(object, road, x, y, heading) {
+  const { height, slope: [climbX, climbY] } = road.at(x, y);
+  const cos = Math.cos(heading);
+  const sin = Math.sin(heading);
+  object.position.set(x, height, -y);
+  object.rotation.set(
+    -Math.atan(climbX * cos + climbY * sin), heading + Math.PI / 2, Math.atan(climbY * cos - climbX * sin), 'YXZ',
+  );
+}
+
 /** Place a car model at a simulated position and roll its wheels for the elapsed time. */
-export function poseCar(model, { x, y, heading, speed, steer }, seconds) {
-  model.position.set(x, 0, -y);
-  model.rotation.y = heading + Math.PI / 2;
+export function poseCar(model, { x, y, heading, speed, steer }, seconds, road) {
+  placeOnRoad(model, road, x, y, heading);
   for (const wheel of model.userData.frontWheels) wheel.rotation.y = steer * 0.7;
   for (const wheel of model.userData.wheels) wheel.rotation.x += (speed / WHEEL_RADIUS_M) * seconds;
 }
@@ -770,7 +822,6 @@ export function createStage(canvas) {
 
   // High-intensity warm sunlight
   const sun = new THREE.DirectionalLight(0xfff8ee, 3.2);
-  sun.position.set(140, 220, 100);
   sun.castShadow = true;
   sun.shadow.mapSize.width = 2048;
   sun.shadow.mapSize.height = 2048;
@@ -781,7 +832,13 @@ export function createStage(canvas) {
   sun.shadow.camera.top = 220;
   sun.shadow.camera.bottom = -220;
   sun.shadow.bias = -0.0005;
-  scene.add(sun);
+  scene.add(sun, sun.target);
+  /** Keep the shadows around a point; moving in steps stops their edges from shimmering. */
+  const followSun = ({ x, y, z }) => {
+    sun.target.position.set(...[x, y, z].map((value) => Math.round(value / 20) * 20));
+    sun.position.set(140, 220, 100).add(sun.target.position);
+  };
+  followSun(scene.position);
 
   // Hemisphere Light (Sky blue above, warm green grass bounce below)
   const hemi = new THREE.HemisphereLight(0x7dd3fc, 0x55aa44, 1.4);
@@ -796,5 +853,5 @@ export function createStage(canvas) {
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);
   });
-  return { scene, camera, renderer };
+  return { scene, camera, renderer, followSun };
 }

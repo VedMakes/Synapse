@@ -1,3 +1,7 @@
+The `*_heights.json` files hold NASA SRTM ground heights, which are in the public
+domain, as `[longitude, latitude, metres]`. The `*.geojson` outlines come from
+bacinger/f1-circuits under this licence:
+
 Copyright (c) 2019-2025 Tomislav Bacinger
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

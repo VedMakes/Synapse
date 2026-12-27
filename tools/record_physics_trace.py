@@ -6,7 +6,7 @@ Run this after an intended change to the car physics, then update
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 from pathlib import Path
 import sys
@@ -34,7 +34,7 @@ def drive(start: dict[str, float], segments: list[dict[str, Any]], car: CarConfi
     state, states = CarState(**start), []
     for segment in segments:
         for _ in range(segment["ticks"]):
-            state = step_car(state, segment["action"], car, DT, segment["off_track"])
+            state = step_car(state, segment["action"], car, DT, segment["off_track"], segment["slope"])
         states.append(asdict(state))
     return states
 
@@ -50,6 +50,7 @@ def record() -> dict[str, Any]:
                 "ticks": int(rng.integers(3, 20)),
                 "action": rng.uniform(-1.2, 1.2, 2).round(3).tolist(),
                 "off_track": bool(rng.random() < 0.25),
+                "slope": rng.uniform(-0.2, 0.2, 2).round(3).tolist(),
             }
             for _ in range(12)
         ]
@@ -63,7 +64,14 @@ def record() -> dict[str, Any]:
         {"x": float(x), "y": float(y), "heading": float(heading), "off_track": bool(off), "barrier": bool(hit)}
         for (x, y), heading, off, hit in zip(points, headings, status.off_track, status.barrier_contact)
     ]
-    return {"car": asdict(car), "dt": DT, "drives": drives, "edges": edges}
+    hills = np.round(8.0 * np.sin(np.linspace(0.0, 4.0 * np.pi, len(track.s), endpoint=False)), 3)
+    hilly = replace(track, height=hills)
+    places = [
+        {"x": float(x), "y": float(y), "s": float(s), "height": float(np.interp(s, [*track.s, track.length], [*hills, hills[0]])), "slope": slope.tolist()}
+        for (x, y) in points
+        for s, slope in [(hilly.project((x, y)).s, hilly.project((x, y)).slope)]
+    ]
+    return {"car": asdict(car), "dt": DT, "drives": drives, "edges": edges, "hills": hills.tolist(), "places": places}
 
 
 if __name__ == "__main__":

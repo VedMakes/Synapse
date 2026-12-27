@@ -21,6 +21,7 @@ function hello() {
       right_boundary: trackRing(),
       barrier_left: trackRing(),
       barrier_right: trackRing(),
+      height: [0, 0, 0, 0],
     },
     entrants: [{ participant_id: 'a', label: 'Racer A' }],
   };

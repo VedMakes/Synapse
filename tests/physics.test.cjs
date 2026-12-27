@@ -8,11 +8,23 @@ test('the browser car drives exactly like the Python car', async () => {
   const { stepCar } = await import('../renderer/physics.js');
   for (const { start, segments, states } of trace.drives) {
     let state = { lateral_velocity: 0, yaw_rate: 0, steering_angle: 0, ...start };
-    segments.forEach(({ ticks, action, off_track: offTrack }, i) => {
-      for (let tick = 0; tick < ticks; tick++) state = stepCar(state, action, trace.car, trace.dt, offTrack);
+    segments.forEach(({ ticks, action, off_track: offTrack, slope }, i) => {
+      for (let tick = 0; tick < ticks; tick++) state = stepCar(state, action, trace.car, trace.dt, offTrack, slope);
       for (const [name, value] of Object.entries(state)) {
         assert.ok(Math.abs(value - states[i][name]) < 1e-6, `${name} after segment ${i}: ${value} != ${states[i][name]}`);
       }
+    });
+  }
+});
+
+test('the browser finds the same place, height and slope on the road as Python', async () => {
+  const { Road } = await import('../renderer/road.js');
+  const road = new Road({ ...track, height: trace.hills });
+  for (const { x, y, ...expected } of trace.places) {
+    const { s, height, slope } = road.at(x, y);
+    [s, height, ...slope].forEach((value, i) => {
+      const wanted = [expected.s, expected.height, ...expected.slope][i];
+      assert.ok(Math.abs(value - wanted) < 1e-6, `${value} != ${wanted} at ${x}, ${y}`);
     });
   }
 });

@@ -90,6 +90,16 @@ class PhysicsTests(unittest.TestCase):
             state = step_car(state, [0.0, 1.0], config, DT, True)
         self.assertGreater(state.speed, 5.0)
 
+    def test_gravity_pulls_the_car_down_a_slope(self) -> None:
+        def roll(slope):
+            return step_car(CarState(0.0, 0.0, 0.0, speed=20.0), [0.0, 0.0], CarConfig(), 1.0, slope=slope)
+
+        flat, up, down, bank = roll((0.0, 0.0)), roll((0.1, 0.0)), roll((-0.1, 0.0)), roll((0.0, 0.1))
+        pull = 9.81 * math.sin(math.atan(0.1))
+        self.assertAlmostEqual(flat.speed - up.speed, pull, delta=0.05)
+        self.assertAlmostEqual(down.speed - flat.speed, pull, delta=0.05)
+        self.assertLess(bank.y, flat.y)
+
     def test_cornering_speed_uses_exactly_the_available_grip(self) -> None:
         config = CarConfig()
         speed = cornering_speed(config, np.array([0.05, -0.02]))

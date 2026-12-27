@@ -420,7 +420,8 @@ about two minutes and Spa in about three, so braking for corners matters more th
 The car can slide. Its tyres share their grip between turning, driving and
 braking, so full throttle in a slow corner swings the tail out;
 steer into the slide and ease off to catch it. Downforce adds grip with speed,
-and grass both cuts grip and drags the car down. The `car` section of
+and grass both cuts grip and drags the car down. Both circuits have hills: gravity
+slows the car on climbs and lengthens braking on descents. The `car` section of
 `config/simulation.json` holds these settings. To feel them yourself, use the
 test drive in [section 12.5](#125-drive-the-car-yourself).
 

@@ -10,6 +10,7 @@ const MIN_SLIP_SPEED_MPS = 3;
 const TRACTION_SHARE = 0.8;
 const FRONT_GRIP_SHARE = 0.47;
 const FRONT_BRAKE_SHARE = 0.55;
+const GRAVITY_MPS2 = 9.81;
 const YAW_DAMPING_PER_S = 1.3;
 const EDGE_EPS_M = 1e-9;
 
@@ -22,12 +23,15 @@ export const carAt = (x, y, heading) => ({
 });
 
 /** Advance one car by one tick and return its new state. */
-export function stepCar(state, [steeringInput, pedalInput], car, dt, offTrack) {
+export function stepCar(state, [steeringInput, pedalInput], car, dt, offTrack, slope = [0, 0]) {
   let { x, y, heading, speed: forward, lateral_velocity: sideways, yaw_rate: yawRate, steering_angle: steering } = state;
   const steeringCommand = clamp(steeringInput, -1, 1);
   const pedal = clamp(pedalInput, -1, 1);
   const surfaceGrip = offTrack ? car.runoff_grip_factor : 1;
   const surfaceDrag = offTrack ? car.runoff_drag_per_s : 0;
+  const pull = -GRAVITY_MPS2 / Math.sqrt(1 + slope[0] ** 2 + slope[1] ** 2);
+  const pullX = pull * slope[0];
+  const pullY = pull * slope[1];
   const axle = 0.5 * car.wheelbase_m;
   const curve = 2 - (2 / Math.PI) * Math.asin(car.slide_grip_factor);
   const stiffness = Math.tan((0.5 * Math.PI) / curve) / car.peak_slip_rad;
@@ -59,10 +63,13 @@ export function stepCar(state, [steeringInput, pedalInput], car, dt, offTrack) {
 
     const cos = Math.cos(steering);
     const sin = Math.sin(steering);
+    const pullForward = pullX * Math.cos(heading) + pullY * Math.sin(heading);
+    const pullSideways = pullY * Math.cos(heading) - pullX * Math.sin(heading);
     const resistance = car.drag_mps2_per_mps2 * forward + surfaceDrag;
     const frontAcross = frontPush * sin + frontSide * cos;
-    const forwardAccel = frontPush * cos - frontSide * sin + rearPush - resistance * forward + sideways * yawRate;
-    const sidewaysAccel = frontAcross + rearSide - surfaceDrag * sideways - forward * yawRate;
+    const forwardAccel = frontPush * cos - frontSide * sin + rearPush - resistance * forward
+      + sideways * yawRate + pullForward;
+    const sidewaysAccel = frontAcross + rearSide - surfaceDrag * sideways - forward * yawRate + pullSideways;
     const yawAccel = (frontAcross - rearSide) / axle - YAW_DAMPING_PER_S * yawRate;
 
     forward = clamp(forward + forwardAccel * h, 0, car.max_speed_mps);

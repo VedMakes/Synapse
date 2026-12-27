@@ -171,6 +171,7 @@ class Projection(NamedTuple):
     distance: np.ndarray
     lateral_offset: np.ndarray
     heading: np.ndarray
+    slope: np.ndarray  # Climb of the road per metre along x and y.
 
 
 class EdgeStatus(NamedTuple):
@@ -294,6 +295,7 @@ class TrackGeometry:
     length: float
     heading: np.ndarray
     curvature: np.ndarray
+    height: np.ndarray
     half_width_left: np.ndarray
     half_width_right: np.ndarray
     left_boundary: np.ndarray
@@ -312,6 +314,18 @@ class TrackGeometry:
     @cached_property
     def _center_lengths(self) -> np.ndarray:
         return np.hypot(self._center_segments.dx, self._center_segments.dy)
+
+    @cached_property
+    def _grades(self) -> np.ndarray:
+        """Climb per metre along the road at each centerline sample."""
+
+        rise = np.roll(self.height, -1) - np.roll(self.height, 1)
+        return rise / (self._center_lengths + np.roll(self._center_lengths, 1))
+
+    @cached_property
+    def _slopes(self) -> np.ndarray:
+        along = np.roll(self.centerline, -1, axis=0) - np.roll(self.centerline, 1, axis=0)
+        return along * (self._grades / np.linalg.norm(along, axis=1))[:, None]
 
     @cached_property
     def _boundary_segments(self) -> _Segments:
@@ -367,6 +381,7 @@ class TrackGeometry:
             "L",
             "heading",
             "curvature",
+            "height",
             "half_width_left",
             "half_width_right",
             "left_boundary",
@@ -394,6 +409,7 @@ class TrackGeometry:
             s = cls._array(data["s"], "s", 1)
             heading = cls._array(data["heading"], "heading", 1)
             curvature = cls._array(data["curvature"], "curvature", 1)
+            height = cls._array(data["height"], "height", 1)
             half_width_left = cls._array(data["half_width_left"], "half_width_left", 1)
             half_width_right = cls._array(data["half_width_right"], "half_width_right", 1)
             left_boundary = cls._array(data["left_boundary"], "left_boundary", 2)
@@ -410,6 +426,7 @@ class TrackGeometry:
                 length=length,
                 heading=heading,
                 curvature=curvature,
+                height=height,
                 half_width_left=half_width_left,
                 half_width_right=half_width_right,
                 left_boundary=left_boundary,
@@ -485,6 +502,7 @@ class TrackGeometry:
             "s": self.s,
             "heading": self.heading,
             "curvature": self.curvature,
+            "height": self.height,
             "half_width_left": self.half_width_left,
             "half_width_right": self.half_width_right,
             "left_boundary": self.left_boundary,
@@ -502,7 +520,7 @@ class TrackGeometry:
         for name in ("left_boundary", "right_boundary", "barrier_left", "barrier_right"):
             if arrays[name].ndim != 2 or arrays[name].shape != (n, 2):
                 raise ValueError(f"{name} must have shape ({n}, 2)")
-        for name in ("s", "heading", "curvature", "half_width_left", "half_width_right"):
+        for name in ("s", "heading", "curvature", "height", "half_width_left", "half_width_right"):
             if arrays[name].ndim != 1 or arrays[name].shape != (n,):
                 raise ValueError(f"{name} must have shape ({n},)")
 
@@ -644,6 +662,7 @@ class TrackGeometry:
             distance=np.sqrt(offset_x * offset_x + offset_y * offset_y),
             lateral_offset=(dx * offset_y - dy * offset_x) / length,
             heading=np.arctan2(dy, dx),
+            slope=self._slopes[index] + fraction[..., None] * (self._slopes[(index + 1) % len(self.s)] - self._slopes[index]),
         )
 
     def point_at_s(self, s_value: Any) -> tuple[np.ndarray, Any, Any]:
@@ -657,6 +676,9 @@ class TrackGeometry:
 
     def curvature_at_s(self, s_value: Any) -> Any:
         return self._interpolate(s_value, self.curvature)[0]
+
+    def grade_at_s(self, s_value: Any) -> Any:
+        return self._interpolate(s_value, self._grades)[0]
 
     def edge_status(self, position: np.ndarray, heading: Any, car_length: float, car_width: float) -> EdgeStatus:
         """Classify each car footprint against the track boundary and barrier.

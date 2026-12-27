@@ -56,6 +56,9 @@ function validateTrack(track) {
     if (expectedLength === null) expectedLength = ring.length;
     else if (ring.length !== expectedLength) throw new Error('Live track rings must have equal length');
   }
+  if (!Array.isArray(track.height) || track.height.length !== expectedLength || !track.height.every(Number.isFinite)) {
+    throw new Error('Live track.height is invalid');
+  }
 }
 
 export function parseLiveMessage(raw, previous = {}) {

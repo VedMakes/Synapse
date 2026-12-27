@@ -115,6 +115,7 @@ MIN_SLIP_SPEED_MPS = 3.0  # Slip angles are undefined at rest, so measure them a
 TRACTION_SHARE = 0.8  # Share of an axle's grip that drive or brakes may use; the rest still steers.
 FRONT_GRIP_SHARE = 0.47  # Slightly under half, so the car runs wide before it spins.
 FRONT_BRAKE_SHARE = 0.55
+GRAVITY_MPS2 = 9.81
 YAW_DAMPING_PER_S = 1.3  # Makes slides build slowly enough to catch, and lets a spin die out.
 
 
@@ -138,12 +139,15 @@ def step_car(
     config: CarConfig,
     dt: float,
     off_track: Any = False,
+    slope: Any = (0.0, 0.0),
 ) -> CarState | CarStateBatch:
     """Advance one car, or a batch with one action row per car, by one tick.
 
     A two-axle car: each axle's tyres push sideways in proportion to how far
     they slip, up to a peak, and give less beyond it. Drive goes to the rear
     axle, so power can swing the tail out. Forward speed never reverses.
+    ``slope`` is the climb of the ground per metre along x and y; gravity pulls
+    the car down it.
     """
 
     action = np.asarray(action, dtype=np.float64)
@@ -159,6 +163,9 @@ def step_car(
     throttle, brake = np.maximum(0.0, pedal), np.maximum(0.0, -pedal)
     surface_grip = np.where(off_track, config.runoff_grip_factor, 1.0)
     surface_drag = np.where(off_track, config.runoff_drag_per_s, 0.0)
+    slope = np.asarray(slope, dtype=np.float64)
+    pull = -GRAVITY_MPS2 / np.sqrt(1.0 + np.sum(slope**2, axis=-1))
+    pull_x, pull_y = pull * slope[..., 0], pull * slope[..., 1]
     axle = 0.5 * config.wheelbase_m
     # This curve peaks at peak_slip_rad and settles at slide_grip_factor.
     curve = 2.0 - 2.0 / math.pi * math.asin(config.slide_grip_factor)
@@ -187,10 +194,14 @@ def step_car(
         rear_side = -np.sqrt(rear_grip**2 - rear_push**2) * np.sin(curve * np.arctan(stiffness * rear_slip))
 
         cos, sin = np.cos(steering), np.sin(steering)
+        pull_forward = pull_x * np.cos(heading) + pull_y * np.sin(heading)
+        pull_sideways = pull_y * np.cos(heading) - pull_x * np.sin(heading)
         resistance = config.drag_mps2_per_mps2 * forward + surface_drag
-        forward_accel = front_push * cos - front_side * sin + rear_push - resistance * forward + sideways * yaw_rate
+        forward_accel = (
+            front_push * cos - front_side * sin + rear_push - resistance * forward + sideways * yaw_rate + pull_forward
+        )
         front_across = front_push * sin + front_side * cos
-        sideways_accel = front_across + rear_side - surface_drag * sideways - forward * yaw_rate
+        sideways_accel = front_across + rear_side - surface_drag * sideways - forward * yaw_rate + pull_sideways
         yaw_accel = (front_across - rear_side) / axle - YAW_DAMPING_PER_S * yaw_rate
 
         forward = np.clip(forward + forward_accel * h, 0.0, config.max_speed_mps)

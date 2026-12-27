@@ -1,6 +1,7 @@
 /* Smooth playback of a live race stream. No rendering, no simulation. */
 
 import { parseLiveMessage } from './live_source.js';
+import { Road } from './road.js';
 
 /** How far the picture trails the newest state: jitter buffer and countdown. */
 export const DELAY_S = 3;
@@ -10,31 +11,19 @@ export const lerpAngle = (a, b, t) => a + Math.atan2(Math.sin(b - a), Math.cos(b
 
 export const lapTime = (seconds) => `${Math.floor(seconds / 60)}:${(seconds % 60).toFixed(2).padStart(5, '0')}`;
 
-/** Distance along a closed centerline, accumulated from each car's first position. */
+/** Distance each car has covered along the road since its first position. */
 export class Progress {
-  constructor(centerline) {
-    this.points = centerline;
-    this.at = [0];
-    for (let i = 1; i <= centerline.length; i++) {
-      const [ax, ay] = centerline[i - 1];
-      const [bx, by] = centerline[i % centerline.length];
-      this.at.push(this.at[i - 1] + Math.hypot(bx - ax, by - ay));
-    }
-    this.length = this.at.at(-1);
+  constructor(road) {
+    this.road = road;
     this.cars = new Map();
   }
 
   update(id, x, y) {
-    let nearest = 0;
-    let best = Infinity;
-    this.points.forEach(([px, py], i) => {
-      const d = (px - x) ** 2 + (py - y) ** 2;
-      if (d < best) { best = d; nearest = i; }
-    });
-    const car = this.cars.get(id) ?? { s: this.at[nearest], total: 0 };
-    let step = this.at[nearest] - car.s;
-    step -= Math.round(step / this.length) * this.length;
-    this.cars.set(id, { s: this.at[nearest], total: car.total + step });
+    const { s } = this.road.at(x, y);
+    const car = this.cars.get(id) ?? { s, total: 0 };
+    let step = s - car.s;
+    step -= Math.round(step / this.road.length) * this.road.length;
+    this.cars.set(id, { s, total: car.total + step });
     return car.total + step;
   }
 }
@@ -43,7 +32,8 @@ export class Playback {
   constructor(hello) {
     this.cursor = parseLiveMessage(hello);
     this.hello = this.cursor.message;
-    this.progress = new Progress(this.hello.track.centerline);
+    this.road = new Road(this.hello.track);
+    this.progress = new Progress(this.road);
     this.states = [];
     this.time = null;
     this.ended = false;

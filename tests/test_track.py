@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 import tempfile
@@ -136,6 +137,18 @@ class TrackGeometryTests(unittest.TestCase):
         self.assertAlmostEqual(right_ray, track.half_width_right[0], delta=0.2)
         self.assertEqual(track.raycast(point, heading, 0.0), 0.0)
 
+    def test_slope_points_up_the_road(self) -> None:
+        track = TrackGeometry.from_file(FIXTURES[0])
+        lap = 2.0 * np.pi / track.length
+        hilly = replace(track, height=5.0 * np.sin(lap * track.s))
+        s = track.length * np.array([0.0, 0.3, 0.5, 0.999])
+        points = np.stack([track.point_at_s(value)[0] for value in s])
+        projection = hilly.project(points)
+        climb = np.sum(projection.slope * np.stack([np.cos(projection.heading), np.sin(projection.heading)], -1), -1)
+        np.testing.assert_allclose(climb, 5.0 * lap * np.cos(lap * s), atol=1e-3)
+        np.testing.assert_allclose(hilly.grade_at_s(s), climb, atol=1e-3)
+        self.assertFalse(np.any(replace(track, height=np.zeros_like(track.s)).project(points).slope))
+
     def test_rectangle_footprint_contacts_exported_edges(self) -> None:
         track = TrackGeometry.from_file(FIXTURES[0])
         point, heading, _ = track.point_at_s(0.0)
@@ -176,7 +189,8 @@ class TrackGeometryTests(unittest.TestCase):
                     (track.raycast(position, heading, 100.0),),
                 )
                 for batch, single in zip(batches, singles):
-                    np.testing.assert_array_equal([values[index] for values in batch], single)
+                    for values, value in zip(batch, single, strict=True):
+                        np.testing.assert_array_equal(values[index], value)
 
     def test_edge_touch_agrees_with_dense_outline_sampling(self) -> None:
         """A footprint is on track exactly when all of its outline is."""

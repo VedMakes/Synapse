@@ -16,7 +16,7 @@ import numpy as np
 
 from racing_event.config import CarConfig, SimulationConfig
 from racing_event.env import RacingEnv
-from racing_event.physics import CarState, CarStateBatch, cornering_speed, peak_grip
+from racing_event.physics import GRAVITY_MPS2, CarState, CarStateBatch, cornering_speed, peak_grip
 from racing_event.track import TrackGeometry
 
 
@@ -30,10 +30,14 @@ def environment_hash(track: TrackGeometry, config_path: Path) -> str:
 def safe_speed(track: TrackGeometry, car: CarConfig, s: Any, margin: float) -> Any:
     """Return the fastest speed that can still slow down for every corner ahead."""
 
-    braking = margin * car.max_brake_mps2
-    ahead = np.arange(0.0, car.max_speed_mps**2 / (2.0 * braking), 5.0)
-    corner_speed = cornering_speed(car, track.curvature_at_s(np.asarray(s)[..., None] + ahead), margin)
-    return np.sqrt(np.min(corner_speed**2 + 2.0 * braking * ahead, axis=-1))
+    spacing = 5.0
+    ahead = np.arange(0.0, car.max_speed_mps**2 / (margin * car.max_brake_mps2), spacing)
+    places = np.asarray(s)[..., None] + ahead
+    corner_speed = cornering_speed(car, track.curvature_at_s(places), margin)
+    # Climbs help the brakes and descents work against them.
+    braking = margin * car.max_brake_mps2 + GRAVITY_MPS2 * track.grade_at_s(places)
+    shed = 2.0 * spacing * (np.cumsum(braking, axis=-1) - braking)
+    return np.sqrt(np.min(corner_speed**2 + shed, axis=-1))
 
 
 def scripted_action(

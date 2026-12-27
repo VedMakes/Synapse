@@ -377,7 +377,8 @@ class VectorizedRacingEnv:
             raise RuntimeError(f"episodes have ended for environments {ended}; call reset()")
         previous_distance = self.distance_since_spawn.copy()
 
-        previous_s = self._projections().s[active_indices]
+        previous_projections = self._projections()
+        previous_s = previous_projections.s[active_indices]
         previous_steering = self.state.previous_steering_command[active_indices].copy()
         previous_off_track = self._edge_statuses().off_track[active_indices]
 
@@ -392,6 +393,7 @@ class VectorizedRacingEnv:
                 self.config.car,
                 self.config.dt,
                 previous_off_track,
+                previous_projections.slope[active_indices],
             )
             for destination, values in zip(self.state.fields, updated_state.fields):
                 destination[active_indices] = values

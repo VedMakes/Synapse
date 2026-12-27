@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const ring = [[0, 0], [100, 0], [100, 100], [0, 100]];
 const hello = {
   kind: 'synapse.live.hello', schema_version: 1, run_id: 'r', physics_hz: 30, control_hz: 30,
-  track: { meta: {}, centerline: ring, left_boundary: ring, right_boundary: ring, barrier_left: ring, barrier_right: ring },
+  track: { meta: {}, height: [0, 0, 0, 0], centerline: ring, left_boundary: ring, right_boundary: ring, barrier_left: ring, barrier_right: ring },
   entrants: [{ participant_id: 'a', label: 'A' }],
 };
 const state = (seq, time, x, heading = 0) => JSON.stringify({

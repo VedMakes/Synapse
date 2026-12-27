@@ -1,8 +1,9 @@
 """Build the public Monaco and Spa tracks from their source outlines.
 
-``tracks/sources`` holds the circuit outlines from ``bacinger/f1-circuits``.
-Each is projected into metres, scaled to its published lap length and fitted
-with a smooth centerline whose corners leave room for the road and its runoff.
+``tracks/sources`` holds the circuit outlines from ``bacinger/f1-circuits`` and
+ground heights sampled evenly along them from NASA SRTM. Each outline is projected
+into metres, scaled to its published lap length and fitted with a smooth
+centerline whose corners leave room for the road and its runoff.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ SOURCE_DIR = ROOT / "tracks" / "sources"
 OUTPUT_DIR = ROOT / "tracks" / "train"
 SPACING_M = 3.0
 SMOOTHING_M = 4.0  # Bends shorter than about this are treated as noise in the outline.
+HILL_SMOOTHING_M = 60.0  # The height data has a point every 30 m and includes buildings and trees.
 CLEARANCE_M = 1.0  # Kept between barriers that face each other.
 # Penalty weight and step counts of the centerline fit; they affect how fast it settles.
 BEND_WEIGHT = 1000.0
@@ -101,6 +103,14 @@ def fit_centerline(outline: np.ndarray, length: float, corridor: float) -> np.nd
     return resample(dense, count, length)
 
 
+def height_profile(samples: np.ndarray, count: int, length: float) -> np.ndarray:
+    """Return ``count`` smooth heights above the lowest point, from samples spread evenly over the lap."""
+
+    waves = np.fft.rfft(samples) * np.exp(-2.0 * (np.pi * HILL_SMOOTHING_M * np.arange(len(samples) // 2 + 1) / length) ** 2)
+    heights = np.fft.irfft(waves, count) * (count / len(samples))
+    return np.round(heights - np.min(heights), 3)
+
+
 def build_track(track_id: str) -> dict[str, object]:
     spec = REFERENCE_TRACKS[track_id]
     source = json.loads((SOURCE_DIR / f"{track_id}.geojson").read_text(encoding="utf-8"))["features"][0]
@@ -109,11 +119,14 @@ def build_track(track_id: str) -> dict[str, object]:
     centerline = fit_centerline(
         project(source["geometry"]["coordinates"]), length, width + 2.0 * runoff + CLEARANCE_M
     )
-    return geometry_data(centerline, width, runoff, {
+    samples = np.asarray(json.loads((SOURCE_DIR / f"{track_id}_heights.json").read_text(encoding="utf-8")))[:, 2]
+    height = height_profile(samples, len(centerline), length)
+    return geometry_data(centerline, height, width, runoff, {
         "id": track_id,
         "display_name": spec["display_name"],
         "source_note": (
-            f"Derived from the public {name} outline in bacinger/f1-circuits (MIT); "
+            f"Derived from the public {name} outline in bacinger/f1-circuits (MIT) and "
+            "NASA SRTM heights (public domain); "
             "smoothed, scaled, widened, and bounded by SYNAPSE."
         ),
         "source_url": "https://github.com/bacinger/f1-circuits",
@@ -126,4 +139,5 @@ if __name__ == "__main__":
     for track_id in REFERENCE_TRACKS:
         path = OUTPUT_DIR / f"{track_id}.json"
         track = write_track(build_track(track_id), path)
-        print(f"{path}: {track.length:.3f} m, min radius {track.meta['minimum_radius_m']:.2f} m")
+        print(f"{path}: {track.length:.3f} m, min radius {track.meta['minimum_radius_m']:.2f} m, "
+              f"{np.ptp(track.height):.0f} m of climb")

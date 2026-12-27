@@ -4,7 +4,8 @@ import * as THREE from 'three';
 import { Keyboard } from './keyboard.js';
 import { carAt, hitsBarrier, isOffTrack, stepCar } from './physics.js';
 import { Progress, lapTime, lerp, lerpAngle } from './playback.js';
-import { buildF1CarModel, buildTrackScene, createStage, disposeScene, poseCar } from './scene.js';
+import { Road } from './road.js';
+import { buildF1CarModel, buildTrackScene, createStage, disposeScene, placeOnRoad, poseCar } from './scene.js';
 
 const TUNABLE = {
   max_accel_mps2: ['Acceleration', 4, 24],
@@ -26,7 +27,7 @@ const clock = new THREE.Clock();
 const keyboard = new Keyboard();
 const model = buildF1CarModel('#ffd23f', '#17130a', '1');
 const skids = new THREE.InstancedMesh(
-  new THREE.PlaneGeometry(0.9, 0.3).rotateX(-Math.PI / 2),
+  new THREE.PlaneGeometry(0.3, 0.9).rotateX(-Math.PI / 2),
   new THREE.MeshBasicMaterial({ color: 0x111111, transparent: true, opacity: 0.45, depthWrite: false }),
   SKID_MARKS,
 );
@@ -56,21 +57,18 @@ function notify(text) {
 }
 
 /** Put a resting car on the centerline at its nearest point to (x, y). */
-function placeCar(track, x, y) {
-  const line = track.centerline;
-  const distances = line.map(([px, py]) => Math.hypot(px - x, py - y));
-  const nearest = distances.indexOf(Math.min(...distances));
-  const [ax, ay] = line[nearest];
-  const [bx, by] = line[(nearest + 1) % line.length];
-  return carAt(ax, ay, Math.atan2(by - ay, bx - ax));
+function placeCar(road, x, y) {
+  const nearest = road.at(x, y);
+  return carAt(nearest.x, nearest.y, nearest.heading);
 }
 
 function restart() {
   const track = game.tracks[$('track').value];
-  const state = placeCar(track, ...track.centerline[0]);
-  const progress = new Progress(track.centerline);
+  const road = new Road(track);
+  const state = placeCar(road, ...track.centerline[0]);
+  const progress = new Progress(road);
   progress.update('me', state.x, state.y);
-  drive = { track, state, previous: state, progress, laps: 0, lapTicks: 0, last: null, pending: 0, off: false, placed: false };
+  drive = { track, road, state, previous: state, progress, laps: 0, lapTicks: 0, last: null, pending: 0, off: false, placed: false };
   keyboard.release();
   skids.count = 0;
   drive.marks = 0;
@@ -88,20 +86,20 @@ function openTrack() {
 }
 
 function tick() {
-  const { track, state } = drive;
+  const { track, road, state } = drive;
   drive.previous = state;
-  drive.state = stepCar(state, keyboard.action(state, car, dt), car, dt, drive.off);
+  drive.state = stepCar(state, keyboard.action(state, car, dt), car, dt, drive.off, road.at(state.x, state.y).slope);
   drive.lapTicks += 1;
   if (hitsBarrier(track, drive.state, car)) {
     notify('Into the wall!');
-    drive.state = placeCar(track, drive.state.x, drive.state.y);
+    drive.state = placeCar(road, drive.state.x, drive.state.y);
     drive.previous = drive.state;
     keyboard.steering = 0;
   }
   drive.off = isOffTrack(track, drive.state, car);
   leaveSkids();
 
-  const laps = Math.floor(drive.progress.update('me', drive.state.x, drive.state.y) / drive.progress.length);
+  const laps = Math.floor(drive.progress.update('me', drive.state.x, drive.state.y) / road.length);
   if (laps > drive.laps) {
     drive.laps = laps;
     drive.last = drive.lapTicks * dt;
@@ -121,11 +119,13 @@ function leaveSkids() {
   const axle = 0.5 * car.wheelbase_m;
   if (Math.abs(sideways - axle * yawRate) < SKID_SLIP_MPS) return;
   for (const side of [-0.8, 0.8]) {
-    placement.position.set(
-      x - axle * Math.cos(heading) - side * Math.sin(heading), 0.05,
-      -(y - axle * Math.sin(heading) + side * Math.cos(heading)),
+    placeOnRoad(
+      placement, drive.road,
+      x - axle * Math.cos(heading) - side * Math.sin(heading),
+      y - axle * Math.sin(heading) + side * Math.cos(heading),
+      heading + Math.atan2(sideways, speed),
     );
-    placement.rotation.y = heading + Math.atan2(sideways, speed);
+    placement.position.y += 0.05;
     placement.updateMatrix();
     skids.setMatrixAt(drive.marks % SKID_MARKS, placement.matrix);
     drive.marks += 1;
@@ -145,13 +145,16 @@ function draw(seconds) {
   const heading = lerpAngle(a.heading, b.heading, t);
   const speed = lerp(a.speed, b.speed, t);
   const steer = lerp(a.steering_angle, b.steering_angle, t);
-  poseCar(model, { x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), heading, speed, steer }, seconds);
+  poseCar(model, { x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), heading, speed, steer }, seconds, drive.road);
 
   // Look where the car is going, so a slide shows the car's side.
   const travel = heading + 0.6 * Math.atan2(b.lateral_velocity, Math.max(b.speed, 5));
-  const behind = new THREE.Vector3(-Math.cos(travel) * 9, 3.6, Math.sin(travel) * 9).add(model.position);
+  const [climbX, climbY] = drive.road.at(model.position.x, -model.position.z).slope;
+  const climb = climbX * Math.cos(travel) + climbY * Math.sin(travel);
+  const behind = new THREE.Vector3(-Math.cos(travel) * 9, 3.6 - 9 * climb, Math.sin(travel) * 9).add(model.position);
   stage.camera.position.lerp(behind, drive.placed ? 1 - Math.exp(-9 * seconds) : 1);
-  stage.camera.lookAt(model.position.x, 1.3, model.position.z);
+  stage.camera.lookAt(model.position.x, model.position.y + 1.3, model.position.z);
+  stage.followSun(model.position);
   stage.camera.fov = 54 + 0.35 * speed;
   stage.camera.updateProjectionMatrix();
   drive.placed = true;

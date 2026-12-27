@@ -12,7 +12,8 @@
 
 import * as THREE from 'three';
 import { connectLive, parseLiveMessage } from './live_source.js';
-import { buildF1CarModel, buildTrackScene, createStage, lerpAngle } from './scene.js';
+import { Road } from './road.js';
+import { buildF1CarModel, buildTrackScene, createStage, lerpAngle, placeOnRoad } from './scene.js';
 
 // ============================================================
 // PHASE 1: Data Ingestion & Interpolation Engine
@@ -77,10 +78,11 @@ function sampleAtTime(frames, tickHz, timeS) {
 // MAIN APPLICATION STATE
 // ============================================================
 
-let scene, camera, renderer3d, clock;
+let scene, camera, renderer3d, followSun, clock;
 let replayA = null, replayB = null;
 let carModelA = null, carModelB = null;
 let trackGroup = null;
+let road = null;
 let liveMode = false;
 let liveSocket = null;
 let liveRunId = null;
@@ -342,7 +344,7 @@ function startLiveConnection(url) {
 
 /** Initialize Three.js WebGL Renderer, Camera, Lights for a vibrant sunlit F1 Grid. */
 function initThreeJS() {
-  ({ scene, camera, renderer: renderer3d } = createStage(canvas));
+  ({ scene, camera, renderer: renderer3d, followSun } = createStage(canvas));
   clock = new THREE.Clock();
 }
 
@@ -351,6 +353,7 @@ function loadRaceIntoScene() {
   const track = replayA.track;
 
   // Build track
+  road = new Road(track);
   trackGroup = buildTrackScene(track);
   scene.add(trackGroup);
 
@@ -400,8 +403,9 @@ function loadRaceIntoScene() {
   const fwdX = Math.sin(initAngle);
   const fwdZ = Math.cos(initAngle);
 
-  camCurrentPos.set(f0.x - fwdX * 18, 7.5, -f0.y - fwdZ * 18);
-  camCurrentLook.set(f0.x, 1.2, -f0.y);
+  const ground = road.at(f0.x, f0.y).height;
+  camCurrentPos.set(f0.x - fwdX * 18, ground + 7.5, -f0.y - fwdZ * 18);
+  camCurrentLook.set(f0.x, ground + 1.2, -f0.y);
   camera.position.copy(camCurrentPos);
   camera.lookAt(camCurrentLook);
 
@@ -437,11 +441,9 @@ function updateCars(timeS, dt) {
   }
 
   // Position root car groups
-  carModelA.position.set(sA.x + offAx, 0, -sA.y + offAz);
-  carModelA.rotation.y = rotYA;
+  placeOnRoad(carModelA, road, sA.x + offAx, sA.y - offAz, sA.heading);
 
-  carModelB.position.set(sB.x + offBx, 0, -sB.y + offBz);
-  carModelB.rotation.y = rotYB;
+  placeOnRoad(carModelB, road, sB.x + offBx, sB.y - offBz, sB.heading);
 
   // --- 3. Dynamic Overlap Transparency & Glowing Wireframe Matrix ---
   const carDist = carModelA.position.distanceTo(carModelB.position);
@@ -662,6 +664,7 @@ function updateCamera(sA, sB, rotYA, rotYB, dt) {
   } else {
     // Default Battle Chase Cam
     const midX = (posA.x + posB.x) * 0.5;
+    const midY = (posA.y + posB.y) * 0.5;
     const midZ = (posA.z + posB.z) * 0.5;
     const carDist = posA.distanceTo(posB);
 
@@ -672,8 +675,8 @@ function updateCamera(sA, sB, rotYA, rotYB, dt) {
     const dist = Math.min(32, 17 + carDist * 0.55);
     const height = Math.min(14, 6.5 + carDist * 0.25);
 
-    camTargetPos.set(midX - fwdX * dist, height, midZ - fwdZ * dist);
-    camTargetLook.set(midX + fwdX * 5, 1.2, midZ + fwdZ * 5);
+    camTargetPos.set(midX - fwdX * dist, midY + height, midZ - fwdZ * dist);
+    camTargetLook.set(midX + fwdX * 5, midY + 1.2, midZ + fwdZ * 5);
   }
 
   camCurrentPos.lerp(camTargetPos, SMOOTH);
@@ -855,6 +858,7 @@ function animate() {
 
   const { sA, sB, rotYA, rotYB } = updateCars(currentTime, dt);
   updateCamera(sA, sB, rotYA, rotYB, dt);
+  followSun(carModelA.position);
   drawMinimap(sA, sB, rotYA, rotYB);
 
   renderer3d.render(scene, camera);

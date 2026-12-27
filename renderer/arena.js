@@ -214,7 +214,7 @@ function drawRace(seconds) {
       x: car.x - Math.sin(car.heading) * lane,
       y: car.y + Math.cos(car.heading) * lane,
       speed: car.status === 'running' ? car.speed : 0,
-    }, seconds);
+    }, seconds, race.playback.road);
     const states = { running: `${Math.round(car.speed * 3.6)} km/h`, finished: 'finished' };
     detail.textContent = states[car.status] ?? 'out';
     button.setAttribute('aria-pressed', String(index === race.followed));
@@ -232,7 +232,8 @@ function drawRace(seconds) {
   const target = race.cars[race.followed].model;
   const behind = new THREE.Vector3(0, 4.2, -11).applyEuler(target.rotation).add(target.position);
   stage.camera.position.lerp(behind, race.placed ? 1 - Math.exp(-6 * seconds) : 1);
-  stage.camera.lookAt(target.position.x, 1.2, target.position.z);
+  stage.camera.lookAt(target.position.x, target.position.y + 1.2, target.position.z);
+  stage.followSun(target.position);
   race.placed = true;
   if (race.playback.finished) endRace();
 }
