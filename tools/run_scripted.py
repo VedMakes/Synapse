@@ -15,6 +15,7 @@ import numpy as np
 
 from racing_event.config import SimulationConfig
 from racing_event.env import RacingEnv
+from racing_event.physics import cornering_speed, peak_grip
 from racing_event.track import TrackGeometry
 
 
@@ -31,9 +32,8 @@ def safe_speed(env: RacingEnv, s: float, margin: float) -> float:
     car = env.config.car
     braking = margin * car.max_brake_mps2
     ahead = np.arange(0.0, env.state.speed**2 / (2.0 * braking) + 10.0, 5.0)
-    curvature = np.maximum(np.abs(env.track.curvature_at_s(s + ahead)), 1.0e-6)
-    corner_speed_squared = margin * car.peak_lateral_accel_mps2 / curvature
-    return float(np.sqrt(np.min(corner_speed_squared + 2.0 * braking * ahead)))
+    corner_speed = cornering_speed(car, env.track.curvature_at_s(s + ahead), margin)
+    return float(np.sqrt(np.min(corner_speed**2 + 2.0 * braking * ahead)))
 
 
 def scripted_action(env: RacingEnv, margin: float = 0.7) -> np.ndarray:
@@ -42,14 +42,18 @@ def scripted_action(env: RacingEnv, margin: float = 0.7) -> np.ndarray:
     ``margin`` is the share of the car's grip and brakes to use: higher is faster.
     """
 
-    projection = env.track.project(np.array([env.state.x, env.state.y], dtype=np.float64))
-    curvature = env.track.curvature_at_s(projection.s + max(5.0, env.state.speed * 0.3))
-    desired_angle = np.arctan(env.config.car.wheelbase_m * curvature)
-    steering = desired_angle / env.config.car.max_steering_rad
+    car, state = env.config.car, env.state
+    projection = env.track.project(np.array([state.x, state.y], dtype=np.float64))
+    curvature = env.track.curvature_at_s(projection.s + max(5.0, state.speed * 0.3))
+    slide_angle = np.arctan2(state.lateral_velocity, max(state.speed, 1.0))
+    steering = (np.arctan(car.wheelbase_m * curvature) + slide_angle) / car.max_steering_rad
     steering -= 0.9 * np.clip(projection.lateral_offset / 8.0, -1.0, 1.0)
-    steering -= 0.8 * env.track.observation_heading_error(env.state.heading, projection)
-    throttle = 0.5 * (safe_speed(env, projection.s, margin) - env.state.speed)
-    return np.clip(np.asarray([steering, throttle], dtype=np.float64), -1.0, 1.0)
+    steering -= 0.8 * env.track.observation_heading_error(state.heading, projection)
+    # Tyres share their grip between turning and pushing, so ease off the pedals in corners.
+    turning = min(1.0, abs(state.speed * state.yaw_rate) / peak_grip(car, state.speed))
+    pedal_limit = np.sqrt(1.0 - turning**2)
+    pedal = np.clip(0.5 * (safe_speed(env, projection.s, margin) - state.speed), -pedal_limit, pedal_limit)
+    return np.clip(np.asarray([steering, pedal], dtype=np.float64), -1.0, 1.0)
 
 
 def run(track_path: Path, config_path: Path, steps: int, participant_id: str) -> dict[str, object]:

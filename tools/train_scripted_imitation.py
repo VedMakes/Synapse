@@ -39,7 +39,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--rounds", type=int, default=8, help="the teacher drives the first round, the student the rest")
     parser.add_argument("--epochs", type=int, default=10, help="passes over all samples after each round")
     parser.add_argument("--samples-per-track", type=int, default=5000, help="samples per track in each round")
-    parser.add_argument("--margin", type=float, default=0.7, help="share of the car's grip the teacher uses; higher is faster")
+    parser.add_argument("--margin", type=float, default=0.6, help="share of the car's grip the teacher uses; higher is faster")
     parser.add_argument("--seed", type=int, default=17)
     return parser.parse_args()
 

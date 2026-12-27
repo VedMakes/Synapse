@@ -416,6 +416,14 @@ different runtime identities, so resume a run on its original processor.
 
 A race lasts up to 240 seconds. A good driver laps Monaco in about 90 seconds and
 Spa in about 150, so braking for corners matters more than holding the throttle.
+
+The car can slide. Its tyres share their grip between turning, driving and
+braking, so full throttle in a slow or medium-speed corner swings the tail out;
+steer into the slide and ease off to catch it. Downforce adds grip with speed,
+and grass both cuts grip and drags the car down. The `car` section of
+`config/simulation.json` holds these settings. To feel them yourself, use the
+test drive in [section 12.5](#125-drive-the-car-yourself).
+
 The quickest way to a model that finishes laps is to imitate the scripted driver:
 
 ```bash
@@ -1038,6 +1046,18 @@ package must come from the same engine version and `config/simulation.json` as
 the server. Finishers rank by lap time and the rest by distance, with one point
 for each car beaten. The race computer sees every model and could alter a
 result, so treat the standings as friendly.
+
+### 12.5 Drive the car yourself
+
+Start the arena server and choose **Drive the car yourself** on its front page, or
+open `http://localhost:8770/drive.html`. No race computer is needed. Drive with the
+arrow keys or WASD, brake with Space and restart with R. **Tune the car** changes
+the car on that page only; **Copy settings** gives the values to put in
+`config/simulation.json`. Changing that file means retraining every model.
+
+The page runs `renderer/physics.js`, a copy of `racing_event/physics.py`. After an
+intended change to the Python physics, run `tools/record_physics_trace.py` and
+update the copy until `node --test tests/physics.test.cjs` passes.
 
 ## 13. Optional reference resume and fine-tuning
 

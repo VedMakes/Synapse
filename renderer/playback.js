@@ -5,11 +5,13 @@ import { parseLiveMessage } from './live_source.js';
 /** How far the picture trails the newest state: jitter buffer and countdown. */
 export const DELAY_S = 3;
 
-const lerp = (a, b, t) => a + (b - a) * t;
-const lerpAngle = (a, b, t) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * t;
+export const lerp = (a, b, t) => a + (b - a) * t;
+export const lerpAngle = (a, b, t) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * t;
+
+export const lapTime = (seconds) => `${Math.floor(seconds / 60)}:${(seconds % 60).toFixed(2).padStart(5, '0')}`;
 
 /** Distance along a closed centerline, accumulated from each car's first position. */
-class Progress {
+export class Progress {
   constructor(centerline) {
     this.points = centerline;
     this.at = [0];

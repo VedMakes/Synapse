@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from .config import CarConfig
+from .physics import cornering_speed
 from .track import TrackGeometry
 
 
@@ -34,7 +35,7 @@ def compute_signals(
     v_lo = 5.0
     v_hi = min(car.max_speed_mps, 55.0)
     speed_signal = min(1.0, max(0.0, (speed - v_lo) / max(v_hi - v_lo, 1e-6))) * dt
-    target_speed = min(car.max_speed_mps, (car.peak_lateral_accel_mps2 / max(abs(curvature_ahead), 1e-4)) ** 0.5)
+    target_speed = float(cornering_speed(car, curvature_ahead))
     curvature_signal = -abs(speed - target_speed) / car.max_speed_mps * dt
     return {
         "progress": raw_delta / track.length,

@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SYNAPSE Test drive</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="arena.css">
+</head>
+<body>
+  <canvas id="view" aria-label="Test drive"></canvas>
+
+  <aside id="standings">
+    <p id="clock">0:00.00</p>
+    <p id="laps"></p>
+    <label for="track">Track</label>
+    <select id="track"></select>
+    <p id="help">Arrows or WASD to drive, Space to brake, R to restart.</p>
+    <details>
+      <summary>Tune the car</summary>
+      <div id="tuning"></div>
+      <div class="row">
+        <button id="copy" type="button">Copy settings</button>
+        <button id="defaults" type="button">Reset</button>
+      </div>
+    </details>
+    <a href="./">Back to the arena</a>
+  </aside>
+  <p id="speed"></p>
+  <p id="notice" role="status" hidden></p>
+
+  <script type="importmap">{"imports": {"three": "./vendor/three.module.min.js"}}</script>
+  <script type="module" src="drive.js"></script>
+</body>
+</html>

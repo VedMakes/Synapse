@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -391,8 +392,8 @@ CONTENT_SECURITY_POLICY = (
 )
 
 
-def static_responder(root: Path, index: str):
-    """Serve the game page and its modules from ``root`` on the same port."""
+def static_responder(root: Path, index: str, documents: Mapping[str, bytes]):
+    """Serve the game pages from ``root``, and ``documents`` by name, on the same port."""
 
     from websockets.datastructures import Headers
     from websockets.http11 import Response
@@ -407,10 +408,14 @@ def static_responder(root: Path, index: str):
         path = unquote(urlsplit(request.path).path)
         if path == ARENA_PATH:
             return None
-        file = (root / (path.lstrip("/") or index)).resolve()
-        found = file.is_relative_to(root) and file.is_file()
-        body = file.read_bytes() if found else b"Not found\n"
-        kind = (mimetypes.guess_type(file.name)[0] if found else None) or "text/plain"
+        name = path.lstrip("/") or index
+        file = (root / name).resolve()
+        body = documents.get(name)
+        if body is None and file.is_relative_to(root) and file.is_file():
+            body = file.read_bytes()
+        found = body is not None
+        body = body if found else b"Not found\n"
+        kind = (mimetypes.guess_type(name)[0] if found else None) or "text/plain"
         return Response(200 if found else 404, "OK" if found else "Not Found", Headers({
             "Content-Type": kind + ("; charset=utf-8" if kind.startswith("text/") else ""),
             "Content-Length": str(len(body)),
@@ -425,11 +430,12 @@ def static_responder(root: Path, index: str):
 async def serve_arena(arena: Arena, *, web_root: Path, index: str, host: str, port: int, ready: Any = None) -> None:
     from websockets.asyncio.server import serve
 
+    game = json.dumps({"config": arena.config, "tracks": arena.tracks}).encode("utf-8")
     async with serve(
         arena.serve_peer,
         host,
         port,
-        process_request=static_responder(web_root, index),
+        process_request=static_responder(web_root, index, {"game.json": game}),
         max_size=MAX_MESSAGE_BYTES,
         max_queue=4,
         server_header="synapse-arena",

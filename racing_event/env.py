@@ -155,8 +155,7 @@ class RacingEnv:
         previous_steering = previous_state.previous_steering_command
         previous_distance = self.distance_since_spawn
         previous_off_track = bool(previous_edge.off_track)
-        grip_factor = self.config.car.runoff_grip_factor if previous_off_track else 1.0
-        self.state = step_car(self.state, action_array, self.config.car, self.config.dt, grip_factor)
+        self.state = step_car(self.state, action_array, self.config.car, self.config.dt, previous_off_track)
         projection, edge = self._locate()
         current_s = float(projection.s)
         off_track = bool(edge.off_track)

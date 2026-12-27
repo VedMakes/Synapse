@@ -14,7 +14,7 @@ import numpy as np
 
 from .config import SimulationConfig
 from .observation import ObservationSchema, TrainingContract, build_observation_schema, observe
-from .physics import CarStateBatch, step_car_batch
+from .physics import CarStateBatch, step_car
 from .reward import RewardConfig, SIGNAL_NAMES
 from .signals import compute_signals
 from .track import EdgeStatus, Projection, TrackGeometry
@@ -385,14 +385,13 @@ class VectorizedRacingEnv:
         truncated = np.zeros(self.n_envs, dtype=bool)
         lap_complete = np.zeros(self.n_envs, dtype=bool)
         if active_indices.size:
-            grip_factors = np.where(previous_off_track, self.config.car.runoff_grip_factor, 1.0)
             active_state = CarStateBatch(*(np.asarray(field[active_indices], dtype=np.float64).copy() for field in self.state.fields))
-            updated_state = step_car_batch(
+            updated_state = step_car(
                 active_state,
                 action_array[active_indices],
                 self.config.car,
                 self.config.dt,
-                grip_factors,
+                previous_off_track,
             )
             for destination, values in zip(self.state.fields, updated_state.fields):
                 destination[active_indices] = values

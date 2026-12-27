@@ -1,11 +1,20 @@
 from __future__ import annotations
 
+import json
+import math
 import unittest
 
 import numpy as np
 
 from racing_event.config import CarConfig
-from racing_event.physics import CarState, CarStateBatch, step_car, step_car_batch
+from racing_event.physics import CarState, CarStateBatch, cornering_speed, peak_grip, step_car
+from tools.record_physics_trace import TRACE_PATH, drive
+
+DT = 1.0 / 30.0
+
+
+def slide_angle(state: CarState) -> float:
+    return math.atan2(state.lateral_velocity, max(state.speed, 1.0))
 
 
 class PhysicsTests(unittest.TestCase):
@@ -46,58 +55,73 @@ class PhysicsTests(unittest.TestCase):
         braking = step_car(state, np.asarray([1.0, -1.0]), config, 1.0 / 30.0)
         self.assertLess(abs(braking.yaw_rate), abs(coasting.yaw_rate))
 
-    def test_scalar_and_batch_physics_match_with_runoff_grip(self) -> None:
+    def test_full_throttle_in_a_corner_slides_and_countersteer_catches_it(self) -> None:
         config = CarConfig()
-        scalar_states = [
-            CarState(1.0, 2.0, 0.3, speed=24.0, steering_angle=0.2),
-            CarState(-3.0, 1.0, -0.4, speed=31.0, steering_angle=-0.15),
-        ]
-        actions = np.asarray([[0.8, 0.9], [-0.6, -0.8]], dtype=np.float64)
-        grips = np.asarray([1.0, 0.55], dtype=np.float64)
-        batch = CarStateBatch(
-            x=np.asarray([state.x for state in scalar_states]),
-            y=np.asarray([state.y for state in scalar_states]),
-            heading=np.asarray([state.heading for state in scalar_states]),
-            speed=np.asarray([state.speed for state in scalar_states]),
-            lateral_velocity=np.asarray([state.lateral_velocity for state in scalar_states]),
-            yaw_rate=np.asarray([state.yaw_rate for state in scalar_states]),
-            steering_angle=np.asarray([state.steering_angle for state in scalar_states]),
-            previous_steering_command=np.asarray(
-                [state.previous_steering_command for state in scalar_states]
-            ),
-            previous_longitudinal_command=np.asarray(
-                [state.previous_longitudinal_command for state in scalar_states]
-            ),
-        )
-        actual = step_car_batch(batch, actions, config, 1.0 / 30.0, grips)
-        expected = [
-            step_car(state, action, config, 1.0 / 30.0, float(grip))
-            for state, action, grip in zip(scalar_states, actions, grips)
-        ]
-        field_names = (
-            "x",
-            "y",
-            "heading",
-            "speed",
-            "lateral_velocity",
-            "yaw_rate",
-            "steering_angle",
-            "previous_steering_command",
-            "previous_longitudinal_command",
-        )
-        for field_name, actual_field in zip(field_names, actual.fields):
-            np.testing.assert_array_equal(
-                actual_field,
-                np.asarray([getattr(state, field_name) for state in expected]),
-            )
+        state = CarState(0.0, 0.0, 0.0, speed=20.0)
+        for _ in range(45):
+            state = step_car(state, [0.4, 1.0], config, DT)
+        self.assertGreater(abs(slide_angle(state)), math.radians(15))
+        for _ in range(60):
+            state = step_car(state, [slide_angle(state) / config.max_steering_rad, 0.3], config, DT)
+        self.assertLess(abs(slide_angle(state)), math.radians(2))
+        self.assertGreater(state.speed, 10.0)
 
-    def test_nonpositive_dt_and_grip_are_rejected(self) -> None:
+    def test_sliding_costs_speed(self) -> None:
         config = CarConfig()
+        straight = step_car(CarState(0.0, 0.0, 0.0, speed=20.0), [0.0, 0.0], config, DT)
+        sliding = step_car(CarState(0.0, 0.0, 0.0, speed=20.0, lateral_velocity=8.0), [0.0, 0.0], config, DT)
+        lost = math.hypot(20.0, 8.0) - math.hypot(sliding.speed, sliding.lateral_velocity)
+        self.assertGreater(lost, 20.0 - straight.speed)
+
+    def test_a_spin_dies_out(self) -> None:
+        state = CarState(0.0, 0.0, 0.0, speed=20.0, lateral_velocity=-15.0, yaw_rate=4.0)
+        for _ in range(120):
+            state = step_car(state, [0.0, 0.0], CarConfig(), DT)
+        self.assertLess(abs(state.yaw_rate) + abs(state.lateral_velocity), 0.01)
+
+    def test_grass_slows_the_car_but_does_not_trap_it(self) -> None:
+        config = CarConfig()
+        moving = CarState(0.0, 0.0, 0.0, speed=40.0)
+        self.assertLess(
+            step_car(moving, [0.0, 0.0], config, DT, True).speed, step_car(moving, [0.0, 0.0], config, DT).speed
+        )
         state = CarState(0.0, 0.0, 0.0)
-        with self.assertRaises(ValueError):
-            step_car(state, np.zeros(2), config, 0.0)
-        with self.assertRaises(ValueError):
-            step_car(state, np.zeros(2), config, 1.0 / 30.0, 0.0)
+        for _ in range(90):
+            state = step_car(state, [0.0, 1.0], config, DT, True)
+        self.assertGreater(state.speed, 5.0)
+
+    def test_cornering_speed_uses_exactly_the_available_grip(self) -> None:
+        config = CarConfig()
+        speed = cornering_speed(config, np.array([0.05, -0.02]))
+        np.testing.assert_allclose(speed**2 * [0.05, 0.02], peak_grip(config, speed))
+        self.assertAlmostEqual(float(cornering_speed(config, 0.0)), config.max_speed_mps)
+
+    def test_a_batch_moves_each_car_as_if_it_were_alone(self) -> None:
+        config = CarConfig()
+        cars = [
+            CarState(1.0, 2.0, 0.3, speed=24.0, steering_angle=0.2),
+            CarState(-3.0, 1.0, -0.4, speed=31.0, steering_angle=-0.15, lateral_velocity=2.0),
+        ]
+        actions, off_track = np.array([[0.8, 0.9], [-0.6, -0.8]]), np.array([False, True])
+        batch = step_car(CarStateBatch(*np.array([car.fields for car in cars]).T), actions, config, DT, off_track)
+        alone = [step_car(*single, config, DT, off) for *single, off in zip(cars, actions, off_track)]
+        np.testing.assert_array_equal(np.array(batch.fields).T, [car.fields for car in alone])
+
+    def test_recorded_drives_still_match(self) -> None:
+        """The browser copy is checked against the same recording."""
+
+        trace = json.loads(TRACE_PATH.read_text(encoding="utf-8"))
+        for recorded in trace["drives"]:
+            states = drive(recorded["start"], recorded["segments"], CarConfig(**trace["car"]))
+            for actual, expected in zip(states, recorded["states"], strict=True):
+                for name, value in expected.items():
+                    self.assertAlmostEqual(actual[name], value, places=6, msg=name)
+
+    def test_bad_input_is_rejected(self) -> None:
+        state = CarState(0.0, 0.0, 0.0)
+        for action, dt in (([0.0, 0.0], 0.0), ([0.0], DT), ([np.nan, 0.0], DT), ([[0.0, 0.0]], DT)):
+            with self.subTest(action=action, dt=dt), self.assertRaises(ValueError):
+                step_car(state, action, CarConfig(), dt)
 
 
 if __name__ == "__main__":

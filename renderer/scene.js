@@ -718,6 +718,27 @@ export function buildF1CarModel(liveryColor, accentColor, carNumber = '1') {
 }
 
 /** Create the daylight scene, camera and WebGL renderer, sized to the window. */
+const WHEEL_RADIUS_M = 0.34;
+
+/** Place a car model at a simulated position and roll its wheels for the elapsed time. */
+export function poseCar(model, { x, y, heading, speed, steer }, seconds) {
+  model.position.set(x, 0, -y);
+  model.rotation.y = heading + Math.PI / 2;
+  for (const wheel of model.userData.frontWheels) wheel.rotation.y = steer * 0.7;
+  for (const wheel of model.userData.wheels) wheel.rotation.x += (speed / WHEEL_RADIUS_M) * seconds;
+}
+
+/** Free the GPU memory of everything below a node. */
+export function disposeScene(root) {
+  root.traverse((node) => {
+    node.geometry?.dispose();
+    for (const material of [node.material ?? []].flat()) {
+      material.map?.dispose();
+      material.dispose();
+    }
+  });
+}
+
 export function createStage(canvas) {
   const scene = new THREE.Scene();
 

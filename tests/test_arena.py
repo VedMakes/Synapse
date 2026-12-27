@@ -204,6 +204,13 @@ class ArenaTests(unittest.TestCase):
         self.assertEqual({result["id"]: result["points"] for result in room.results},
                          {"fast": 3, "slow": 2, "far": 0, "tied": 0})
 
+    def test_every_page_uses_the_import_map_the_policy_allows(self) -> None:
+        def import_map(name: str) -> str:
+            page = (ROOT / "renderer" / name).read_text(encoding="utf-8")
+            return page.split('<script type="importmap">')[1].split("</script>")[0]
+
+        self.assertEqual(import_map("drive.html"), import_map("arena.html"))
+
     def test_page_is_served_and_nothing_outside_it(self) -> None:
         base = f"http://127.0.0.1:{self.port}"
         with urllib.request.urlopen(base + "/?room=ABCDE", timeout=5) as page:
@@ -211,6 +218,9 @@ class ArenaTests(unittest.TestCase):
             self.assertIn("script-src 'self' 'sha256-", page.headers["Content-Security-Policy"])
         with urllib.request.urlopen(base + "/arena.js", timeout=5) as module:
             self.assertIn("javascript", module.headers["Content-Type"])
+        with urllib.request.urlopen(base + "/game.json", timeout=5) as document:
+            game = json.load(document)
+            self.assertEqual((game["config"], list(game["tracks"])), (RAW_CONFIG, ["oval"]))
         with self.assertRaises(urllib.error.HTTPError) as caught:
             urllib.request.urlopen(base + "/..%2fpyproject.toml", timeout=5)
         self.assertEqual(caught.exception.code, 404)

@@ -6,12 +6,16 @@
     "wheelbase_m": 2.8,
     "max_speed_mps": 80.0,
     "max_steering_rad": 0.55,
-    "steering_rate_rad_s": 1.8,
-    "max_accel_mps2": 8.0,
+    "steering_rate_rad_s": 2.5,
+    "max_accel_mps2": 12.0,
     "max_brake_mps2": 18.0,
     "drag_mps2_per_mps2": 0.0008,
-    "peak_lateral_accel_mps2": 28.0,
-    "runoff_grip_factor": 0.55
+    "peak_lateral_accel_mps2": 18.0,
+    "downforce_mps2_per_mps2": 0.006,
+    "peak_slip_rad": 0.12,
+    "slide_grip_factor": 0.8,
+    "runoff_grip_factor": 0.55,
+    "runoff_drag_per_s": 0.35
   },
   "episode": {
     "max_steps": 7200,

@@ -22,7 +22,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from racing_event.config import SimulationConfig
-from racing_event.physics import CarStateBatch, step_car_batch
+from racing_event.physics import CarStateBatch, step_car
 from racing_event.track import TrackGeometry
 from racing_event.vector_env import VectorizedRacingEnv
 
@@ -79,11 +79,11 @@ def _measure_physics(n_envs: int, actions: np.ndarray, steps: int, config: Simul
         previous_longitudinal_command=zeros.copy(),
     )
     for _ in range(1):
-        state = step_car_batch(state, actions, config.car, config.dt)
+        state = step_car(state, actions, config.car, config.dt)
     state = CarStateBatch(*(np.zeros(n_envs, dtype=np.float64) for _ in range(9)))
     start = time.perf_counter()
     for _ in range(steps):
-        state = step_car_batch(state, actions, config.car, config.dt)
+        state = step_car(state, actions, config.car, config.dt)
     return time.perf_counter() - start
 
 

@@ -53,12 +53,16 @@ class CarConfig:
     wheelbase_m: float = 2.8
     max_speed_mps: float = 80.0
     max_steering_rad: float = 0.55
-    steering_rate_rad_s: float = 1.8
-    max_accel_mps2: float = 8.0
+    steering_rate_rad_s: float = 2.5
+    max_accel_mps2: float = 12.0
     max_brake_mps2: float = 18.0
     drag_mps2_per_mps2: float = 0.0008
-    peak_lateral_accel_mps2: float = 28.0
+    peak_lateral_accel_mps2: float = 18.0
+    downforce_mps2_per_mps2: float = 0.006
+    peak_slip_rad: float = 0.12
+    slide_grip_factor: float = 0.8
     runoff_grip_factor: float = 0.55
+    runoff_drag_per_s: float = 0.35
 
 
 @dataclass(frozen=True)
@@ -152,9 +156,12 @@ class SimulationConfig:
         _positive_number("car.max_brake_mps2", car.max_brake_mps2)
         _non_negative_number("car.drag_mps2_per_mps2", car.drag_mps2_per_mps2)
         _positive_number("car.peak_lateral_accel_mps2", car.peak_lateral_accel_mps2)
-        grip_factor = _positive_number("car.runoff_grip_factor", car.runoff_grip_factor)
-        if grip_factor > 1.0:
-            raise ValueError("runoff_grip_factor must be in (0, 1]")
+        _non_negative_number("car.downforce_mps2_per_mps2", car.downforce_mps2_per_mps2)
+        _positive_number("car.peak_slip_rad", car.peak_slip_rad)
+        _non_negative_number("car.runoff_drag_per_s", car.runoff_drag_per_s)
+        for name in ("slide_grip_factor", "runoff_grip_factor"):
+            if _positive_number(f"car.{name}", getattr(car, name)) > 1.0:
+                raise ValueError(f"{name} must be in (0, 1]")
 
         episode = self.episode
         for name, value in (

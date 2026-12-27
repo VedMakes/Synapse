@@ -1,12 +1,11 @@
 /* SYNAPSE Arena: lobby and live race view. The page only draws what it receives. */
 
 import * as THREE from 'three';
-import { Playback } from './playback.js';
-import { buildF1CarModel, buildTrackScene, createStage } from './scene.js';
+import { Playback, lapTime } from './playback.js';
+import { buildF1CarModel, buildTrackScene, createStage, disposeScene, poseCar } from './scene.js';
 
 const COLORS = ['#ffd23f', '#e4572e', '#2e86ab', '#f4f6f8'];
 const LANE_M = 1.3; // Ghosts share a start position, so draw them side by side.
-const WHEEL_RADIUS_M = 0.34;
 const MODEL_FILES = ['manifest.json', 'model.onnx', 'training_contract.json'];
 
 const $ = (id) => document.getElementById(id);
@@ -42,7 +41,6 @@ function notify(text) {
 }
 
 const send = (message) => socket.send(JSON.stringify(message));
-const lapTime = (seconds) => `${Math.floor(seconds / 60)}:${(seconds % 60).toFixed(2).padStart(5, '0')}`;
 
 function outcome(result) {
   return result.lap_time_s === null ? `${Math.round(result.distance_m)} m` : lapTime(result.lap_time_s);
@@ -199,13 +197,7 @@ function beginRace(hello) {
 function endRace() {
   if (race !== null) {
     stage.scene.remove(race.group);
-    race.group.traverse((node) => {
-      node.geometry?.dispose();
-      for (const material of [node.material ?? []].flat()) {
-        material.map?.dispose();
-        material.dispose();
-      }
-    });
+    disposeScene(race.group);
     race = null;
   }
   render();
@@ -217,12 +209,12 @@ function drawRace(seconds) {
   cars.forEach((car, index) => {
     const { model, detail, button } = race.cars[index];
     const lane = (index - (cars.length - 1) / 2) * LANE_M;
-    model.position.set(car.x - Math.sin(car.heading) * lane, 0, -(car.y + Math.cos(car.heading) * lane));
-    model.rotation.y = car.heading + Math.PI / 2;
-    for (const wheel of model.userData.frontWheels) wheel.rotation.y = car.steer * 0.7;
-    if (car.status === 'running') {
-      for (const wheel of model.userData.wheels) wheel.rotation.x += (car.speed / WHEEL_RADIUS_M) * seconds;
-    }
+    poseCar(model, {
+      ...car,
+      x: car.x - Math.sin(car.heading) * lane,
+      y: car.y + Math.cos(car.heading) * lane,
+      speed: car.status === 'running' ? car.speed : 0,
+    }, seconds);
     const states = { running: `${Math.round(car.speed * 3.6)} km/h`, finished: 'finished' };
     detail.textContent = states[car.status] ?? 'out';
     button.setAttribute('aria-pressed', String(index === race.followed));

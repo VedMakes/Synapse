@@ -1,9 +1,14 @@
-"""Small deterministic car model used by the Python environment."""
+"""Deterministic car model shared by every environment, race and driver.
+
+``renderer/physics.js`` is a copy for cars driven in the browser. Change both
+together: ``tests/physics.test.cjs`` checks that they agree.
+"""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 import math
+from typing import Any
 
 import numpy as np
 
@@ -37,6 +42,10 @@ class CarState:
 
     def copy(self) -> "CarState":
         return CarState(**self.__dict__)
+
+    @property
+    def fields(self) -> tuple[float, ...]:
+        return tuple(getattr(self, field.name) for field in fields(self))
 
 
 @dataclass
@@ -101,140 +110,97 @@ class CarStateBatch:
         return CarState(*(float(value[index]) for value in self.fields))
 
 
-def _clip(value: float, low: float, high: float) -> float:
-    return min(high, max(low, value))
+MAX_SUBSTEP_S = 1.0 / 240.0  # Tyres react too fast to integrate at the tick rate.
+MIN_SLIP_SPEED_MPS = 3.0  # Slip angles are undefined at rest, so measure them against at least this.
+TRACTION_SHARE = 0.8  # Share of an axle's grip that drive or brakes may use; the rest still steers.
+FRONT_GRIP_SHARE = 0.47  # Slightly under half, so the car runs wide before it spins.
+FRONT_BRAKE_SHARE = 0.55
+YAW_DAMPING_PER_S = 1.3  # Makes slides build slowly enough to catch, and lets a spin die out.
 
 
-def step_car(state: CarState, action: np.ndarray, config: CarConfig, dt: float, grip_factor: float = 1.0) -> CarState:
-    """Advance one fixed timestep.
+def peak_grip(config: CarConfig, speed: Any) -> Any:
+    """Return the most acceleration the tyres can give, which downforce raises with speed."""
 
-    This is intentionally kinematic and deterministic. It models steering-rate
-    limits, power/drag, braking, and a lateral grip cap without introducing a
-    hard collision or renderer dependency.
-    """
-
-    action_array = np.asarray(action, dtype=np.float64).reshape(-1)
-    if action_array.size != 2:
-        raise ValueError("action must contain steering and throttle/brake")
-    if not np.all(np.isfinite(action_array)):
-        raise ValueError("action must contain only finite values")
-    if not np.isfinite(dt) or dt <= 0.0:
-        raise ValueError("dt must be positive and finite")
-    if not np.isfinite(grip_factor) or grip_factor <= 0.0:
-        raise ValueError("grip_factor must be positive and finite")
-    steering_command = _clip(float(action_array[0]), -1.0, 1.0)
-    longitudinal_command = _clip(float(action_array[1]), -1.0, 1.0)
-    target_steering = steering_command * config.max_steering_rad
-    maximum_change = config.steering_rate_rad_s * dt
-    steering_delta = _clip(target_steering - state.steering_angle, -maximum_change, maximum_change)
-    steering_angle = state.steering_angle + steering_delta
-
-    throttle = max(0.0, longitudinal_command)
-    brake = max(0.0, -longitudinal_command)
-    speed_factor = _clip(1.0 - state.speed / config.max_speed_mps, 0.0, 1.0)
-    acceleration = throttle * config.max_accel_mps2 * speed_factor
-    acceleration -= brake * config.max_brake_mps2
-    acceleration -= config.drag_mps2_per_mps2 * state.speed * state.speed
-    speed = _clip(state.speed + acceleration * dt, 0.0, config.max_speed_mps)
-
-    grip = max(1e-6, config.peak_lateral_accel_mps2 * grip_factor)
-    longitudinal_acceleration = (speed - state.speed) / dt
-    usable_lateral_grip = float(
-        np.sqrt(max(0.0, grip * grip - min(abs(longitudinal_acceleration), grip) ** 2))
-    )
-    requested_yaw_rate = speed * math.tan(steering_angle) / config.wheelbase_m
-    requested_lateral_accel = abs(speed * requested_yaw_rate)
-    if requested_lateral_accel > usable_lateral_grip:
-        yaw_rate = math.copysign(usable_lateral_grip / max(speed, 1e-6), requested_yaw_rate)
-    else:
-        yaw_rate = requested_yaw_rate
-
-    heading = state.heading + yaw_rate * dt
-    average_heading = state.heading + 0.5 * yaw_rate * dt
-    x = state.x + speed * math.cos(average_heading) * dt
-    y = state.y + speed * math.sin(average_heading) * dt
-    lateral_velocity = speed * math.sin(steering_angle) * 0.1
-    return CarState(
-        x=x,
-        y=y,
-        heading=heading,
-        speed=speed,
-        lateral_velocity=lateral_velocity,
-        yaw_rate=yaw_rate,
-        steering_angle=steering_angle,
-        previous_steering_command=steering_command,
-        previous_longitudinal_command=longitudinal_command,
-    )
+    return config.peak_lateral_accel_mps2 + config.downforce_mps2_per_mps2 * np.square(speed)
 
 
-def step_car_batch(
-    state: CarStateBatch,
-    actions: np.ndarray,
+def cornering_speed(config: CarConfig, curvature: Any, margin: float = 1.0) -> Any:
+    """Return the fastest speed that holds ``curvature`` on ``margin`` of the grip."""
+
+    needed = np.abs(curvature) - margin * config.downforce_mps2_per_mps2
+    unlimited = margin * config.peak_lateral_accel_mps2 / config.max_speed_mps**2
+    return np.sqrt(margin * config.peak_lateral_accel_mps2 / np.maximum(needed, unlimited))
+
+
+def step_car(
+    state: CarState | CarStateBatch,
+    action: Any,
     config: CarConfig,
     dt: float,
-    grip_factors: np.ndarray | float = 1.0,
-) -> CarStateBatch:
-    """Advance all cars using the same equations as :func:`step_car`.
+    off_track: Any = False,
+) -> CarState | CarStateBatch:
+    """Advance one car, or a batch with one action row per car, by one tick.
 
-    Geometry queries and reward assembly remain environment responsibilities;
-    this function contains only the hot, structure-of-arrays physics update.
+    A two-axle car: each axle's tyres push sideways in proportion to how far
+    they slip, up to a peak, and give less beyond it. Drive goes to the rear
+    axle, so power can swing the tail out. Forward speed never reverses.
     """
 
-    action_array = np.asarray(actions, dtype=np.float64)
-    if action_array.shape != (state.size, 2):
-        raise ValueError(f"actions must have shape ({state.size}, 2)")
-    if not np.all(np.isfinite(action_array)):
+    action = np.asarray(action, dtype=np.float64)
+    if action.shape != (*np.shape(state.x), 2):
+        raise ValueError("action must contain steering and throttle/brake for each car")
+    if not np.all(np.isfinite(action)):
         raise ValueError("action must contain only finite values")
     if not np.isfinite(dt) or dt <= 0.0:
         raise ValueError("dt must be positive and finite")
-    grip = np.asarray(grip_factors, dtype=np.float64)
-    if grip.ndim == 0:
-        grip = np.full(state.size, float(grip), dtype=np.float64)
-    if grip.shape != (state.size,) or not np.all(np.isfinite(grip)) or np.any(grip <= 0):
-        raise ValueError(f"grip_factors must be positive and have shape ({state.size},)")
 
-    steering_command = np.clip(action_array[:, 0], -1.0, 1.0)
-    longitudinal_command = np.clip(action_array[:, 1], -1.0, 1.0)
-    target_steering = steering_command * config.max_steering_rad
-    maximum_change = config.steering_rate_rad_s * dt
-    steering_delta = np.clip(target_steering - state.steering_angle, -maximum_change, maximum_change)
-    steering_angle = state.steering_angle + steering_delta
+    x, y, heading, forward, sideways, yaw_rate, steering, _, _ = state.fields
+    steering_command, pedal = np.clip(action[..., 0], -1.0, 1.0), np.clip(action[..., 1], -1.0, 1.0)
+    throttle, brake = np.maximum(0.0, pedal), np.maximum(0.0, -pedal)
+    surface_grip = np.where(off_track, config.runoff_grip_factor, 1.0)
+    surface_drag = np.where(off_track, config.runoff_drag_per_s, 0.0)
+    axle = 0.5 * config.wheelbase_m
+    # This curve peaks at peak_slip_rad and settles at slide_grip_factor.
+    curve = 2.0 - 2.0 / math.pi * math.asin(config.slide_grip_factor)
+    stiffness = math.tan(0.5 * math.pi / curve) / config.peak_slip_rad
 
-    throttle = np.maximum(0.0, longitudinal_command)
-    brake = np.maximum(0.0, -longitudinal_command)
-    speed_factor = np.clip(1.0 - state.speed / config.max_speed_mps, 0.0, 1.0)
-    acceleration = throttle * config.max_accel_mps2 * speed_factor
-    acceleration -= brake * config.max_brake_mps2
-    acceleration -= config.drag_mps2_per_mps2 * state.speed * state.speed
-    speed = np.clip(state.speed + acceleration * dt, 0.0, config.max_speed_mps)
+    steps = math.ceil(dt / MAX_SUBSTEP_S - 1.0e-9)
+    h = dt / steps
+    for _ in range(steps):
+        turn = config.steering_rate_rad_s * h
+        steering = steering + np.clip(steering_command * config.max_steering_rad - steering, -turn, turn)
 
-    peak_grip = np.maximum(1.0e-6, config.peak_lateral_accel_mps2 * grip)
-    longitudinal_acceleration = (speed - state.speed) / dt
-    usable_lateral_grip = np.sqrt(
-        np.maximum(
-            0.0,
-            peak_grip * peak_grip
-            - np.minimum(np.abs(longitudinal_acceleration), peak_grip) ** 2,
+        grip = surface_grip * peak_grip(config, forward)
+        front_grip, rear_grip = FRONT_GRIP_SHARE * grip, (1.0 - FRONT_GRIP_SHARE) * grip
+        rolling = np.minimum(1.0, forward)  # Brakes hold a stopped car instead of pushing it.
+        drive = throttle * config.max_accel_mps2 * np.maximum(0.0, 1.0 - forward / config.max_speed_mps)
+        braking = brake * config.max_brake_mps2 * rolling
+        front_push = -np.minimum(FRONT_BRAKE_SHARE * braking, TRACTION_SHARE * front_grip)
+        rear_push = np.clip(
+            drive - (1.0 - FRONT_BRAKE_SHARE) * braking, -TRACTION_SHARE * rear_grip, TRACTION_SHARE * rear_grip
         )
-    )
-    requested_yaw_rate = speed * np.tan(steering_angle) / config.wheelbase_m
-    requested_lateral_accel = np.abs(speed * requested_yaw_rate)
-    limited_yaw_rate = np.sign(requested_yaw_rate) * usable_lateral_grip / np.maximum(speed, 1.0e-6)
-    yaw_rate = np.where(requested_lateral_accel > usable_lateral_grip, limited_yaw_rate, requested_yaw_rate)
 
-    heading = state.heading + yaw_rate * dt
-    average_heading = state.heading + 0.5 * yaw_rate * dt
-    x = state.x + speed * np.cos(average_heading) * dt
-    y = state.y + speed * np.sin(average_heading) * dt
-    lateral_velocity = speed * np.sin(steering_angle) * 0.1
-    return CarStateBatch(
-        x=x,
-        y=y,
-        heading=heading,
-        speed=speed,
-        lateral_velocity=lateral_velocity,
-        yaw_rate=yaw_rate,
-        steering_angle=steering_angle,
-        previous_steering_command=steering_command,
-        previous_longitudinal_command=longitudinal_command,
-    )
+        slip_speed = np.maximum(forward, MIN_SLIP_SPEED_MPS)
+        front_slip = np.arctan((sideways + axle * yaw_rate - forward * np.tan(steering)) / slip_speed)
+        rear_slip = np.arctan((sideways - axle * yaw_rate) / slip_speed)
+        front_side = -np.sqrt(front_grip**2 - front_push**2) * np.sin(curve * np.arctan(stiffness * front_slip))
+        rear_side = -np.sqrt(rear_grip**2 - rear_push**2) * np.sin(curve * np.arctan(stiffness * rear_slip))
+
+        cos, sin = np.cos(steering), np.sin(steering)
+        resistance = config.drag_mps2_per_mps2 * forward + surface_drag
+        forward_accel = front_push * cos - front_side * sin + rear_push - resistance * forward + sideways * yaw_rate
+        front_across = front_push * sin + front_side * cos
+        sideways_accel = front_across + rear_side - surface_drag * sideways - forward * yaw_rate
+        yaw_accel = (front_across - rear_side) / axle - YAW_DAMPING_PER_S * yaw_rate
+
+        forward = np.clip(forward + forward_accel * h, 0.0, config.max_speed_mps)
+        sideways = sideways + sideways_accel * h
+        yaw_rate = yaw_rate + yaw_accel * h
+        heading = heading + yaw_rate * h
+        x = x + (forward * np.cos(heading) - sideways * np.sin(heading)) * h
+        y = y + (forward * np.sin(heading) + sideways * np.cos(heading)) * h
+
+    updated = (x, y, heading, forward, sideways, yaw_rate, steering, steering_command, pedal)
+    if isinstance(state, CarState):
+        return CarState(*map(float, updated))
+    return CarStateBatch(*updated)
