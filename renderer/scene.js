@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { buildClouds } from './clouds.js';
 import { buildFloodlights } from './floodlights.js';
 import { buildForest } from './forest.js';
-import { lightSurfaces, nightfall } from './lighting.js';
+import { clock, lightSurfaces, nightfall } from './lighting.js';
 import { plantTrees } from './planting.js';
 import { Road } from './road.js';
 import { distanceTo, indexAt, isInside } from './shapes.js';
@@ -617,7 +617,8 @@ export function createStage(canvas) {
     renderer.setSize(window.innerWidth, window.innerHeight);
   });
   const render = () => {
-    drift(performance.now() / 1000, camera);
+    clock.value = performance.now() / 1000;
+    drift(clock.value, camera);
     renderer.render(scene, camera);
   };
   /** Draw every frame, given the seconds since the last one by the screen's own clock, which is steadier than ours. */

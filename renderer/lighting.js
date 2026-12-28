@@ -12,19 +12,26 @@ const LIGHTS = THREE.ShaderChunk.lights_fragment_begin.replace(
 /** 1 at night, 0 by day. */
 export const nightfall = { value: 0 };
 
+/** Seconds, for surfaces that move. */
+export const clock = { value: 0 };
+
 /**
  * Light an object's surfaces. A material may name its colour in the dark as `userData.night`;
  * where a floodlight reaches, the surface shows its daytime colour again. Whatever it emits, it emits at night.
+ * `userData.motion` is GLSL that moves the vertex `transformed`, given `clock` and, for copies, `instanceMatrix`.
  */
 export function lightSurfaces(object) {
   object.traverse((node) => {
     for (const material of [node.material ?? []].flat()) {
       if (!material.isMeshStandardMaterial) continue;
+      const motion = material.userData.motion ?? '';
+      material.customProgramCacheKey = () => `lit ${motion}`;
       material.onBeforeCompile = (shader) => {
         Object.assign(shader.uniforms, cloudShadow.uniforms, floodlight.uniforms, {
-          nightfall, nightColor: { value: material.userData.night ?? material.color },
+          clock, nightfall, nightColor: { value: material.userData.night ?? material.color },
         });
-        shader.vertexShader = `varying vec3 surfacePoint;\n${shader.vertexShader}`.replace('#include <project_vertex>', `
+        shader.vertexShader = `varying vec3 surfacePoint;\nuniform float clock;\n${shader.vertexShader}`.replace('#include <project_vertex>', `
+          ${motion}
           #include <project_vertex>
           vec4 placed = vec4( transformed, 1.0 );
           #ifdef USE_INSTANCING

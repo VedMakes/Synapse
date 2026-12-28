@@ -16,6 +16,18 @@ const SEATS = 16;
 const STAND_FOOTING_M = 4; // Reaches into the ground, so that no side floats on a slope.
 const CROWD = [0xf4c7a1, 0xe10600, 0xfacc15, 0x2563eb, 0xf8fafc, 0xec4899, 0x22c55e];
 
+const SKIN = [0xf4c7a1, 0xc68642, 0x8d5524, 0xffdbac];
+const FLAG_SHARE = 0.12;
+// Everyone hops to their own beat, in spells. A fan's body, head and flag share a position, and so a beat.
+const HOP = `
+  float beat = fract( sin( dot( instanceMatrix[ 3 ].xz, vec2( 12.99, 78.23 ) ) ) * 437.58 );
+  float thrill = 0.25 + 0.75 * smoothstep( -0.3, 0.6, sin( clock * 0.5 + beat * 40.0 ) );
+  transformed.y += 0.45 * thrill * abs( sin( clock * ( 3.5 + 2.0 * beat ) + beat * 6.28 ) );`;
+const WAVE = `
+  float raised = max( 0.0, position.y );
+  transformed.x += 0.3 * raised * sin( clock * 3.0 + beat * 6.28 );
+  transformed.z += 0.2 * position.x * sin( clock * 9.0 - position.x * 4.0 + beat * 6.28 );`;
+
 const BANNER_SPACING_M = 600;
 const BANNER_CLEARANCE_M = 7;
 const BANNER_HEIGHT_M = 2.2;
@@ -85,21 +97,34 @@ export function buildGrandstands(track, land) {
   group.add(copies(mergeBoxes(boxes), painted(), places.map(at)));
 
   const random = randomFrom(7);
-  const crowd = [];
+  const pick = (colors) => new THREE.Color(colors[Math.floor(random() * colors.length)]);
+  const [bodies, heads, flags] = [[], [], []];
   const seat = new THREE.Vector3();
   for (const place of places) {
     place.updateMatrix();
     for (let i = 0; i < ROWS * SEATS; i++) {
       const row = Math.floor(i / SEATS);
       if (random() < 0.35) continue;
-      seat.set(-6.4 + (i % SEATS) * 0.85, 2.3 + row * 0.9, -3.7 + row * 1.6).applyMatrix4(place.matrix);
-      const tint = new THREE.Color(CROWD[Math.floor(random() * CROWD.length)]);
-      crowd.push({ position: seat.toArray(), turn: place.rotation.y, scale: [1, 0.8 + 0.4 * random(), 1], tint });
+      seat.set(-6.4 + (i % SEATS) * 0.85, 1.85 + row * 0.9, -3.7 + row * 1.6).applyMatrix4(place.matrix);
+      const fan = { position: seat.toArray(), turn: place.rotation.y, scale: [1, 0.85 + 0.3 * random(), 1] };
+      bodies.push({ ...fan, tint: pick(CROWD) });
+      heads.push({ ...fan, tint: pick(SKIN) });
+      if (random() < FLAG_SHARE) flags.push({ ...fan, tint: pick(CROWD) });
     }
   }
-  const people = copies(mergeBoxes([{ size: [0.5, 1, 0.45], at: [0, 0, 0], color: 0xffffff }]), painted([0.5, 0.45, 0.8]), crowd);
-  people.castShadow = false;
-  group.add(people);
+  const pole = { size: [0.05, 1.5, 0.05], at: [0.3, 1.45, -0.25], color: 0x94a3b8 };
+  const cloth = [0, 1, 2].map((strip) => ({ size: [0.35, 0.65, 0.03], at: [0.5 + 0.35 * strip, 1.88, -0.25], color: strip === 1 ? 0xffffff : 0xb8b8b8 }));
+  for (const [shape, placements, motion] of [
+    [[{ size: [0.5, 0.75, 0.4], at: [0, 0.375, 0], color: 0xffffff }], bodies, HOP],
+    [[{ size: [0.32, 0.32, 0.32], at: [0, 0.93, 0], color: 0xffffff }], heads, HOP],
+    [[pole, ...cloth], flags, HOP + WAVE],
+  ]) {
+    const material = painted([0.5, 0.45, 0.8]);
+    material.userData.motion = motion;
+    const people = copies(mergeBoxes(shape), material, placements);
+    people.castShadow = false;
+    group.add(people);
+  }
   return { group, places };
 }
 
