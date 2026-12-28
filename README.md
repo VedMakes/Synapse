@@ -613,7 +613,7 @@ Plain-English meanings of the ten signals:
 | `progress` | Reward for moving forward along the route. | The car does not try to advance. |
 | `speed` | Reward related to forward speed. | The car is safe but very slow. |
 | `curvature_matched_speed` | Encourages speed appropriate to the bend. | The car enters corners too fast. |
-| `off_track` | Penalty for leaving the bounded road. | The car cuts across runoff. |
+| `off_track` | Penalty while all four wheels are off the road. One wheel on the grass already costs grip and speed. | The car cuts across runoff. |
 | `crash` | Penalty for a crash/contact event. | The car repeatedly hits barriers. |
 | `stuck` | Penalty for failing to move. | The car sits at the start. |
 | `lap_complete` | Bonus when the episode completes its lap target. | The car gives up before a lap. |

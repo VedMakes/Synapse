@@ -3,7 +3,8 @@
 ``tracks/sources`` holds the circuit outlines from ``bacinger/f1-circuits`` and
 ground heights sampled evenly along them from NASA SRTM. Each outline is projected
 into metres, scaled to its published lap length and fitted with a smooth
-centerline whose corners leave room for the road and its runoff.
+centerline whose corners leave room for the road and its runoff. Barriers stand
+where OpenStreetMap has a wall or fence, or at a set distance without that data.
 """
 
 from __future__ import annotations
@@ -27,22 +28,24 @@ SPACING_M = 3.0
 SMOOTHING_M = 4.0  # Bends shorter than about this are treated as noise in the outline.
 HILL_SMOOTHING_M = 60.0  # The height data has a point every 30 m and includes buildings and trees.
 CLEARANCE_M = 1.0  # Kept between barriers that face each other.
+MAX_RUNOFF_M = 30.0
+WALL_SMOOTHING_M = 12.0
+ROOM_SHARE = 0.95  # Of the way to where another stretch of road is just as near.
 # Penalty weight and step counts of the centerline fit; they affect how fast it settles.
 BEND_WEIGHT = 1000.0
 FIT_ROUNDS, FIT_STEPS = 60, 100
 
 REFERENCE_TRACKS: dict[str, dict[str, object]] = {
-    "monaco": {"display_name": "Monaco", "track_width_m": 14.0, "runoff_width_m": 2.0},
-    "spa": {"display_name": "Spa-Francorchamps", "track_width_m": 15.0, "runoff_width_m": 5.0},
+    "monaco": {"display_name": "Monaco", "track_width_m": 14.0, "min_runoff_m": 2.0, "runoff_m": 4.0},
+    "spa": {"display_name": "Spa-Francorchamps", "track_width_m": 15.0, "min_runoff_m": 5.0, "runoff_m": 5.0},
 }
 
 
-def project(points: list[list[float]]) -> np.ndarray:
-    """Convert a closed longitude/latitude outline to local metres."""
+def project(points: list[list[float]], origin: list[float]) -> np.ndarray:
+    """Convert longitudes and latitudes to metres from an origin."""
 
-    values = np.asarray(points[:-1], dtype=np.float64)
-    lon0, lat0 = values[0]
-    return (values - (lon0, lat0)) * (111_320.0 * np.cos(np.deg2rad(lat0)), 111_132.0)
+    lon0, lat0 = origin
+    return (np.asarray(points, dtype=np.float64) - (lon0, lat0)) * (111_320.0 * np.cos(np.deg2rad(lat0)), 111_132.0)
 
 
 def resample(points: np.ndarray, count: int, length: float) -> np.ndarray:
@@ -103,6 +106,54 @@ def fit_centerline(outline: np.ndarray, length: float, corridor: float) -> np.nd
     return resample(dense, count, length)
 
 
+def cross(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    return a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0]
+
+
+def wall_distance(points: np.ndarray, sideways: np.ndarray, walls: list[np.ndarray]) -> np.ndarray:
+    """Return how far each point is from the first wall in its sideways direction, or infinity."""
+
+    start = np.vstack([wall[:-1] for wall in walls])
+    along = np.vstack([wall[1:] for wall in walls]) - start
+    offset, ray = start - points[:, None], sideways[:, None]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        distance = cross(offset, along) / cross(ray, along)
+        place = cross(offset, ray) / cross(ray, along)
+    return np.min(np.where((distance > 0.0) & (place >= 0.0) & (place <= 1.0), distance, np.inf), axis=1)
+
+
+def room(points: np.ndarray, sideways: np.ndarray) -> np.ndarray:
+    """Return how far one can go sideways from each point before another point is nearer.
+
+    Barriers within this distance never cross, neither in a corner nor between two stretches of road.
+    """
+
+    offset = points - points[:, None]
+    reach = np.sum(offset * sideways[:, None], axis=2)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.min(np.where(reach > 1.0e-9, np.sum(offset**2, axis=2) / (2.0 * reach), np.inf), axis=1)
+
+
+def runoff_widths(points: np.ndarray, half_width: float, least: float, usual: float, walls: list[np.ndarray]) -> np.ndarray:
+    """Return the (left, right) space between road and barrier at each point."""
+
+    count = len(points)
+    tangent = np.roll(points, -1, axis=0) - np.roll(points, 1, axis=0)
+    tangent /= np.linalg.norm(tangent, axis=1)[:, None]
+    left = np.column_stack((-tangent[:, 1], tangent[:, 0]))
+    blur = np.exp(-2.0 * (np.pi * WALL_SMOOTHING_M / SPACING_M * np.fft.rfftfreq(count)) ** 2)
+    nearby = (np.arange(count)[:, None] + np.arange(-7, 8)) % count
+    sides = []
+    for sideways in (left, -left):
+        width = np.full(count, usual)
+        if walls:
+            width = wall_distance(points, sideways, walls) - half_width
+            width = np.clip(np.median(width[nearby], axis=1), least, MAX_RUNOFF_M)  # Skips gates and stray fences.
+            width = np.fft.irfft(np.fft.rfft(width) * blur, count)
+        sides.append(np.minimum(width, ROOM_SHARE * room(points, sideways) - half_width))
+    return np.column_stack(sides)
+
+
 def height_profile(samples: np.ndarray, count: int, length: float) -> np.ndarray:
     """Return ``count`` smooth heights above the lowest point, from samples spread evenly over the lap."""
 
@@ -115,18 +166,26 @@ def build_track(track_id: str) -> dict[str, object]:
     spec = REFERENCE_TRACKS[track_id]
     source = json.loads((SOURCE_DIR / f"{track_id}.geojson").read_text(encoding="utf-8"))["features"][0]
     name, length = source["properties"]["Name"], float(source["properties"]["length"])
-    width, runoff = float(spec["track_width_m"]), float(spec["runoff_width_m"])  # type: ignore[arg-type]
+    width, runoff = float(spec["track_width_m"]), float(spec["min_runoff_m"])  # type: ignore[arg-type]
+    coordinates = source["geometry"]["coordinates"]
+    outline = project(coordinates[:-1], coordinates[0])
     centerline = fit_centerline(
-        project(source["geometry"]["coordinates"]), length, width + 2.0 * runoff + CLEARANCE_M
+        outline, length, width + 2.0 * runoff + CLEARANCE_M
     )
     samples = np.asarray(json.loads((SOURCE_DIR / f"{track_id}_heights.json").read_text(encoding="utf-8")))[:, 2]
     height = height_profile(samples, len(centerline), length)
-    return geometry_data(centerline, height, width, runoff, {
+    walls_path = SOURCE_DIR / f"{track_id}_walls.json"
+    walls = json.loads(walls_path.read_text(encoding="utf-8")) if walls_path.exists() else []
+    scale = length / np.sum(np.linalg.norm(np.roll(outline, -1, axis=0) - outline, axis=1))
+    walls = [project(wall, coordinates[0]) * scale for wall in walls]
+    runoffs = runoff_widths(centerline, 0.5 * width, runoff, float(spec["runoff_m"]), walls)  # type: ignore[arg-type]
+    return geometry_data(centerline, height, width, runoffs, {
         "id": track_id,
         "display_name": spec["display_name"],
         "source_note": (
             f"Derived from the public {name} outline in bacinger/f1-circuits (MIT) and "
-            "NASA SRTM heights (public domain); "
+            "NASA SRTM heights (public domain)"
+            f"{', with barriers from OpenStreetMap contributors (ODbL)' if walls else ''}; "
             "smoothed, scaled, widened, and bounded by SYNAPSE."
         ),
         "source_url": "https://github.com/bacinger/f1-circuits",

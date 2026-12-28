@@ -380,7 +380,8 @@ class VectorizedRacingEnv:
         previous_projections = self._projections()
         previous_s = previous_projections.s[active_indices]
         previous_steering = self.state.previous_steering_command[active_indices].copy()
-        previous_off_track = self._edge_statuses().off_track[active_indices]
+        previous_edges = self._edge_statuses()
+        previous_off_track = previous_edges.off_track[active_indices]
 
         terminated = np.zeros(self.n_envs, dtype=bool)
         truncated = np.zeros(self.n_envs, dtype=bool)
@@ -392,7 +393,7 @@ class VectorizedRacingEnv:
                 action_array[active_indices],
                 self.config.car,
                 self.config.dt,
-                previous_off_track,
+                previous_edges.on_grass[active_indices],
                 previous_projections.slope[active_indices],
             )
             for destination, values in zip(self.state.fields, updated_state.fields):

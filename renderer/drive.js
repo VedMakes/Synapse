@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { LIVERIES, buildCar, poseCar } from './car.js';
 import { Keyboard } from './keyboard.js';
-import { carAt, hitsBarrier, isOffTrack, stepCar } from './physics.js';
+import { carAt, cornersOff, hitsBarrier, stepCar } from './physics.js';
 import { Progress, lapTime, lerp, lerpAngle } from './playback.js';
 import { Recorder } from './recorder.js';
 import { Road } from './road.js';
@@ -78,7 +78,7 @@ function restart() {
   const state = placeCar(road, ...track.centerline[0]);
   const progress = new Progress(road);
   progress.update('me', state.x, state.y);
-  drive = { track, road, state, previous: state, progress, laps: 0, lapTicks: 0, last: null, pending: 0, off: false, placed: false };
+  drive = { track, road, state, previous: state, progress, laps: 0, lapTicks: 0, last: null, pending: 0, cornersOff: 0, placed: false };
   keyboard.release();
   recorder.start(track);
   skids.count = 0;
@@ -102,7 +102,7 @@ function tick() {
   drive.previous = state;
   const action = keyboard.action(state, car, dt);
   if (isStandard()) recorder.add(state, action);
-  drive.state = stepCar(state, action, car, dt, drive.off, road.at(state.x, state.y).slope);
+  drive.state = stepCar(state, action, car, dt, drive.cornersOff > 0, road.at(state.x, state.y).slope);
   drive.lapTicks += 1;
   if (hitsBarrier(track, drive.state, car)) {
     notify('Into the wall!');
@@ -112,7 +112,7 @@ function tick() {
     drive.previous = drive.state;
     keyboard.steering = 0;
   }
-  drive.off = isOffTrack(track, drive.state, car);
+  drive.cornersOff = cornersOff(track, drive.state, car);
   leaveSkids();
 
   const laps = Math.floor(drive.progress.update('me', drive.state.x, drive.state.y) / road.length);
@@ -173,7 +173,7 @@ function draw(seconds) {
 
   $('clock').textContent = lapTime(drive.lapTicks * dt);
   $('recorded').textContent = isStandard() ? `Recorded ${lapTime(recorder.ticks * dt)}` : 'Not recording: reset the car first.';
-  $('speed').textContent = `${Math.round(speed * 3.6)} km/h${drive.off ? ', off track' : ''}`;
+  $('speed').textContent = `${Math.round(speed * 3.6)} km/h${drive.cornersOff === 4 ? ', off track' : ''}`;
 }
 
 function showTuning() {

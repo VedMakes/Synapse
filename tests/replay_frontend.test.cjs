@@ -23,7 +23,7 @@ function fixture() {
       barrier_right: [[-5, -5], [45, -5], [45, 35], [-5, 35]],
       s: [0, 40, 70, 110], heading: [0, Math.PI / 2, Math.PI, -Math.PI / 2],
       curvature: [0, 0, 0, 0], half_width_left: [3, 3, 3, 3], half_width_right: [3, 3, 3, 3],
-      L: 140, runoff_width: 2, start_line_s: 0,
+      L: 140, start_line_s: 0,
       meta: { id: "test-loop", display_name: "Test Loop", content_hash: hash }
     },
     frames: Array.from({ length: 4 }, function (_, tick) {

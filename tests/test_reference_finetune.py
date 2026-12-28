@@ -20,7 +20,7 @@ from tests.test_reference_checkpoint import arguments, current_directory
 
 
 ROOT = Path(__file__).resolve().parents[1]
-OVAL = ROOT / "tracks/train/monaco.json"
+TRACK = ROOT / "tracks/train/spa.json"
 
 
 class ReferenceFineTuneTests(unittest.TestCase):
@@ -28,7 +28,7 @@ class ReferenceFineTuneTests(unittest.TestCase):
         source = root / "source"
         source.mkdir()
         config = SimulationConfig.from_file(runner.DEFAULT_CONFIG)
-        track = TrackGeometry.from_file(OVAL)
+        track = TrackGeometry.from_file(TRACK)
         env = VectorizedRacingEnv(track, config, n_envs=1)
         torch.manual_seed(12)
         policy = FixedMLPActorCritic(env.observation_size)
@@ -50,10 +50,10 @@ class ReferenceFineTuneTests(unittest.TestCase):
     def fine_args(self, root: Path, source: Path, **overrides):
         evaluation = root / "public-evaluation"
         evaluation.mkdir(exist_ok=True)
-        link = evaluation / OVAL.name
+        link = evaluation / TRACK.name
         if not link.exists():
-            link.symlink_to(OVAL)
-        return arguments(root / "fine", warm_start=source, fine_tune=True, max_updates=1,
+            link.symlink_to(TRACK)
+        return arguments(root / "fine", tracks=[TRACK], warm_start=source, fine_tune=True, max_updates=1,
                          update_epochs=1, eval_every=1, eval_max_steps=2,
                          eval_track_dir=evaluation, **overrides)
 
@@ -113,7 +113,7 @@ class ReferenceFineTuneTests(unittest.TestCase):
             root = Path(temporary)
             source, _ = self.make_source(root)
             args = self.fine_args(root, source)
-            args.eval_max_steps = 60
+            args.eval_max_steps = 120
             original = runner.PPOTrainer.update
             retained_hashes = {}
 
@@ -124,7 +124,7 @@ class ReferenceFineTuneTests(unittest.TestCase):
                 with torch.no_grad():
                     for parameter in trainer.policy.parameters():
                         parameter.zero_()
-                    trainer.policy.policy_mean.bias.copy_(torch.tensor([4.0, 4.0]))
+                    trainer.policy.policy_mean.bias.copy_(torch.tensor([0.1, 4.0]))
                 return metrics
 
             with patch.object(runner.PPOTrainer, "update", worsen):
@@ -144,8 +144,8 @@ class ReferenceFineTuneTests(unittest.TestCase):
             self.assertNotEqual((best / "policy.pt").read_bytes(), (current / "policy.pt").read_bytes())
             # The same fixed-start probe is deterministic; evaluation cannot
             # mutate the retained normalizer or any training RNG stream.
-            policy, normalizer, _ = runner.load_warm_start(best, VectorizedRacingEnv(TrackGeometry.from_file(OVAL), SimulationConfig.from_file(args.config), n_envs=1))
-            repeat = runner.evaluate_candidate(policy, normalizer, (TrackGeometry.from_file(OVAL),), SimulationConfig.from_file(args.config), 60)
+            policy, normalizer, _ = runner.load_warm_start(best, VectorizedRacingEnv(TrackGeometry.from_file(TRACK), SimulationConfig.from_file(args.config), n_envs=1))
+            repeat = runner.evaluate_candidate(policy, normalizer, (TrackGeometry.from_file(TRACK),), SimulationConfig.from_file(args.config), args.eval_max_steps)
             self.assertEqual(repeat, initial["report"])
 
     def test_selection_priorities_and_ties_exclude_training_reward(self) -> None:

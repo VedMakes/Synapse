@@ -177,7 +177,8 @@ class Projection(NamedTuple):
 class EdgeStatus(NamedTuple):
     """Contact between each car footprint and the track edges."""
 
-    off_track: np.ndarray
+    on_grass: np.ndarray  # At least one corner of the car is beyond the white lines.
+    off_track: np.ndarray  # All four corners are.
     barrier_contact: np.ndarray
     boundary_excess: np.ndarray
 
@@ -300,7 +301,6 @@ class TrackGeometry:
     half_width_right: np.ndarray
     left_boundary: np.ndarray
     right_boundary: np.ndarray
-    runoff_width: float
     barrier_left: np.ndarray
     barrier_right: np.ndarray
     start_line_s: float
@@ -386,7 +386,6 @@ class TrackGeometry:
             "half_width_right",
             "left_boundary",
             "right_boundary",
-            "runoff_width",
             "barrier_left",
             "barrier_right",
             "start_line_s",
@@ -417,7 +416,6 @@ class TrackGeometry:
             barrier_left = cls._array(data["barrier_left"], "barrier_left", 2)
             barrier_right = cls._array(data["barrier_right"], "barrier_right", 2)
             length = cls._scalar(data["L"], "L")
-            runoff_width = cls._scalar(data["runoff_width"], "runoff_width")
             start_line_s = cls._scalar(data["start_line_s"], "start_line_s")
             track = cls(
                 track_id=track_id,
@@ -431,7 +429,6 @@ class TrackGeometry:
                 half_width_right=half_width_right,
                 left_boundary=left_boundary,
                 right_boundary=right_boundary,
-                runoff_width=runoff_width,
                 barrier_left=barrier_left,
                 barrier_right=barrier_right,
                 start_line_s=start_line_s,
@@ -545,8 +542,6 @@ class TrackGeometry:
             raise ValueError("centerline samples must be approximately uniform")
         if np.any(self.half_width_left <= 0) or np.any(self.half_width_right <= 0):
             raise ValueError("track widths must be positive")
-        if not np.isfinite(self.runoff_width) or self.runoff_width <= 0:
-            raise ValueError("runoff_width must be a positive finite number")
         if not np.isfinite(self.start_line_s) or not (0.0 <= self.start_line_s < self.length):
             raise ValueError("start_line_s must be within the lap")
 
@@ -576,12 +571,6 @@ class TrackGeometry:
             raise ValueError("right boundary is inconsistent with half_width_right")
         if np.any(barrier_left_offsets <= left_offsets) or np.any(barrier_right_offsets >= right_offsets):
             raise ValueError("barriers must be outside the corresponding boundaries")
-        runoff_left = barrier_left_offsets - left_offsets
-        runoff_right = -barrier_right_offsets - (-right_offsets)
-        if not np.allclose(runoff_left, self.runoff_width, rtol=0.12, atol=0.10):
-            raise ValueError("left barrier is inconsistent with runoff_width")
-        if not np.allclose(runoff_right, self.runoff_width, rtol=0.12, atol=0.10):
-            raise ValueError("right barrier is inconsistent with runoff_width")
 
         boundary_outer, boundary_inner = self._outer_inner(self.left_boundary, self.right_boundary, "boundaries")
         barrier_outer, barrier_inner = self._outer_inner(self.barrier_left, self.barrier_right, "barriers")
@@ -681,22 +670,17 @@ class TrackGeometry:
         return self._interpolate(s_value, self._grades)[0]
 
     def edge_status(self, position: np.ndarray, heading: Any, car_length: float, car_width: float) -> EdgeStatus:
-        """Classify each car footprint against the track boundary and barrier.
-
-        A footprint that touches no edge lies wholly on one side of all of
-        them, so its center alone decides whether it is between them.
-        """
+        """Find which cars are partly or wholly off the road, and which meet a barrier."""
 
         point = _positions(position, "position")
         heading = _finite(heading, "heading")
         if not (0.0 < car_length < np.inf and 0.0 < car_width < np.inf):
             raise ValueError("car dimensions must be finite and positive")
 
-        def leaves(edges: str) -> np.ndarray:
-            _, touchable = self._segment_map(edges, 0.5 * float(np.hypot(car_length, car_width))).near(point)
-            _, level = self._segment_map(edges, None).near(point)
-            return touchable.touch_rectangle(point, heading, car_length, car_width) | ~level.enclose(point)
+        def between(edges: str, points: np.ndarray) -> np.ndarray:
+            return self._segment_map(edges, None).near(points)[1].enclose(points)
 
+        _, walls = self._segment_map("_barrier_segments", 0.5 * float(np.hypot(car_length, car_width))).near(point)
         forward = 0.5 * car_length * np.stack((np.cos(heading), np.sin(heading)), axis=-1)
         left = 0.5 * car_width * np.stack((-np.sin(heading), np.cos(heading)), axis=-1)
         corners = np.stack(
@@ -705,9 +689,13 @@ class TrackGeometry:
         projection = self.project(corners)
         left_width, right_width = self.width_at_s(projection.s)
         excess = np.maximum(projection.lateral_offset - left_width, -projection.lateral_offset - right_width)
+        outside = ~between("_boundary_segments", corners)
         return EdgeStatus(
-            off_track=leaves("_boundary_segments"),
-            barrier_contact=leaves("_barrier_segments"),
+            on_grass=outside.any(axis=-1),
+            off_track=outside.all(axis=-1),
+            # A footprint that touches no wall lies wholly on one side of them, so its center decides which.
+            barrier_contact=walls.touch_rectangle(point, heading, car_length, car_width)
+            | ~between("_barrier_segments", point),
             boundary_excess=np.maximum(np.max(excess, axis=-1), 0.0),
         )
 

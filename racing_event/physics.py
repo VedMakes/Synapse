@@ -138,7 +138,7 @@ def step_car(
     action: Any,
     config: CarConfig,
     dt: float,
-    off_track: Any = False,
+    on_grass: Any = False,
     slope: Any = (0.0, 0.0),
 ) -> CarState | CarStateBatch:
     """Advance one car, or a batch with one action row per car, by one tick.
@@ -161,8 +161,8 @@ def step_car(
     x, y, heading, forward, sideways, yaw_rate, steering, _, _ = state.fields
     steering_command, pedal = np.clip(action[..., 0], -1.0, 1.0), np.clip(action[..., 1], -1.0, 1.0)
     throttle, brake = np.maximum(0.0, pedal), np.maximum(0.0, -pedal)
-    surface_grip = np.where(off_track, config.runoff_grip_factor, 1.0)
-    surface_drag = np.where(off_track, config.runoff_drag_per_s, 0.0)
+    surface_grip = np.where(on_grass, config.runoff_grip_factor, 1.0)
+    surface_drag = np.where(on_grass, config.runoff_drag_per_s, 0.0)
     slope = np.asarray(slope, dtype=np.float64)
     pull = -GRAVITY_MPS2 / np.sqrt(1.0 + np.sum(slope**2, axis=-1))
     pull_x, pull_y = pull * slope[..., 0], pull * slope[..., 1]

@@ -9235,7 +9235,6 @@
       -1.2482540363457983
     ]
   ],
-  "runoff_width": 5.0,
   "barrier_left": [
     [
       102.0,
@@ -13346,6 +13345,6 @@
     "track_width_m": 10.0,
     "width_ratio": 5.0,
     "minimum_radius_m": 34.31663734837163,
-    "content_hash": "cb38899d50678e6e27625eae431df51c1d9698a422c1e9c9ac94b3c0d255b732"
+    "content_hash": "0b2c664fde327eebf74e5fc5d4f4e6495a57d830d618b49977a6c66c3015265f"
   }
 }

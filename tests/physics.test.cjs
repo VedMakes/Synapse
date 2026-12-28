@@ -8,8 +8,8 @@ test('the browser car drives exactly like the Python car', async () => {
   const { stepCar } = await import('../renderer/physics.js');
   for (const { start, segments, states } of trace.drives) {
     let state = { lateral_velocity: 0, yaw_rate: 0, steering_angle: 0, ...start };
-    segments.forEach(({ ticks, action, off_track: offTrack, slope }, i) => {
-      for (let tick = 0; tick < ticks; tick++) state = stepCar(state, action, trace.car, trace.dt, offTrack, slope);
+    segments.forEach(({ ticks, action, on_grass: onGrass, slope }, i) => {
+      for (let tick = 0; tick < ticks; tick++) state = stepCar(state, action, trace.car, trace.dt, onGrass, slope);
       for (const [name, value] of Object.entries(state)) {
         assert.ok(Math.abs(value - states[i][name]) < 1e-6, `${name} after segment ${i}: ${value} != ${states[i][name]}`);
       }
@@ -30,10 +30,12 @@ test('the browser finds the same place, height and slope on the road as Python',
 });
 
 test('the browser finds the same track edges and barriers as Python', async () => {
-  const { hitsBarrier, isOffTrack } = await import('../renderer/physics.js');
-  assert.equal(new Set(trace.edges.map((edge) => `${edge.off_track} ${edge.barrier}`)).size, 3);
+  const { cornersOff, hitsBarrier } = await import('../renderer/physics.js');
+  assert.equal(new Set(trace.edges.map((edge) => `${edge.on_grass} ${edge.off_track} ${edge.barrier}`)).size, 4);
   for (const edge of trace.edges) {
-    assert.equal(isOffTrack(track, edge, trace.car), edge.off_track);
+    const off = cornersOff(track, edge, trace.car);
+    assert.equal(off > 0, edge.on_grass);
+    assert.equal(off === 4, edge.off_track);
     assert.equal(hitsBarrier(track, edge, trace.car), edge.barrier);
   }
 });

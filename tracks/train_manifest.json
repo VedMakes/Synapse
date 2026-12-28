@@ -18,8 +18,8 @@
   "manifest_version": "1",
   "maps": [
     {
-      "canonical_content_hash": "c9e7cfd08e6f30abac79a9553aa9ba61bc2c06efe23ce83c8056a7b0a46a2a75",
-      "delivered_file_sha256": "c4105ada31f0ce9fc28be50c6f57bd520e15a6c5383c7e944ca5e6d5187f6f85",
+      "canonical_content_hash": "165e68569583329ab279c7b8414f3bd7b559bbe350374f2dd979bbb5e81892bb",
+      "delivered_file_sha256": "2de3adca51ac70018fc8b0c1b47fc7ab564f72ae89d866da5d7ed0545f967f84",
       "display_name": "Monaco",
       "geometry_version": "1.0",
       "map_id": "monaco",
@@ -29,12 +29,12 @@
       "validator": "TrackGeometry.validate"
     },
     {
-      "canonical_content_hash": "33987aee5153b0b396a16c9bb3594feb088c1db63b672314e3786203f203d09c",
-      "delivered_file_sha256": "1c07ba43d6eaeea65c4eebe4c5eaba856846d016d7cde59fbaa7fa4062abb443",
+      "canonical_content_hash": "b1a646141cb320aac0c9d41085a244c486be1096543a33041c4d79246e13bcee",
+      "delivered_file_sha256": "e100c0aba0ab31f183074e6aa0d1f5b2f38b3c6e6809b71ecf37198b1e8e21dd",
       "display_name": "Spa-Francorchamps",
       "geometry_version": "1.0",
       "map_id": "spa",
-      "source_note": "Derived from the public Circuit de Spa-Francorchamps outline in bacinger/f1-circuits (MIT) and NASA SRTM heights (public domain); smoothed, scaled, widened, and bounded by SYNAPSE.",
+      "source_note": "Derived from the public Circuit de Spa-Francorchamps outline in bacinger/f1-circuits (MIT) and NASA SRTM heights (public domain), with barriers from OpenStreetMap contributors (ODbL); smoothed, scaled, widened, and bounded by SYNAPSE.",
       "split": "train",
       "units": "metres",
       "validator": "TrackGeometry.validate"

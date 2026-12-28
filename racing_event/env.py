@@ -156,7 +156,7 @@ class RacingEnv:
         previous_distance = self.distance_since_spawn
         previous_off_track = bool(previous_edge.off_track)
         self.state = step_car(
-            self.state, action_array, self.config.car, self.config.dt, previous_off_track, previous_projection.slope
+            self.state, action_array, self.config.car, self.config.dt, previous_edge.on_grass, previous_projection.slope
         )
         projection, edge = self._locate()
         current_s = float(projection.s)

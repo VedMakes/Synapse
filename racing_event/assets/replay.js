@@ -61,7 +61,7 @@
         requireShape(finite(values[i]), "Track " + name + " must contain finite numbers.");
       }
     }
-    requireShape(finite(track.L) && track.L > 0 && finite(track.runoff_width) && track.runoff_width >= 0 && finite(track.start_line_s), "Invalid track dimensions.");
+    requireShape(finite(track.L) && track.L > 0 && finite(track.start_line_s), "Invalid track dimensions.");
     requireShape(isObject(track.meta) && ["id", "display_name", "content_hash"].every(function (key) { return typeof track.meta[key] === "string"; }), "Missing track metadata.");
     requireShape(Array.isArray(data.frames) && data.frames.length > 0, "Replay must contain at least the initial frame.");
     for (let i = 0; i < data.frames.length; i += 1) {

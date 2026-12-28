@@ -34,7 +34,7 @@ def drive(start: dict[str, float], segments: list[dict[str, Any]], car: CarConfi
     state, states = CarState(**start), []
     for segment in segments:
         for _ in range(segment["ticks"]):
-            state = step_car(state, segment["action"], car, DT, segment["off_track"], segment["slope"])
+            state = step_car(state, segment["action"], car, DT, segment["on_grass"], segment["slope"])
         states.append(asdict(state))
     return states
 
@@ -49,7 +49,7 @@ def record() -> dict[str, Any]:
             {
                 "ticks": int(rng.integers(3, 20)),
                 "action": rng.uniform(-1.2, 1.2, 2).round(3).tolist(),
-                "off_track": bool(rng.random() < 0.25),
+                "on_grass": bool(rng.random() < 0.25),
                 "slope": rng.uniform(-0.2, 0.2, 2).round(3).tolist(),
             }
             for _ in range(12)
@@ -61,8 +61,8 @@ def record() -> dict[str, Any]:
     headings = rng.uniform(-np.pi, np.pi, 80)
     status = track.edge_status(points, headings, car.length_m, car.width_m)
     edges = [
-        {"x": float(x), "y": float(y), "heading": float(heading), "off_track": bool(off), "barrier": bool(hit)}
-        for (x, y), heading, off, hit in zip(points, headings, status.off_track, status.barrier_contact)
+        {"x": float(x), "y": float(y), "heading": float(heading), "on_grass": bool(grass), "off_track": bool(off), "barrier": bool(hit)}
+        for (x, y), heading, grass, off, hit in zip(points, headings, *status[:3])
     ]
     hills = np.round(8.0 * np.sin(np.linspace(0.0, 4.0 * np.pi, len(track.s), endpoint=False)), 3)
     hilly = replace(track, height=hills)

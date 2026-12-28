@@ -80,7 +80,7 @@ def replay_header(
 ) -> dict[str, Any]:
     data = {name: getattr(track, name).tolist() for name in TRACK_ARRAYS}
     data.update({
-        "version": "1.0", "L": track.length, "runoff_width": track.runoff_width,
+        "version": "1.0", "L": track.length,
         "start_line_s": track.start_line_s, "meta": dict(track.meta),
     })
     header = {
@@ -137,7 +137,7 @@ def _validate_header(header: Any) -> None:
     if any(_number(car[key], key) <= 0 for key in car):
         raise ValueError("car dimensions must be positive")
     track = header["track"]
-    expected = set(TRACK_ARRAYS) | {"version", "L", "runoff_width", "start_line_s", "meta"}
+    expected = set(TRACK_ARRAYS) | {"version", "L", "start_line_s", "meta"}
     if not isinstance(track, dict) or set(track) != expected or track["version"] != "1.0":
         raise ValueError("invalid embedded track schema")
     meta = track["meta"]
@@ -157,8 +157,8 @@ def _validate_header(header: Any) -> None:
         if values.shape != shape or values.dtype.kind not in "fi" or not np.all(np.isfinite(values)):
             raise ValueError(f"invalid embedded track array: {key}")
     length = _number(track["L"], "track length")
-    if length <= 0 or _number(track["runoff_width"], "runoff width") <= 0:
-        raise ValueError("track length and runoff must be positive")
+    if length <= 0:
+        raise ValueError("track length must be positive")
     if not 0 <= _number(track["start_line_s"], "start line") < length:
         raise ValueError("invalid start line")
 

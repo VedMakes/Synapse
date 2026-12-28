@@ -388,10 +388,10 @@ const VIEW_RANGE_M = 2000;
  * roads around it, kept just under any road close enough to share a ground cell.
  */
 function landAround(track, road) {
-  const verge = Math.max(...['barrier_left', 'barrier_right'].flatMap((name) => (
-    track[name].map(([x, y], i) => Math.hypot(x - track.centerline[i][0], y - track.centerline[i][1]))
-  )));
-  const near = (verge + Math.SQRT2 * GROUND_CELL_M) ** 2;
+  const near = Float64Array.from(track.centerline, ([x, y], i) => {
+    const verge = Math.max(...[track.barrier_left, track.barrier_right].map((wall) => Math.hypot(wall[i][0] - x, wall[i][1] - y)));
+    return (verge + Math.SQRT2 * GROUND_CELL_M) ** 2;
+  });
   const xs = Float64Array.from(road.points, ([x]) => x);
   const ys = Float64Array.from(road.points, ([, y]) => y);
   const heights = Float64Array.from(road.height);
@@ -406,7 +406,7 @@ function landAround(track, road) {
       const weight = 1 / ((distance + 1) * (distance + 1));
       total += weight * heights[i];
       weights += weight;
-      if (distance < near && heights[i] < lowest) lowest = heights[i];
+      if (distance < near[i] && heights[i] < lowest) lowest = heights[i];
     }
     return Math.min(total / weights, lowest - 0.3);
   };
@@ -471,24 +471,10 @@ export function buildTrackScene(trackData) {
   });
   group.add(buildRibbonMesh(track.left_boundary, track.right_boundary, roadMat, 0.015));
 
-  // 2. Runoff Areas:
-  // Sandy Golden Gravel Traps & F1 Royal Blue Runoff
-  const gravelMat = new THREE.MeshStandardMaterial({
-    color: 0xd9b372,
-    roughness: 0.95,
-    metalness: 0.0,
-    side: THREE.DoubleSide,
-  });
-  const blueRunoffMat = new THREE.MeshStandardMaterial({
-    color: 0x1e3a8a,
-    roughness: 0.75,
-    metalness: 0.1,
-    side: THREE.DoubleSide,
-  });
-
-  // Assign gravel to outer runoff, blue strip to inner runoff
-  group.add(buildRibbonMesh(track.barrier_left, track.left_boundary, blueRunoffMat, 0.008));
-  group.add(buildRibbonMesh(track.right_boundary, track.barrier_right, gravelMat, 0.008));
+  // 2. Runoff: mown grass between the road and the barriers
+  const runoffMat = new THREE.MeshStandardMaterial({ color: 0x6fae45, roughness: 0.95, side: THREE.DoubleSide });
+  group.add(buildRibbonMesh(track.barrier_left, track.left_boundary, runoffMat, 0.008));
+  group.add(buildRibbonMesh(track.right_boundary, track.barrier_right, runoffMat, 0.008));
 
   // 3. Crisp Track Boundary Edge Lines
   group.add(buildEdgeLine(track.left_boundary, 0xffffff, 0.95));

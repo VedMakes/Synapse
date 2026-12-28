@@ -11,6 +11,7 @@ import unittest
 import numpy as np
 
 from racing_event.track import TrackGeometry
+from tools.build_reference_tracks import runoff_widths
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -155,21 +156,37 @@ class TrackGeometryTests(unittest.TestCase):
         left_normal = np.asarray([-np.sin(heading), np.cos(heading)])
 
         boundary = track.half_width_left[0]
-        barrier = boundary + track.runoff_width
+        barrier = np.linalg.norm(track.barrier_left[0] - track.centerline[0])
 
         clear = track.edge_status(point, heading, 4.8, 2.0)
+        self.assertFalse(clear.on_grass)
         self.assertFalse(clear.off_track)
         self.assertFalse(clear.barrier_contact)
 
-        boundary_touch = track.edge_status(point + (boundary - 1.0) * left_normal, heading, 4.8, 2.0)
-        self.assertTrue(boundary_touch.off_track)
-        self.assertFalse(boundary_touch.barrier_contact)
+        two_wheels_out = track.edge_status(point + boundary * left_normal, heading, 4.8, 2.0)
+        self.assertTrue(two_wheels_out.on_grass)
+        self.assertFalse(two_wheels_out.off_track)
+
+        four_wheels_out = track.edge_status(point + (boundary + 1.2) * left_normal, heading, 4.8, 2.0)
+        self.assertTrue(four_wheels_out.off_track)
+        self.assertFalse(four_wheels_out.barrier_contact)
 
         barrier_touch = track.edge_status(point + (barrier - 1.0) * left_normal, heading, 4.8, 2.0)
         self.assertTrue(barrier_touch.barrier_contact)
 
-        fully_outside_barrier = track.edge_status(point + 12.0 * left_normal, heading, 4.8, 2.0)
+        fully_outside_barrier = track.edge_status(point + (barrier + 1.5) * left_normal, heading, 4.8, 2.0)
         self.assertTrue(fully_outside_barrier.barrier_contact)
+
+    def test_barriers_stand_at_real_walls_where_there_is_room(self) -> None:
+        angle = np.linspace(0.0, 2.0 * np.pi, 400, endpoint=False)
+        circle = np.column_stack((np.cos(angle), np.sin(angle)))
+        wall = np.vstack((circle, circle[:1])) * 120.0
+        inner, outer = runoff_widths(circle * 100.0, 7.0, 3.0, 5.0, [wall]).T
+        np.testing.assert_allclose(outer, 13.0, atol=0.1)  # 20 m to the wall, less half the road.
+        np.testing.assert_allclose(inner, 30.0, atol=0.1)  # No wall there: the widest allowed.
+        np.testing.assert_allclose(runoff_widths(circle * 100.0, 7.0, 3.0, 5.0, []), 5.0)
+        tight = runoff_widths(circle * 12.0, 7.0, 3.0, 9.0, [])
+        self.assertLess(tight[:, 0].max(), 5.0)  # The inside barrier stops short of the corner's middle.
 
     def test_batched_queries_match_single_queries(self) -> None:
         rng = np.random.default_rng(4)
@@ -192,8 +209,8 @@ class TrackGeometryTests(unittest.TestCase):
                     for values, value in zip(batch, single, strict=True):
                         np.testing.assert_array_equal(values[index], value)
 
-    def test_edge_touch_agrees_with_dense_outline_sampling(self) -> None:
-        """A footprint is on track exactly when all of its outline is."""
+    def test_barrier_contact_agrees_with_dense_outline_sampling(self) -> None:
+        """A footprint is clear of the barriers exactly when all of its outline is between them."""
 
         rng = np.random.default_rng(9)
         track = TrackGeometry.from_file(FIXTURES[0])
@@ -202,19 +219,19 @@ class TrackGeometryTests(unittest.TestCase):
         outline = np.concatenate([
             np.stack(pair, axis=-1) for pair in ((sides, ends), (sides, -ends), (ends, sides), (-ends, sides))
         ]) * (2.4, 1.0)
-        counts = {"on": 0, "off": 0, "missed": 0}
+        counts = {"clear": 0, "hit": 0, "missed": 0}
         for _ in range(200):
-            position = track.centerline[rng.integers(0, len(track.centerline))] + rng.normal(0.0, 4.0, 2)
+            position = track.centerline[rng.integers(0, len(track.centerline))] + rng.normal(0.0, 6.0, 2)
             heading = rng.uniform(-np.pi, np.pi)
             forward = np.array([np.cos(heading), np.sin(heading)])
             axes = np.stack((forward, (-forward[1], forward[0])))
-            inside = bool(track._boundary_segments.enclose(position + outline @ axes).all())
-            off_track = bool(track.edge_status(position, heading, 4.8, 2.0).off_track)
-            self.assertTrue(inside or off_track)
-            counts["missed" if inside and off_track else "off" if off_track else "on"] += 1
+            inside = bool(track._barrier_segments.enclose(position + outline @ axes).all())
+            hit = bool(track.edge_status(position, heading, 4.8, 2.0).barrier_contact)
+            self.assertTrue(inside or hit)
+            counts["missed" if inside and hit else "hit" if hit else "clear"] += 1
         # Sampling can only miss contacts thinner than its spacing.
         self.assertLess(counts["missed"], 5)
-        self.assertGreater(min(counts["on"], counts["off"]), 20)
+        self.assertGreater(min(counts["clear"], counts["hit"]), 20)
 
 
 if __name__ == "__main__":

@@ -247,7 +247,7 @@ class RolloutCollectorTests(unittest.TestCase):
 
             def reset(self, *args, **kwargs):
                 self.reset_count += 1
-                kwargs.update(spawn_s=0.0, lateral_offset=4.0, initial_speed=0.0, heading_error=0.0)
+                kwargs.update(spawn_s=0.0, lateral_offset=6.5, initial_speed=0.0, heading_error=0.0)
                 return super().reset(*args, **kwargs)
 
         env = RunoffProbe()

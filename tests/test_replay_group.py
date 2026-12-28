@@ -80,7 +80,7 @@ class ReplayGroupTests(unittest.TestCase):
             "config": lambda h: h["engine"].update(config_hash="b" * 64),
             "tick rate": lambda h: h.update(tick_hz=60),
             "track id": lambda h: h["track"]["meta"].update(id="other"),
-            "track content": lambda h: h["track"].update(runoff_width=10.0),
+            "track content": lambda h: h["track"].update(start_line_s=10.0),
             "car": lambda h: h["car"].update(length_m=6.0),
         }
         for name, change in changes.items():

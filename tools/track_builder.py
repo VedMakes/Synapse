@@ -10,7 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 import numpy as np
 
@@ -66,14 +66,16 @@ def _uniform_resample(curve: Callable[[np.ndarray], np.ndarray], count: int = SA
 
 
 def geometry_data(
-    centerline: np.ndarray, height: np.ndarray, track_width: float, runoff_width: float, details: dict[str, object]
+    centerline: np.ndarray, height: np.ndarray, track_width: float, runoff: Any, details: dict[str, object]
 ) -> dict[str, object]:
     """Surround a uniformly sampled, closed centerline with road edges and barriers.
 
-    ``height`` is the height of the road in metres at each centerline point.
+    ``height`` is the height of the road in metres at each centerline point, and
+    ``runoff`` the space between road and barrier: one width, or a (left, right) pair per point.
     """
 
     half_width = track_width / 2.0
+    runoff = np.broadcast_to(runoff, (len(centerline), 2))
     next_points = np.roll(centerline, -1, axis=0)
     previous_points = np.roll(centerline, 1, axis=0)
     segment_vectors = next_points - centerline
@@ -115,9 +117,8 @@ def geometry_data(
         "half_width_right": np.full(len(centerline), half_width).tolist(),
         "left_boundary": (centerline + half_width * normal_left).tolist(),
         "right_boundary": (centerline - half_width * normal_left).tolist(),
-        "runoff_width": runoff_width,
-        "barrier_left": (centerline + (half_width + runoff_width) * normal_left).tolist(),
-        "barrier_right": (centerline - (half_width + runoff_width) * normal_left).tolist(),
+        "barrier_left": (centerline + (half_width + runoff[:, :1]) * normal_left).tolist(),
+        "barrier_right": (centerline - (half_width + runoff[:, 1:]) * normal_left).tolist(),
         "start_line_s": 0.0,
         "meta": meta,
     }
