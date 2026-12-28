@@ -46,15 +46,19 @@ test('shape helpers measure outlines, laps and corners', async () => {
   assert.deepEqual(sharpestCorners(lap, 2, 20), [9, 4]);
 });
 
-test('the tunnel covers the lap from Portier towards the harbour, open to the sea', async () => {
-  const { heightUnderRoof } = await shapes;
+test('the tunnel has its real length and is open to the sea', async () => {
+  const { heightUnderRoof, indexAt } = await shapes;
   const { SURROUNDINGS } = await import('../renderer/surroundings.js');
-  const [tunnel, ...others] = SURROUNDINGS.monaco.tunnels;
+  const { sea, tunnels: [tunnel, ...others] } = SURROUNDINGS.monaco;
   assert.equal(others.length, 0);
-  assert.ok(tunnel.from > 600 && tunnel.to < 1000 && tunnel.to - tunnel.from > 300);
-  assert.equal(tunnel.open, 'barrier_left');
-  assert.equal(heightUnderRoof(16, [tunnel], 800), 5);
-  assert.equal(heightUnderRoof(3.6, [tunnel], 800), 3.6);
-  assert.equal(heightUnderRoof(16, [tunnel], 1500), 16);
+  const { from, to, open } = tunnel;
+  assert.ok(to - from > 300 && to - from < 450);
+  const track = require('../tracks/train/monaco.json');
+  const middle = indexAt(track, (from + to) / 2);
+  const toSea = (side) => Math.min(...sea.map(([x, y]) => Math.hypot(x - track[side][middle][0], y - track[side][middle][1])));
+  assert.ok(toSea(open) < toSea(open === 'barrier_left' ? 'barrier_right' : 'barrier_left'));
+  assert.equal(heightUnderRoof(16, [tunnel], (from + to) / 2), 5);
+  assert.equal(heightUnderRoof(3.6, [tunnel], (from + to) / 2), 3.6);
+  assert.equal(heightUnderRoof(16, [tunnel], to + 500), 16);
   assert.equal(heightUnderRoof(16, [], 800), 16);
 });

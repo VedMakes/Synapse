@@ -11,7 +11,7 @@ import unittest
 import numpy as np
 
 from racing_event.track import TrackGeometry
-from tools.build_reference_tracks import runoff_widths
+from tools.build_reference_tracks import OUTPUT_DIR, REFERENCE_TRACKS, SOURCE_DIR, project, runoff_widths
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -232,6 +232,15 @@ class TrackGeometryTests(unittest.TestCase):
         # Sampling can only miss contacts thinner than its spacing.
         self.assertLess(counts["missed"], 5)
         self.assertGreater(min(counts["clear"], counts["hit"]), 20)
+
+    def test_laps_begin_at_the_real_start_line(self) -> None:
+        for name, spec in REFERENCE_TRACKS.items():
+            with self.subTest(track=name):
+                source = json.loads((SOURCE_DIR / f"{name}.geojson").read_text(encoding="utf-8"))
+                origin = source["features"][0]["geometry"]["coordinates"][0]
+                start = project(spec.get("start", origin), origin)
+                track = TrackGeometry.from_file(OUTPUT_DIR / f"{name}.json")
+                self.assertLess(np.linalg.norm(track.centerline[0] - start), 5.0)
 
 
 if __name__ == "__main__":

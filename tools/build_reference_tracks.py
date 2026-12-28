@@ -3,7 +3,8 @@
 ``tracks/sources`` holds the circuit outlines from ``bacinger/f1-circuits`` and
 ground heights sampled evenly along them from NASA SRTM. Each outline is projected
 into metres, scaled to its published lap length and fitted with a smooth
-centerline whose corners leave room for the road and its runoff. Barriers stand
+centerline whose corners leave room for the road and its runoff. A lap begins where
+the outline does, or at the point on it nearest ``start``. Barriers stand
 where OpenStreetMap has a wall or fence, or at a set distance without that data.
 """
 
@@ -36,7 +37,10 @@ BEND_WEIGHT = 1000.0
 FIT_ROUNDS, FIT_STEPS = 60, 100
 
 REFERENCE_TRACKS: dict[str, dict[str, object]] = {
-    "monaco": {"display_name": "Monaco", "track_width_m": 14.0, "min_runoff_m": 2.0, "runoff_m": 4.0},
+    "monaco": {
+        "display_name": "Monaco", "track_width_m": 14.0, "min_runoff_m": 2.0, "runoff_m": 4.0,
+        "start": [7.4212652, 43.7350269],  # The outline begins by the casino instead.
+    },
     "spa": {"display_name": "Spa-Francorchamps", "track_width_m": 15.0, "min_runoff_m": 5.0, "runoff_m": 5.0},
 }
 
@@ -178,6 +182,9 @@ def build_track(track_id: str) -> dict[str, object]:
     walls = json.loads(walls_path.read_text(encoding="utf-8")) if walls_path.exists() else []
     scale = length / np.sum(np.linalg.norm(np.roll(outline, -1, axis=0) - outline, axis=1))
     walls = [project(wall, coordinates[0]) * scale for wall in walls]
+    start = project(spec.get("start", coordinates[0]), coordinates[0]) * scale  # type: ignore[arg-type]
+    first = np.argmin(np.linalg.norm(centerline - start, axis=1))
+    centerline, height = np.roll(centerline, -first, axis=0), np.roll(height, -first)
     runoffs = runoff_widths(centerline, 0.5 * width, runoff, float(spec["runoff_m"]), walls)  # type: ignore[arg-type]
     return geometry_data(centerline, height, width, runoffs, {
         "id": track_id,
