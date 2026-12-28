@@ -1,6 +1,6 @@
 /* What the driver hears, made in the browser from noise and the engine's loops: there are no sound files. */
 
-import { LOOP_RPMS, REDLINE_RPM, engineLoop } from './engine.js';
+import { LOOP_RPMS, REDLINE_RPM, engineLoop, thumpLoop } from './engine.js';
 import { clamp } from './physics.js';
 import { randomFrom } from './random.js';
 
@@ -29,6 +29,12 @@ export class CarSound {
     const echo = new GainNode(context, { gain: 0 });
     this.echo = echo.gain;
     this.out.connect(echo).connect(new ConvolverNode(context, { buffer: this.echoes() })).connect(limiter);
+
+    const thumps = new AudioBufferSourceNode(context, { buffer: this.buffer([thumpLoop(context.sampleRate)]), loop: true });
+    const thumping = new GainNode(context, { gain: 0 });
+    thumps.connect(thumping).connect(this.out);
+    thumps.start();
+    this.thumps = { rate: thumps.playbackRate, gain: thumping.gain };
 
     const noise = this.buffer([this.noise(2)]);
     const hiss = (type, frequency, Q) => {
@@ -76,7 +82,7 @@ export class CarSound {
   }
 
   /** Follow the car: speeds in m/s, `slide` sideways at the rear wheels, `rough` and `indoors` from 0 to 1. */
-  update({ rpm, load, speed, slide, rough, indoors }) {
+  update({ rpm, load, shiftedUp, speed, slide, rough, indoors }) {
     const set = (param, value) => param.setTargetAtTime(value, this.context.currentTime, SMOOTH_S);
     const shares = blend(rpm);
     const loudness = 0.45 + (0.55 * rpm) / REDLINE_RPM;
@@ -84,6 +90,11 @@ export class CarSound {
       set(loop.rate, rpm / loop.rpm);
       set(loop.gain, loudness * shares[i] * (onThrottle ? Math.sqrt(load) : 0.55 * Math.sqrt(1 - load)));
     }));
+    // The exhaust thumps along under power, and hardest when the driver lifts off at high revs.
+    const revs = rpm / REDLINE_RPM;
+    set(this.thumps.rate, 0.5 + 0.5 * revs);
+    set(this.thumps.gain, revs * (0.65 - 0.35 * load));
+    if (shiftedUp) this.bang(0.45, 0.16);
     const fast = speed / 60;
     const squeal = clamp((Math.abs(slide) - 1.5) / 5, 0, 1);
     // Wind rises in pitch as well as loudness, and never blows quite evenly.
@@ -98,20 +109,25 @@ export class CarSound {
 
   /** Hit a wall at this speed. */
   thud(speed) {
+    this.bang(clamp(speed / 35, 0.2, 0.7), 0.4);
+  }
+
+  /** One deep bang that fades over some seconds. */
+  bang(volume, seconds) {
     const { context } = this;
     const now = context.currentTime;
     const gain = new GainNode(context, { gain: 0 });
-    gain.gain.setValueAtTime(clamp(speed / 35, 0.2, 0.7), now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
+    gain.gain.setValueAtTime(volume, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + seconds);
     gain.connect(this.out);
     const boom = new OscillatorNode(context, { frequency: 110 });
-    boom.frequency.exponentialRampToValueAtTime(35, now + 0.3);
-    const crunch = new AudioBufferSourceNode(context, { buffer: this.buffer([this.noise(0.4, 4)]) });
+    boom.frequency.exponentialRampToValueAtTime(35, now + 0.75 * seconds);
+    const crunch = new AudioBufferSourceNode(context, { buffer: this.buffer([this.noise(1, 4)]) });
     boom.connect(gain);
     crunch.connect(new BiquadFilterNode(context, { type: 'lowpass', frequency: 900 })).connect(gain);
     for (const source of [boom, crunch]) {
       source.start(now);
-      source.stop(now + 0.4);
+      source.stop(now + seconds);
     }
   }
 }

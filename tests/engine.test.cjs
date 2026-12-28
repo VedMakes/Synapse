@@ -32,6 +32,20 @@ test('engine loops sound at the firing rate of a V10 and repeat without a click'
   }
 });
 
+test('the exhaust thumps are bassy and repeat without a click', async () => {
+  const { thumpLoop } = await import('../renderer/engine.js');
+  const samples = thumpLoop(SAMPLE_RATE);
+  const loudest = (from, to) => {
+    let most = 0;
+    for (let frequency = from; frequency < to; frequency += 5) most = Math.max(most, strength(samples, frequency));
+    return most;
+  };
+  assert.ok(loudest(50, 200) > 4 * loudest(600, 750));
+  const steps = samples.map((value, n) => Math.abs(value - samples.at(n - 1)));
+  assert.ok(steps[0] <= Math.max(...steps.slice(1)));
+  assert.ok(samples.every((value) => Math.abs(value) < 1.2));
+});
+
 test('the gearbox goes through every gear without hunting', async () => {
   const { Gearbox, REDLINE_RPM } = await import('../renderer/engine.js');
   const box = new Gearbox();

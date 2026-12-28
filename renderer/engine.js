@@ -19,7 +19,7 @@ export class Gearbox {
     this.blip = 0;
   }
 
-  /** Return the revs, and the load from 0 (coasting) to 1 (full throttle). */
+  /** Return the revs, the load from 0 (coasting) to 1 (full throttle), and whether it just shifted up. */
   update(speed, pedal, seconds) {
     const before = this.gear;
     while (this.gear < GEAR_TOPS_MPS.length && speed > SHIFT_UP * GEAR_TOPS_MPS[this.gear - 1]) this.gear += 1;
@@ -32,7 +32,7 @@ export class Gearbox {
     const throttle = Math.max(0, pedal);
     const clutch = this.gear === 1 ? IDLE_RPM + throttle * (LAUNCH_RPM - IDLE_RPM) : IDLE_RPM;
     const rpm = Math.min(REDLINE_RPM, Math.max(clutch, (REDLINE_RPM * speed) / GEAR_TOPS_MPS[this.gear - 1]));
-    return { rpm, load: this.shifting > 0 ? this.blip : throttle };
+    return { rpm, load: this.shifting > 0 ? this.blip : throttle, shiftedUp: this.gear > before };
   }
 }
 
@@ -91,4 +91,27 @@ export function engineLoop(rpm, onThrottle, sampleRate) {
   const rough = centre(smooth.map((value) => Math.tanh(drive * value)));
   const volume = LOUDNESS / level(rough);
   return rough.map((value) => value * volume);
+}
+
+export const THUMPS_PER_S = 20;
+const THUMP_LOOP_S = 2;
+const THUMP_S = 0.045;
+
+/** Return the exhaust's bassy thumps at the redline, uneven in strength and timing, as samples that repeat without a seam. */
+export function thumpLoop(sampleRate) {
+  const random = randomFrom(5);
+  const length = THUMP_LOOP_S * sampleRate;
+  const thumps = new Float32Array(length);
+  for (let i = 0; i < THUMP_LOOP_S * THUMPS_PER_S; i++) {
+    const start = Math.round(((i + 0.3 * random()) * sampleRate) / THUMPS_PER_S);
+    const strength = 0.45 + 0.55 * random();
+    let phase = 0;
+    for (let n = 0; n < THUMP_S * sampleRate; n++) {
+      const age = n / (THUMP_S * sampleRate);
+      phase += (2 * Math.PI * (70 + 130 * Math.exp(-5 * age))) / sampleRate; // The pitch drops as the gas expands.
+      const crack = 0.35 * (2 * random() - 1) * Math.exp(-25 * age);
+      thumps[(start + n) % length] += strength * (1 - age) * Math.exp(-2 * age) * Math.tanh(2 * Math.sin(phase) + crack);
+    }
+  }
+  return thumps;
 }
