@@ -14,7 +14,7 @@ export const nightfall = { value: 0 };
 
 /**
  * Light an object's surfaces. A material may name its colour in the dark as `userData.night`;
- * where a floodlight reaches, the surface shows its daytime colour again.
+ * where a floodlight reaches, the surface shows its daytime colour again. Whatever it emits, it emits at night.
  */
 export function lightSurfaces(object) {
   object.traverse((node) => {
@@ -41,6 +41,7 @@ export function lightSurfaces(object) {
           .replace('vec4 diffuseColor = vec4( diffuse, opacity );', `
             float flood = nightfall > 0.0 ? floodAt( surfacePoint ) : 0.0;
             vec4 diffuseColor = vec4( mix( diffuse, nightColor, nightfall * ( 1.0 - flood ) ), opacity );`)
+          .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance *= nightfall;')
           .replace('#include <lights_fragment_begin>', `
             ${LIGHTS}
             irradiance += floodColor * flood * ( 0.55 + 0.45 * dot( normal, ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz ) );`);

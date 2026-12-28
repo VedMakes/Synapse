@@ -1,10 +1,11 @@
 /* Where trees stand around a track: loose clumps beside the road, low ones inside the lap, forest behind. No rendering. */
 
 import { randomFrom } from './random.js';
+import { isInside } from './shapes.js';
 
 const SEED = 11;
 const SPACING_M = 9;
-const MARGIN_M = 6; // Between the barriers and the nearest tree.
+const MARGIN_M = 7; // Between the barriers and the nearest tree.
 const FOREST_FROM_M = 45; // Outside the lap, trees close up into forest over this range.
 const FOREST_FULL_M = 90;
 const FOREST_END_M = 260;
@@ -27,15 +28,6 @@ function smoothNoise(random, scale) {
     const [u, v] = [x / scale - c, y / scale - r];
     return (at(c, r) * (1 - u) + at(c + 1, r) * u) * (1 - v) + (at(c, r + 1) * (1 - u) + at(c + 1, r + 1) * u) * v;
   };
-}
-
-function isInside(ring, x, y) {
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const [[ax, ay], [bx, by]] = [ring[i], ring[j]];
-    if (ay > y !== by > y && x < ax + ((bx - ax) * (y - ay)) / (by - ay)) inside = !inside;
-  }
-  return inside;
 }
 
 /** Return the trees that do not hide the road ahead from a driver anywhere on the lap. */
@@ -70,10 +62,11 @@ function clearSightlines(trees, road) {
 }
 
 /**
- * Plant trees around a track, given the land's height at any point and the circles to keep free as `{ x, y, radius }`.
+ * Plant trees around a track, given the land's height at any point, the circles to keep free as `{ x, y, radius }`,
+ * and whether forest surrounds it. Points without land, where `land` returns null, stay bare.
  * Each tree has a place, its `ground` height, `height`, `width`, a `shade` from 0 to 1 and whether it is `near` the road.
  */
-export function plantTrees(track, road, land, taken) {
+export function plantTrees(track, road, land, taken, wooded = true) {
   const random = randomFrom(SEED);
   const clump = smoothNoise(random, CLUMP_M);
   const verges = road.points.map(([x, y], i) => (
@@ -99,12 +92,14 @@ export function plantTrees(track, road, land, taken) {
       }
       if (room < MARGIN_M || room > FOREST_END_M) continue;
       const inside = isInside(line, x, y);
-      const forest = inside ? 0 : Math.min(1, Math.max(0, (room - FOREST_FROM_M) / (FOREST_FULL_M - FOREST_FROM_M)));
+      const forest = inside || !wooded ? 0 : Math.min(1, Math.max(0, (room - FOREST_FROM_M) / (FOREST_FULL_M - FOREST_FROM_M)));
       const open = clump(x, y) > 1 - CLUMP_COVER ? 0.6 : 0.015;
       if (chance > Math.max(open, 0.85 * forest)) continue;
       if (taken.some((spot) => Math.hypot(spot.x - x, spot.y - y) < spot.radius)) continue;
-      const height = inside ? 3 + 3.5 * size : 6 + 5 * size + 5 * forest;
-      trees.push({ x, y, ground: land(x, y), height, width: 1.8 + 0.3 * height, shade, near: room < FOREST_FULL_M });
+      const ground = land(x, y);
+      if (ground === null) continue;
+      const height = inside || !wooded ? 4.5 + 5 * size : 9 + 7.5 * size + 7.5 * forest;
+      trees.push({ x, y, ground, height, width: 2.7 + 0.3 * height, shade, near: room < FOREST_FULL_M });
     }
   }
   return clearSightlines(trees, road);

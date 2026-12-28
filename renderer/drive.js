@@ -53,9 +53,9 @@ function setNight(value) {
   stage.setNight(night);
 }
 
-function toggleTrees() {
-  const trees = scenery.getObjectByName('trees');
-  if (trees) trees.visible = !trees.visible;
+function toggleScenery() {
+  const surroundings = scenery.getObjectByName('scenery');
+  surroundings.visible = !surroundings.visible;
 }
 
 let frames = [];
@@ -214,7 +214,7 @@ addEventListener('keydown', (event) => {
   if (event.target.matches('input, select, button, summary')) return;
   if (event.code === 'KeyR') restart();
   if (event.code === 'KeyN') setNight(!night);
-  if (event.code === 'KeyT') toggleTrees();
+  if (event.code === 'KeyT') toggleScenery();
   if (keyboard.set(event.code, true)) event.preventDefault();
 });
 addEventListener('keyup', (event) => keyboard.set(event.code, false));

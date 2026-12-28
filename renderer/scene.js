@@ -7,15 +7,18 @@ import { buildForest } from './forest.js';
 import { lightSurfaces, nightfall } from './lighting.js';
 import { plantTrees } from './planting.js';
 import { Road } from './road.js';
+import { distanceTo, indexAt, isInside } from './shapes.js';
+import { SURROUNDINGS } from './surroundings.js';
+import { buildHarbour, buildPalms, buildTown, standingBuildings } from './town.js';
+import { beside, buildBanners, buildBrakingSigns, buildGrandstands, buildWallBoards, placeBeside } from './trackside.js';
 
 // Each surface by day and in the dark: blues and violets, so that the warm floodlights stand out against them.
 const PALETTE = {
   grass: [0x3d8b37, 0x17505c],
+  paving: [0xb9ae98, 0x3a3566],
   runoff: [0x6fae45, 0x2b7a78],
   road: [0x363b46, 0x2c2a4a],
   wall: [0xf8fafc, 0x8a7fd0],
-  stand: [0x334155, 0x2a2458],
-  roof: [0xe2e8f0, 0x6d63b8],
 };
 
 function surface(name, settings) {
@@ -142,7 +145,7 @@ function smoothTrack(track, height, steps = 4) {
   const between = (values, end) => values.flatMap((v, i) => (
     Array.from({ length: steps }, (_, k) => THREE.MathUtils.lerp(v, values[i + 1] ?? end, k / steps))
   ));
-  const smooth = { s: between(track.s, track.L), curvature: between(track.curvature, track.curvature[0]) };
+  const smooth = { L: track.L, s: between(track.s, track.L), curvature: between(track.curvature, track.curvature[0]) };
   for (const name of ['centerline', 'left_boundary', 'right_boundary', 'barrier_left', 'barrier_right']) {
     smooth[name] = smoothRing(track[name].map(([x, y], i) => [x, y, height[i]]), steps);
   }
@@ -316,34 +319,10 @@ function buildStartFinishStructure(track) {
 }
 
 const FLOODLIGHT_SPACING_M = 95;
-const WOODED = ['spa'];
 const CLEARING_M = 14; // Around anything built, free of trees.
-
-/** Return the point a given distance outside a barrier, and the direction away from the road there. */
-function beside(track, index, side, distance) {
-  const [x, y] = track[side][index];
-  const [roadX, roadY] = track.centerline[index];
-  const width = Math.hypot(x - roadX, y - roadY);
-  const away = [(x - roadX) / width, (y - roadY) / width];
-  return { x: x + away[0] * distance, y: y + away[1] * distance, away, width };
-}
-
-/**
- * Stand an object of the given radius beside the road, its back to the open land,
- * on the side with more room. Return null where neither side has enough.
- */
-function placeBeside(track, index, gap, radius, land) {
-  const [spot] = ['barrier_left', 'barrier_right'].map((side) => {
-    const place = beside(track, index, side, gap + radius);
-    const nearest = Math.min(...track.centerline.map(([x, y]) => Math.hypot(x - place.x, y - place.y)));
-    return { ...place, room: nearest - place.width - radius };
-  }).sort((a, b) => b.room - a.room);
-  if (spot.room < 0) return null;
-  const object = new THREE.Group();
-  object.position.set(spot.x, land(spot.x, spot.y), -spot.y);
-  object.rotation.y = Math.atan2(spot.away[0], -spot.away[1]);
-  return object;
-}
+const PALM_SPACING_M = 24;
+const SEA_BELOW_ROAD_M = 2.5; // Under the lowest point of the road.
+const HILL_WEIGHT = 30; // A hill's height counts as much as this many road points, which lie that much closer together.
 
 /** Return places for floodlights evenly around the lap, each aimed at the road beside it. */
 function floodlightPlaces(track, land) {
@@ -356,45 +335,27 @@ function floodlightPlaces(track, land) {
   return places.filter(({ foot }) => foot);
 }
 
-/** Build spectator stands facing the road after the start. */
-function buildGrandstands(track, land) {
-  const group = new THREE.Group();
-  const standMat = surface('stand', { roughness: 0.5, metalness: 0.3 });
-  const roofMat = surface('roof', { roughness: 0.3, metalness: 0.5 });
-  const seatMats = [0xe10600, 0x2563eb].map((color) => new THREE.MeshStandardMaterial({ color }));
-  const footing = 3; // Reaches into the ground, so that no side floats on a slope.
-
-  for (const distance of [20, 80, 140]) {
-    const index = track.s.findIndex((s) => s >= distance);
-    if (index < 0) break;
-    const stand = placeBeside(track, index, 4, 9, land);
-    if (stand === null) continue;
-
-    const tier = new THREE.Mesh(new THREE.BoxGeometry(14, 4.5 + footing, 7), standMat);
-    tier.position.y = (4.5 - footing) / 2;
-    tier.receiveShadow = true;
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(15, 0.4, 9), roofMat);
-    roof.position.y = 5.5;
-    for (const part of [tier, roof]) part.castShadow = true;
-    stand.add(tier, roof);
-    for (let row = 0; row < 3; row++) {
-      const seats = new THREE.Mesh(new THREE.BoxGeometry(13.5, 0.3, 1.2), seatMats[row % 2]);
-      seats.position.set(0, 1.5 + row * 0.9, -1.5 + row * 1.5);
-      stand.add(seats);
-    }
-    group.add(stand);
-  }
-  return group;
-}
-
 const GROUND_CELL_M = 8;
 const VIEW_RANGE_M = 2000;
 
+/** Return places for palms along both walls, clear of the buildings and of everything in `taken`. */
+function palmPlaces(track, land, buildings, taken) {
+  const count = Math.round(track.L / PALM_SPACING_M);
+  return Array.from({ length: count }, (_, i) => {
+    const index = indexAt(track, i * PALM_SPACING_M);
+    const place = placeBeside(track, index, 1, 0.6, land, [i % 2 ? 'barrier_left' : 'barrier_right']);
+    return place && { x: place.position.x, y: -place.position.z, ground: place.position.y, height: 7 + (i % 5) * 0.6, turn: i };
+  }).filter((palm) => palm
+    && taken.every(({ x, y, radius }) => Math.hypot(x - palm.x, y - palm.y) > radius)
+    && buildings.every(({ ring }) => distanceTo(ring, palm.x, palm.y) > 1));
+}
+
 /**
- * Return the height of the land at any point: hills that blend the heights of the
- * roads around it, kept just under any road close enough to share a ground cell.
+ * Return the height of the land at any point: hills that blend the heights of the roads and
+ * of the known `hills` around it, kept just under any road close enough to share a ground cell.
+ * Land lies above the sea's level, and the sea bed below it.
  */
-function landAround(track, road) {
+function landAround(track, road, { hills = [], sea }, seaLevel) {
   const near = Float64Array.from(track.centerline, ([x, y], i) => {
     const verge = Math.max(...[track.barrier_left, track.barrier_right].map((wall) => Math.hypot(wall[i][0] - x, wall[i][1] - y)));
     return (verge + Math.SQRT2 * GROUND_CELL_M) ** 2;
@@ -415,12 +376,20 @@ function landAround(track, road) {
       weights += weight;
       if (distance < near[i] && heights[i] < lowest) lowest = heights[i];
     }
-    return Math.min(total / weights, lowest - 0.3);
+    for (const [hillX, hillY, height] of hills) {
+      const distance = (hillX - x) ** 2 + (hillY - y) ** 2;
+      const weight = HILL_WEIGHT / ((distance + 1) * (distance + 1));
+      total += weight * height;
+      weights += weight;
+    }
+    const level = Math.min(total / weights, lowest - 0.3);
+    if (!sea) return level;
+    return isInside(sea, x, y) ? Math.min(level, seaLevel - 3) : Math.max(level, seaLevel + 1);
   };
 }
 
-/** Build the grass: an even grid around the circuit whose outer cells grow towards the horizon. */
-function buildGround(track, land) {
+/** Build the land: an even grid around the circuit whose outer cells grow towards the horizon. */
+function buildGround(track, land, material) {
   const lines = (axis) => {
     const values = track.centerline.map((point) => point[axis]);
     const [low, high] = [Math.min(...values) - 60, Math.max(...values) + 60];
@@ -444,7 +413,7 @@ function buildGround(track, land) {
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
-  const ground = new THREE.Mesh(geometry, surface('grass', { roughness: 0.9, metalness: 0.05 }));
+  const ground = new THREE.Mesh(geometry, material);
   ground.receiveShadow = true;
   return ground;
 }
@@ -466,8 +435,11 @@ export function buildTrackScene(trackData) {
   const track = smoothTrack(trackData, road.height);
   const group = new THREE.Group();
 
-  const land = landAround(trackData, road);
-  group.add(buildGround(trackData, land));
+  const id = trackData.meta?.id;
+  const around = SURROUNDINGS[id] ?? {};
+  const seaLevel = Math.min(...road.height) - SEA_BELOW_ROAD_M;
+  const land = landAround(trackData, road, around, seaLevel);
+  group.add(buildGround(trackData, land, surface(around.sea ? 'paving' : 'grass', { roughness: 0.9, metalness: 0.05 })));
 
   // 1. Asphalt Road Surface (Realistic grey racing tarmac)
   const roadMat = surface('road', {
@@ -499,7 +471,7 @@ export function buildTrackScene(trackData) {
 
   // 5. Clean White/Silver Safety Barrier Walls
   const barrierHeight = 1.35;
-  const base = Math.min(...road.height) - 1;
+  const base = seaLevel - 1;
   group.add(buildBarrierWall(track.barrier_left, base, barrierHeight));
   group.add(buildBarrierWall(track.barrier_right, base, barrierHeight));
 
@@ -515,18 +487,31 @@ export function buildTrackScene(trackData) {
   const lights = floodlightPlaces(trackData, land);
   group.add(buildFloodlights(lights, NIGHT_LAYER));
 
-  // 9. Spectator Grandstands
+  // 9. Grandstands, banners, boards and braking signs
   const stands = buildGrandstands(track, land);
-  group.add(stands);
+  group.add(stands.group, buildBanners(track, trackData.meta?.display_name ?? 'Synapse'), buildWallBoards(track), buildBrakingSigns(track));
 
-  // 10. Trees
-  if (WOODED.includes(trackData.meta?.id)) {
-    const taken = [...lights.map(({ foot }) => foot), start, ...stands.children]
-      .map(({ position }) => ({ x: position.x, y: -position.z, radius: CLEARING_M }));
-    const forest = buildForest(plantTrees(trackData, road, land, taken));
-    forest.name = 'trees';
-    group.add(forest);
+  // 10. The surroundings: buildings, the harbour and trees
+  const scenery = new THREE.Group();
+  scenery.name = 'scenery';
+  const spots = (objects, radius) => objects.map(({ position }) => ({ x: position.x, y: -position.z, radius }));
+  const feet = lights.map(({ foot }) => foot);
+  const buildings = standingBuildings(around.buildings ?? [], [...spots(feet, 2), ...spots(stands.places, 9)]);
+  if (buildings.length) scenery.add(buildTown(buildings, land));
+  if (around.sea) {
+    group.add(buildHarbour(around, seaLevel, VIEW_RANGE_M, NIGHT_LAYER));
+    scenery.add(buildPalms(palmPlaces(trackData, land, buildings, [...spots(feet, 3), ...spots(stands.places, 9)])));
   }
+  if (id in SURROUNDINGS) {
+    const houses = buildings.map(({ ring }) => {
+      const [x, y] = [0, 1].map((axis) => ring.reduce((sum, point) => sum + point[axis], 0) / ring.length);
+      return { x, y, radius: 3 + Math.max(...ring.map((point) => Math.hypot(point[0] - x, point[1] - y))) };
+    });
+    const taken = [...spots([...feet, start, ...stands.places], CLEARING_M), ...houses];
+    const soil = around.sea ? (x, y) => (isInside(around.sea, x, y) ? null : land(x, y)) : land;
+    scenery.add(buildForest(plantTrees(trackData, road, soil, taken, !around.sea)));
+  }
+  group.add(scenery);
 
   return lightSurfaces(group);
 }
