@@ -1,6 +1,7 @@
 /* Blocky clouds drifting over the track, and the shadows they cast. One repeating pattern makes both. */
 
 import * as THREE from 'three';
+import { randomFrom } from './random.js';
 
 const SEED = 7;
 const CELLS = 64; // Along each side of the repeating pattern.
@@ -11,17 +12,6 @@ const HEIGHT_M = 200;
 const THICKNESS_M = 9;
 const DRIFT_MPS = 6;
 const SHADE = 0.55; // Share of the sunlight a cloud blocks.
-
-/** Return a repeatable random number generator (mulberry32). */
-function randomFrom(seed) {
-  let state = seed;
-  return () => {
-    state = (state + 0x6d2b79f5) | 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
-  };
-}
 
 /** Return CELLS x CELLS flags, 1 under cloud, that repeat seamlessly in both directions. */
 function cloudPattern() {

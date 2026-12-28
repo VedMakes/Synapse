@@ -3,7 +3,9 @@
 import * as THREE from 'three';
 import { buildClouds } from './clouds.js';
 import { buildFloodlights } from './floodlights.js';
+import { buildForest } from './forest.js';
 import { lightSurfaces, nightfall } from './lighting.js';
+import { plantTrees } from './planting.js';
 import { Road } from './road.js';
 
 // Each surface by day and in the dark: blues and violets, so that the warm floodlights stand out against them.
@@ -314,6 +316,8 @@ function buildStartFinishStructure(track) {
 }
 
 const FLOODLIGHT_SPACING_M = 95;
+const WOODED = ['spa'];
+const CLEARING_M = 14; // Around anything built, free of trees.
 
 /** Return the point a given distance outside a barrier, and the direction away from the road there. */
 function beside(track, index, side, distance) {
@@ -341,15 +345,15 @@ function placeBeside(track, index, gap, radius, land) {
   return object;
 }
 
-/** Stand floodlights evenly around the lap, each aimed at the road beside it. */
-function buildStadiumLights(track, land) {
+/** Return places for floodlights evenly around the lap, each aimed at the road beside it. */
+function floodlightPlaces(track, land) {
   const count = Math.round(track.L / FLOODLIGHT_SPACING_M);
   const places = Array.from({ length: count }, (_, i) => {
     const index = Math.floor((i * track.centerline.length) / count);
     const [x, y] = track.centerline[index];
     return { foot: placeBeside(track, index, 5, 3, land), target: new THREE.Vector3(x, track.height[index], -y) };
   });
-  return buildFloodlights(places.filter(({ foot }) => foot), NIGHT_LAYER);
+  return places.filter(({ foot }) => foot);
 }
 
 /** Build spectator stands facing the road after the start. */
@@ -508,10 +512,21 @@ export function buildTrackScene(trackData) {
   group.add(start);
 
   // 8. Stadium Perimeter Lights (100% on the outer perimeter)
-  group.add(buildStadiumLights(trackData, land));
+  const lights = floodlightPlaces(trackData, land);
+  group.add(buildFloodlights(lights, NIGHT_LAYER));
 
   // 9. Spectator Grandstands
-  group.add(buildGrandstands(track, land));
+  const stands = buildGrandstands(track, land);
+  group.add(stands);
+
+  // 10. Trees
+  if (WOODED.includes(trackData.meta?.id)) {
+    const taken = [...lights.map(({ foot }) => foot), start, ...stands.children]
+      .map(({ position }) => ({ x: position.x, y: -position.z, radius: CLEARING_M }));
+    const forest = buildForest(plantTrees(trackData, road, land, taken));
+    forest.name = 'trees';
+    group.add(forest);
+  }
 
   return lightSurfaces(group);
 }

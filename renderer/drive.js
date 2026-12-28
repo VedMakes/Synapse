@@ -53,6 +53,21 @@ function setNight(value) {
   stage.setNight(night);
 }
 
+function toggleTrees() {
+  const trees = scenery.getObjectByName('trees');
+  if (trees) trees.visible = !trees.visible;
+}
+
+let frames = [];
+/** Once a second, show how smoothly the page draws. */
+function countFrame(seconds) {
+  frames.push(seconds);
+  const total = frames.reduce((sum, value) => sum + value, 0);
+  if (total < 1) return;
+  $('frames').textContent = `${Math.round(frames.length / total)} fps, slowest frame ${Math.round(Math.max(...frames) * 1000)} ms`;
+  frames = [];
+}
+
 function showLaps() {
   const best = bestLap(drive.track);
   const last = drive.last === null ? '' : `Last ${lapTime(drive.last)}  `;
@@ -199,6 +214,7 @@ addEventListener('keydown', (event) => {
   if (event.target.matches('input, select, button, summary')) return;
   if (event.code === 'KeyR') restart();
   if (event.code === 'KeyN') setNight(!night);
+  if (event.code === 'KeyT') toggleTrees();
   if (keyboard.set(event.code, true)) event.preventDefault();
 });
 addEventListener('keyup', (event) => keyboard.set(event.code, false));
@@ -231,4 +247,7 @@ $('copy').addEventListener('click', async () => {
 setUpTrackPicker($('track'), game.tracks, openTrack);
 showTuning();
 openTrack();
-stage.animate((seconds) => draw(Math.min(seconds, MAX_FRAME_S)));
+stage.animate((seconds) => {
+  countFrame(seconds);
+  draw(Math.min(seconds, MAX_FRAME_S));
+});
