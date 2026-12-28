@@ -75,12 +75,18 @@ export function buildGrandstands(track, land) {
     )),
   ];
   const places = [];
+  const middles = []; // Of each row, where its crowd is heard from.
   for (const { from, bays, sides } of rows) {
+    const row = [];
     for (let bay = 0; bay < bays; bay++) {
       const place = placeBeside(track, indexAt(track, from + bay * BAY_M), 3, BAY_RADIUS_M, land, sides);
       const clear = place && places.every(({ position }) => position.distanceTo(place.position) > BAY_M - 1.5);
-      if (clear) places.push(place);
+      if (!clear) continue;
+      places.push(place);
+      row.push(place.position);
     }
+    const middle = (axis) => row.reduce((sum, position) => sum + position[axis], 0) / row.length;
+    if (row.length) middles.push({ x: middle('x'), y: -middle('z') });
   }
 
   const boxes = Array.from({ length: ROWS }, (_, row) => {
@@ -126,7 +132,7 @@ export function buildGrandstands(track, land) {
     people.castShadow = false;
     group.add(people);
   }
-  return { group, places };
+  return { group, places, middles };
 }
 
 /** Paint words side by side on coloured panels. */

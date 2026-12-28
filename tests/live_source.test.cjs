@@ -12,7 +12,7 @@ function trackRing(length = 4) {
 
 function hello() {
   return {
-    kind: 'synapse.live.hello', schema_version: 1, run_id: 'run-1',
+    kind: 'synapse.live.hello', schema_version: 1, car: { length_m: 4.8, width_m: 2, wheelbase_m: 2.8 }, run_id: 'run-1',
     physics_hz: 30, control_hz: 30,
     track: {
       meta: {},

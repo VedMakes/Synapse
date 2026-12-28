@@ -127,6 +127,9 @@ export function cornersOff(track, { x, y, heading }, car) {
   }).length;
 }
 
+/** How fast the rear wheels move sideways, in m/s. */
+export const rearSlide = (state, car) => state.lateral_velocity - 0.5 * car.wheelbase_m * state.yaw_rate;
+
 export function hitsBarrier(track, state, car) {
   const walls = [track.barrier_left, track.barrier_right];
   return walls.some((wall) => touches(wall, state, car.length_m, car.width_m)) || !isBetween(walls, state.x, state.y);

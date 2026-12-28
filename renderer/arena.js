@@ -3,14 +3,21 @@
 import * as THREE from 'three';
 import { LIVERIES, buildCar, inLane, poseCar } from './car.js';
 import { Chase } from './chase.js';
+import { Gearbox } from './engine.js';
+import { inTunnel } from './hearing.js';
+import { cornersOff, rearSlide } from './physics.js';
 import { Playback, isNight, lapTime } from './playback.js';
 import { buildTrackScene, createStage, disposeScene } from './scene.js';
+import { Speakers } from './sound.js';
+import { SURROUNDINGS } from './surroundings.js';
 
 const MODEL_FILES = ['manifest.json', 'model.onnx', 'training_contract.json'];
+const VOICE_STEP = 0.05; // Between the pitches of two cars' engines, to tell them apart.
 
 const $ = (id) => document.getElementById(id);
 const stage = createStage($('view'));
 const chase = new Chase(stage.camera, 6);
+const speakers = new Speakers();
 
 let socket = null;
 let me = null;
@@ -176,7 +183,9 @@ function beginRace(hello) {
   const playback = new Playback(hello);
   stage.setNight(isNight(playback.hello.run_id));
   const group = new THREE.Group();
-  group.add(buildTrackScene(playback.hello.track));
+  const { track } = playback.hello;
+  const scenery = buildTrackScene(track);
+  group.add(scenery);
   const cars = playback.hello.entrants.map((entrant, index) => {
     const model = buildCar(LIVERIES[index], index + 1);
     group.add(model);
@@ -187,11 +196,14 @@ function beginRace(hello) {
     button.addEventListener('click', () => { race.followed = index; });
     const row = document.createElement('li');
     row.append(button);
-    return { model, button, detail, row };
+    return { model, button, detail, row, gearbox: new Gearbox(), status: 'running' };
   });
   stage.scene.add(group);
   const followed = playback.hello.entrants.findIndex((entrant) => entrant.participant_id === me);
-  race = { playback, group, cars, followed: Math.max(followed, 0) };
+  race = {
+    playback, group, cars, followed: Math.max(followed, 0),
+    stands: scenery.userData.stands, tunnels: SURROUNDINGS[track.meta.id]?.tunnels ?? [],
+  };
   chase.reset();
   render();
 }
@@ -201,8 +213,33 @@ function endRace() {
     stage.scene.remove(race.group);
     disposeScene(race.group);
     race = null;
+    speakers.scape?.silence();
   }
   render();
+}
+
+/** Play the race as heard from the followed car. */
+function playRace(cars, seconds) {
+  const { car: size, track } = race.playback.hello;
+  const heard = cars.map((car, index) => {
+    const { gearbox } = race.cars[index];
+    const speed = car.status === 'running' ? car.speed : 0;
+    const pedal = car.status === 'running' ? car.throttle_brake ?? 0 : 0;
+    const engine = gearbox.update(speed, pedal, seconds);
+    return { ...inLane(car, index, cars.length), speed, engine, voice: 1 + VOICE_STEP * (index - (cars.length - 1) / 2) };
+  });
+  const [car] = heard.splice(race.followed, 1);
+  const running = car.status === 'running';
+  speakers.scape?.update({
+    car: { ...car, slide: running ? rearSlide(car, size) : 0, rough: cornersOff(track, cars[race.followed], size) / 4 },
+    rivals: heard,
+    stands: race.stands,
+    indoors: inTunnel(race.tunnels, race.playback.road.at(car.x, car.y).s),
+  });
+  cars.forEach(({ status, speed }, index) => {
+    if (status === 'dnf_crash' && race.cars[index].status !== status && index === race.followed) speakers.scape?.thud(speed);
+    race.cars[index].status = status;
+  });
 }
 
 function drawRace(seconds) {
@@ -231,8 +268,13 @@ function drawRace(seconds) {
   chase.follow(behind, seconds);
   stage.camera.lookAt(target.position.x, target.position.y + 1.2, target.position.z);
   stage.followSun(target.position);
+  playRace(cars, seconds);
   if (race.playback.finished) endRace();
 }
+
+addEventListener('keydown', ({ code, target }) => {
+  if (code === 'KeyM' && !target.matches('input, select')) notify(speakers.toggle() ? 'Sound off' : 'Sound on');
+});
 
 stage.animate((seconds) => { if (race !== null) drawRace(seconds); });
 

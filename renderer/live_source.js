@@ -92,6 +92,7 @@ export function parseLiveMessage(raw, previous = {}) {
   if (kind === 'synapse.live.hello') {
     if (!Number.isInteger(message.physics_hz) || message.physics_hz < 1) throw new Error('Live physics_hz is invalid');
     if (!Number.isInteger(message.control_hz) || message.control_hz < 1) throw new Error('Live control_hz is invalid');
+    for (const name of ['length_m', 'width_m', 'wheelbase_m']) finite(message.car?.[name], `car.${name}`);
     validateTrack(message.track);
     if (!Array.isArray(message.entrants) || message.entrants.length < 1 || message.entrants.length > 4) {
       throw new Error('Live hello entrants are invalid');

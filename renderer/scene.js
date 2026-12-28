@@ -516,6 +516,7 @@ export function buildTrackScene(geometry) {
 
   // 9. Grandstands, banners, boards and braking signs
   const stands = buildGrandstands(track, land);
+  group.userData.stands = stands.middles;
   group.add(stands.group, buildBanners(track, trackData.meta?.display_name ?? 'Synapse'), buildWallBoards(track), buildBrakingSigns(track));
 
   // 10. The surroundings: buildings, the harbour and trees

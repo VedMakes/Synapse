@@ -4,8 +4,9 @@ import * as THREE from 'three';
 import { LIVERIES, buildCar, poseCar } from './car.js';
 import { Chase } from './chase.js';
 import { Gearbox } from './engine.js';
+import { inTunnel } from './hearing.js';
 import { Keyboard } from './keyboard.js';
-import { carAt, cornersOff, hitsBarrier, stepCar } from './physics.js';
+import { carAt, cornersOff, hitsBarrier, rearSlide, stepCar } from './physics.js';
 import { Progress, lapTime, lerp, lerpAngle } from './playback.js';
 import { Recorder } from './recorder.js';
 import { Road } from './road.js';
@@ -128,7 +129,7 @@ function tick() {
   drive.lapTicks += 1;
   if (hitsBarrier(track, drive.state, car)) {
     notify('Into the wall!');
-    speakers.car?.thud(drive.state.speed);
+    speakers.scape?.thud(drive.state.speed);
     recorder.crash();
     recorder.start(track);
     drive.state = placeCar(road, drive.state.x, drive.state.y);
@@ -148,14 +149,11 @@ function tick() {
   }
 }
 
-/** How fast the rear wheels move sideways, in m/s. */
-const rearSlide = ({ lateral_velocity: sideways, yaw_rate: yawRate }) => sideways - 0.5 * car.wheelbase_m * yawRate;
-
 const placement = new THREE.Object3D();
 function leaveSkids() {
   const { x, y, heading, speed, lateral_velocity: sideways } = drive.state;
   const axle = 0.5 * car.wheelbase_m;
-  if (Math.abs(rearSlide(drive.state)) < SKID_SLIP_MPS) return;
+  if (Math.abs(rearSlide(drive.state, car)) < SKID_SLIP_MPS) return;
   for (const side of [-0.8, 0.8]) {
     placeOnRoad(
       placement, drive.road,
@@ -197,12 +195,18 @@ function draw(seconds) {
   stage.camera.fov = 54 + 0.35 * speed;
   stage.camera.updateProjectionMatrix();
 
-  speakers.car?.update({
-    ...drive.gearbox.update(speed, keyboard.pedal, seconds),
-    speed,
-    slide: rearSlide(b),
-    rough: drive.cornersOff / 4,
-    indoors: Number(drive.tunnels.some(({ from, to }) => s > from && s < to)),
+  speakers.scape?.update({
+    car: {
+      x: model.position.x,
+      y: -model.position.z,
+      heading,
+      speed,
+      engine: drive.gearbox.update(speed, keyboard.pedal, seconds),
+      slide: rearSlide(b, car),
+      rough: drive.cornersOff / 4,
+    },
+    stands: scenery.userData.stands,
+    indoors: inTunnel(drive.tunnels, s),
   });
 
   $('clock').textContent = lapTime(drive.lapTicks * dt);

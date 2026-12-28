@@ -182,7 +182,7 @@ def _hello(
         "action_hold_ticks": options["action_hold_ticks"],
         "profile": options["late_policy"],
         "engine": header["engine"],
-        "car": header["car"],
+        "car": {**header["car"], "wheelbase_m": config.car.wheelbase_m},
         "track": header["track"],
         "entrants": [
             {"participant_id": entrant.participant_id, "label": entrant.display_label}
