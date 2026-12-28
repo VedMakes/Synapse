@@ -17,16 +17,44 @@ test('the browser car drives exactly like the Python car', async () => {
   }
 });
 
-test('the browser finds the same place, height and slope on the road as Python', async () => {
+test('the browser finds the same place and slope on the road as Python', async () => {
   const { Road } = await import('../renderer/road.js');
   const road = new Road({ ...track, height: trace.hills });
   for (const { x, y, ...expected } of trace.places) {
-    const { s, height, slope } = road.at(x, y);
-    [s, height, ...slope].forEach((value, i) => {
-      const wanted = [expected.s, expected.height, ...expected.slope][i];
+    const { s, slope } = road.at(x, y);
+    [s, ...slope].forEach((value, i) => {
+      const wanted = [expected.s, ...expected.slope][i];
       assert.ok(Math.abs(value - wanted) < 1e-6, `${value} != ${wanted} at ${x}, ${y}`);
     });
   }
+});
+
+test('the road is level from side to side, so cars do not hop in bends', async () => {
+  const { Road } = await import('../renderer/road.js');
+  const road = new Road({ ...track, height: trace.hills });
+  road.points.forEach(([x, y], i) => {
+    const [alongX, alongY] = road.directions[i];
+    for (const side of [-4, -2, 0, 2, 4]) {
+      const { height } = road.at(x - side * alongY, y + side * alongX);
+      assert.ok(Math.abs(height - trace.hills[i]) < 1e-6, `${height} != ${trace.hills[i]} at point ${i}, ${side} m across`);
+    }
+  });
+});
+
+test('the chase camera keeps its distance however uneven the frames are', async () => {
+  const { Vector3 } = await import('../renderer/vendor/three.module.min.js');
+  const { Chase } = await import('../renderer/chase.js');
+  const camera = { position: new Vector3() };
+  const chase = new Chase(camera, 9);
+  const [speed, gaps] = [50, []];
+  let x = 0;
+  for (let frame = 0; frame < 200; frame++) {
+    const seconds = frame % 3 ? 1 / 60 : 1 / 25;
+    x += speed * seconds;
+    chase.follow(new Vector3(x, 0, 0), seconds);
+    gaps.push(x - camera.position.x);
+  }
+  for (const gap of gaps.slice(100)) assert.ok(Math.abs(gap - speed / 9) < 1e-6, `${gap}`);
 });
 
 test('the browser finds the same track edges and barriers as Python', async () => {

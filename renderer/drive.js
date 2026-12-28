@@ -2,6 +2,7 @@
 
 import * as THREE from 'three';
 import { LIVERIES, buildCar, poseCar } from './car.js';
+import { Chase } from './chase.js';
 import { Keyboard } from './keyboard.js';
 import { carAt, cornersOff, hitsBarrier, stepCar } from './physics.js';
 import { Progress, lapTime, lerp, lerpAngle } from './playback.js';
@@ -26,7 +27,7 @@ const MAX_FRAME_S = 0.1; // After a pause, carry on instead of catching up.
 
 const $ = (id) => document.getElementById(id);
 const stage = createStage($('view'));
-const clock = new THREE.Clock();
+const chase = new Chase(stage.camera, 9);
 const keyboard = new Keyboard();
 const recorder = new Recorder();
 const model = buildCar(LIVERIES[0], 1);
@@ -78,7 +79,8 @@ function restart() {
   const state = placeCar(road, ...track.centerline[0]);
   const progress = new Progress(road);
   progress.update('me', state.x, state.y);
-  drive = { track, road, state, previous: state, progress, laps: 0, lapTicks: 0, last: null, pending: 0, cornersOff: 0, placed: false };
+  drive = { track, road, state, previous: state, progress, laps: 0, lapTicks: 0, last: null, pending: 0, cornersOff: 0 };
+  chase.reset();
   keyboard.release();
   recorder.start(track);
   skids.count = 0;
@@ -147,7 +149,7 @@ function leaveSkids() {
 }
 
 function draw(seconds) {
-  drive.pending += Math.min(seconds, MAX_FRAME_S);
+  drive.pending += seconds;
   while (drive.pending >= dt) {
     drive.pending -= dt;
     tick();
@@ -160,16 +162,16 @@ function draw(seconds) {
   poseCar(model, { x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), heading, speed, steer }, seconds, drive.road);
 
   // Look where the car is going, so a slide shows the car's side.
-  const travel = heading + 0.6 * Math.atan2(b.lateral_velocity, Math.max(b.speed, 5));
+  const sideways = lerp(a.lateral_velocity, b.lateral_velocity, t);
+  const travel = heading + 0.6 * Math.atan2(sideways, Math.max(speed, 5));
   const [climbX, climbY] = drive.road.at(model.position.x, -model.position.z).slope;
   const climb = climbX * Math.cos(travel) + climbY * Math.sin(travel);
   const behind = new THREE.Vector3(-Math.cos(travel) * 9, 3.6 - 9 * climb, Math.sin(travel) * 9).add(model.position);
-  stage.camera.position.lerp(behind, drive.placed ? 1 - Math.exp(-9 * seconds) : 1);
+  chase.follow(behind, seconds);
   stage.camera.lookAt(model.position.x, model.position.y + 1.3, model.position.z);
   stage.followSun(model.position);
   stage.camera.fov = 54 + 0.35 * speed;
   stage.camera.updateProjectionMatrix();
-  drive.placed = true;
 
   $('clock').textContent = lapTime(drive.lapTicks * dt);
   $('recorded').textContent = isStandard() ? `Recorded ${lapTime(recorder.ticks * dt)}` : 'Not recording: reset the car first.';
@@ -229,7 +231,4 @@ $('copy').addEventListener('click', async () => {
 setUpTrackPicker($('track'), game.tracks, openTrack);
 showTuning();
 openTrack();
-stage.renderer.setAnimationLoop(() => {
-  draw(clock.getDelta());
-  stage.render();
-});
+stage.animate((seconds) => draw(Math.min(seconds, MAX_FRAME_S)));

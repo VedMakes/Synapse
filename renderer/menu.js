@@ -18,7 +18,6 @@ const MAX_FRAME_S = 0.1;
 
 const $ = (id) => document.getElementById(id);
 const stage = createStage($('view'));
-const clock = new THREE.Clock();
 stage.setNight(Math.random() < 0.5);
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 const { tracks } = await (await fetch('game.json')).json();
@@ -65,7 +64,4 @@ setUpTrackPicker($('track'), tracks, openTrack);
 // Coming back with the browser's Back button must show a lap set in the meantime.
 addEventListener('pageshow', ({ persisted }) => { if (persisted) location.reload(); });
 await openTrack();
-stage.renderer.setAnimationLoop(() => {
-  draw(still.matches ? 0 : Math.min(clock.getDelta(), MAX_FRAME_S));
-  stage.render();
-});
+stage.animate((seconds) => draw(still.matches ? 0 : Math.min(seconds, MAX_FRAME_S)));

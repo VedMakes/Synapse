@@ -67,7 +67,7 @@ def record() -> dict[str, Any]:
     hills = np.round(8.0 * np.sin(np.linspace(0.0, 4.0 * np.pi, len(track.s), endpoint=False)), 3)
     hilly = replace(track, height=hills)
     places = [
-        {"x": float(x), "y": float(y), "s": float(s), "height": float(np.interp(s, [*track.s, track.length], [*hills, hills[0]])), "slope": slope.tolist()}
+        {"x": float(x), "y": float(y), "s": float(s), "slope": slope.tolist()}
         for (x, y) in points
         for s, slope in [(hilly.project((x, y)).s, hilly.project((x, y)).slope)]
     ]

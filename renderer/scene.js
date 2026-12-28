@@ -531,6 +531,7 @@ export function placeOnRoad(object, road, x, y, heading) {
 /** Free the GPU memory of everything below a node. */
 export function disposeScene(root) {
   root.traverse((node) => {
+    node.dispose?.(); // Instanced meshes hold their placements themselves.
     node.geometry?.dispose();
     for (const material of [node.material ?? []].flat()) {
       material.map?.dispose();
@@ -619,5 +620,14 @@ export function createStage(canvas) {
     drift(performance.now() / 1000, camera);
     renderer.render(scene, camera);
   };
-  return { scene, camera, renderer, followSun, setNight, render };
+  /** Draw every frame, given the seconds since the last one by the screen's own clock, which is steadier than ours. */
+  const animate = (draw) => {
+    let last = null;
+    renderer.setAnimationLoop((now) => {
+      draw((now - (last ?? now)) / 1000);
+      last = now;
+      render();
+    });
+  };
+  return { scene, camera, renderer, followSun, setNight, render, animate };
 }

@@ -2,6 +2,7 @@
 
 import * as THREE from 'three';
 import { LIVERIES, buildCar, inLane, poseCar } from './car.js';
+import { Chase } from './chase.js';
 import { Playback, isNight, lapTime } from './playback.js';
 import { buildTrackScene, createStage, disposeScene } from './scene.js';
 
@@ -9,7 +10,7 @@ const MODEL_FILES = ['manifest.json', 'model.onnx', 'training_contract.json'];
 
 const $ = (id) => document.getElementById(id);
 const stage = createStage($('view'));
-const clock = new THREE.Clock();
+const chase = new Chase(stage.camera, 6);
 
 let socket = null;
 let me = null;
@@ -190,7 +191,8 @@ function beginRace(hello) {
   });
   stage.scene.add(group);
   const followed = playback.hello.entrants.findIndex((entrant) => entrant.participant_id === me);
-  race = { playback, group, cars, followed: Math.max(followed, 0), placed: false };
+  race = { playback, group, cars, followed: Math.max(followed, 0) };
+  chase.reset();
   render();
 }
 
@@ -226,18 +228,13 @@ function drawRace(seconds) {
 
   const target = race.cars[race.followed].model;
   const behind = new THREE.Vector3(0, 4.2, -11).applyEuler(target.rotation).add(target.position);
-  stage.camera.position.lerp(behind, race.placed ? 1 - Math.exp(-6 * seconds) : 1);
+  chase.follow(behind, seconds);
   stage.camera.lookAt(target.position.x, target.position.y + 1.2, target.position.z);
   stage.followSun(target.position);
-  race.placed = true;
   if (race.playback.finished) endRace();
 }
 
-stage.renderer.setAnimationLoop(() => {
-  const seconds = clock.getDelta();
-  if (race !== null) drawRace(seconds);
-  stage.render();
-});
+stage.animate((seconds) => { if (race !== null) drawRace(seconds); });
 
 $('name').value = localStorage.getItem('synapse-name') ?? '';
 $('code').value = new URLSearchParams(location.search).get('room') ?? '';

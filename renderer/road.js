@@ -1,5 +1,7 @@
 /* Where a point lies on the track: distance along the lap, height and slope. No rendering. */
 
+const MAX_LINES = 8; // How far to look for the lines across the road on either side of a car.
+
 export class Road {
   constructor({ centerline, height = centerline.map(() => 0) }) { // Recordings from before hills are flat.
     const n = centerline.length;
@@ -12,15 +14,34 @@ export class Road {
       this.starts.push(this.length);
       this.length += length;
     }
+    this.directions = [];
     // Climb per metre along x and y at each point.
     this.slopes = centerline.map((_, i) => {
       const before = (i + n - 1) % n;
       const after = (i + 1) % n;
       const dx = centerline[after][0] - centerline[before][0];
       const dy = centerline[after][1] - centerline[before][1];
-      const steepness = (height[after] - height[before]) / (this.lengths[before] + this.lengths[i]) / Math.hypot(dx, dy);
+      const reach = Math.hypot(dx, dy);
+      this.directions.push([dx / reach, dy / reach]);
+      const steepness = (height[after] - height[before]) / (this.lengths[before] + this.lengths[i]) / reach;
       return [dx * steepness, dy * steepness];
     });
+  }
+
+  /**
+   * Return the road's height at (x, y), near a centerline point. The road is level across, so its height
+   * changes evenly from one line across it to the next. The nearest centerline point would jump in bends.
+   */
+  heightNear(index, x, y) {
+    const n = this.points.length;
+    const past = (i) => (x - this.points[i][0]) * this.directions[i][0] + (y - this.points[i][1]) * this.directions[i][1];
+    let from = index;
+    for (let i = 0; i < MAX_LINES && past(from) < 0; i++) from = (from + n - 1) % n;
+    for (let i = 0; i < MAX_LINES && past((from + 1) % n) > 0; i++) from = (from + 1) % n;
+    const next = (from + 1) % n;
+    const behind = Math.max(0, past(from));
+    const ahead = Math.max(0, -past(next));
+    return this.height[from] + (this.height[next] - this.height[from]) * (behind / (behind + ahead || 1));
   }
 
   /** Describe the road at the centerline point nearest to (x, y). */
@@ -47,7 +68,7 @@ export class Road {
       x: between(a[0], b[0]),
       y: between(a[1], b[1]),
       heading: Math.atan2(b[1] - a[1], b[0] - a[0]),
-      height: between(this.height[nearest], this.height[next]),
+      height: this.heightNear(nearest, x, y),
       slope: [0, 1].map((axis) => between(this.slopes[nearest][axis], this.slopes[next][axis])),
     };
   }
