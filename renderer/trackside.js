@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { copies, mergeBoxes, painted } from './boxes.js';
 import { randomFrom } from './random.js';
-import { indexAt, sharpestCorners } from './shapes.js';
+import { indexAt, sharpestCorners, turnTowards } from './shapes.js';
 
 const WALLS = ['barrier_left', 'barrier_right'];
 const CORNERS = 7; // How many of the sharpest corners get stands, boards and braking signs.
@@ -59,7 +59,7 @@ export function placeBeside(track, index, gap, radius, land, sides = WALLS) {
   if (spot.room < -0.1) return null;
   const object = new THREE.Group();
   object.position.set(spot.x, land(spot.x, spot.y), -spot.y);
-  object.rotation.y = Math.atan2(spot.away[0], -spot.away[1]);
+  object.rotation.y = turnTowards(spot.away);
   return object;
 }
 
@@ -173,7 +173,7 @@ export function buildBanners(track, name) {
     const gantry = new THREE.Group();
     gantry.position.set((feet[0].x + feet[1].x) / 2, track.centerline[index][2], -(feet[0].y + feet[1].y) / 2);
     // Turned so that its front faces the cars arriving.
-    gantry.rotation.y = Math.atan2(-(feet[1].y - feet[0].y), feet[1].x - feet[0].x);
+    gantry.rotation.y = turnTowards([feet[1].y - feet[0].y, feet[0].x - feet[1].x]);
     const top = BANNER_CLEARANCE_M + BANNER_HEIGHT_M;
     for (const side of [-1, 1]) {
       const post = new THREE.Mesh(new THREE.BoxGeometry(0.7, top + 4, 0.7), steel);
@@ -262,7 +262,7 @@ export function buildBrakingSigns(track) {
       const [dx, dy] = [0, 1].map((axis) => next[axis] - track.centerline[index][axis]);
       const sign = new THREE.Group();
       sign.position.set(x, track.centerline[index][2], -y);
-      sign.rotation.y = Math.atan2(-dx, dy);
+      sign.rotation.y = turnTowards([-dx, -dy]);
       const board = new THREE.Mesh(new THREE.PlaneGeometry(2, 1.5), face);
       board.position.set(0, 2.5, 0.1);
       const pole = new THREE.Mesh(new THREE.BoxGeometry(0.15, 3.2, 0.15), post);

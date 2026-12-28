@@ -2,7 +2,7 @@
 
 import * as THREE from 'three';
 import { copies, mergeBoxes, painted } from './boxes.js';
-import { indexAt } from './shapes.js';
+import { indexAt, turnTowards } from './shapes.js';
 import { beside } from './trackside.js';
 
 const CEILING_M = 7.5; // Leaves room for the chase cameras.
@@ -73,7 +73,7 @@ export function buildTunnels(track, tunnels) {
     const place = (distance, side, out, height) => {
       const index = indexAt(track, distance);
       const { x, y, away } = beside(track, index, side, out);
-      return { position: [x, track.centerline[index][2] + height, -y], turn: Math.atan2(away[0], -away[1]) };
+      return { position: [x, track.centerline[index][2] + height, -y], turn: turnTowards(away) };
     };
     const { from, to, open } = tunnel;
     const pillar = mergeBoxes([{ size: [1.1, CEILING_M + FOOTING_M, OUTER_M - INNER_M], at: [0, (CEILING_M - FOOTING_M) / 2, 0], color: 0xe8dfcc }]);

@@ -34,12 +34,16 @@ test('the harbour is made of finite points', async () => {
 });
 
 test('shape helpers measure outlines, laps and corners', async () => {
-  const { isInside, distanceTo, indexAt, sharpestCorners } = await shapes;
+  const { isInside, distanceTo, indexAt, sharpestCorners, turnTowards } = await shapes;
   const square = [[0, 0], [10, 0], [10, 10], [0, 10]];
   assert.equal(isInside(square, 5, 5), true);
   assert.equal(isInside(square, 15, 5), false);
   assert.equal(distanceTo(square, 5, 5), 0);
   assert.equal(distanceTo(square, 13, 14), 5);
+  for (const [dx, dy] of [[1, 0], [0, 1], [-0.6, 0.8], [0.6, -0.8]]) {
+    const turn = turnTowards([dx, dy]); // three.js turns +z to (sin, cos) in x and z.
+    assert.ok(Math.abs(Math.sin(turn) - dx) < 1e-9 && Math.abs(Math.cos(turn) + dy) < 1e-9);
+  }
   const lap = { L: 100, centerline: Array(10), s: [0, 10, 20, 30, 40, 50, 60, 70, 80, 90], curvature: [3, 0, 0, 0, -2, 0, 0, 0, 0, 4] };
   assert.equal(indexAt(lap, -5), 9);
   assert.equal(indexAt(lap, 105), 0);

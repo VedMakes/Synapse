@@ -20,6 +20,9 @@ export function distanceTo(ring, x, y) {
   }));
 }
 
+/** Return the turn about the vertical that points an object's front (+z) along a direction on the map, where y is -z. */
+export const turnTowards = ([dx, dy]) => Math.atan2(dx, -dy);
+
 /** Return the sharpest corners as point indices, sharpest first, none within `apart` metres of another. */
 export function sharpestCorners(track, count, apart) {
   const order = track.curvature.map((_, i) => i).sort((a, b) => Math.abs(track.curvature[b]) - Math.abs(track.curvature[a]));
