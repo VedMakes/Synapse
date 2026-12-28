@@ -1059,6 +1059,10 @@ The page runs `renderer/physics.js`, a copy of `racing_event/physics.py`. After 
 intended change to the Python physics, run `tools/record_physics_trace.py` and
 update the copy until `node --test tests/physics.test.cjs` passes.
 
+The house drivers' laps shown behind the main menu are recordings. Record them again
+with `tools/record_house_laps.py` after changing the physics, a circuit or a house
+driver.
+
 ## 13. Optional reference resume and fine-tuning
 
 The reference PPO has a checkpoint-aware command for experiments. This is the

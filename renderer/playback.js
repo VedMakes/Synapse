@@ -9,6 +9,16 @@ export const DELAY_S = 3;
 export const lerp = (a, b, t) => a + (b - a) * t;
 export const lerpAngle = (a, b, t) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * t;
 
+/** Blend two states of one car. */
+export const lerpCar = (a, b, t) => ({
+  ...a,
+  x: lerp(a.x, b.x, t),
+  y: lerp(a.y, b.y, t),
+  heading: lerpAngle(a.heading, b.heading, t),
+  speed: lerp(a.speed, b.speed, t),
+  steer: lerp(a.steer, b.steer, t),
+});
+
 export const lapTime = (seconds) => `${Math.floor(seconds / 60)}:${(seconds % 60).toFixed(2).padStart(5, '0')}`;
 
 /** Distance each car has covered along the road since its first position. */
@@ -67,17 +77,8 @@ export class Playback {
     const [a, b = a] = this.states;
     const span = b.sim_time_s - a.sim_time_s;
     const t = span > 0 ? Math.max(0, (this.time - a.sim_time_s) / span) : 0;
-    return a.cars.map((car, i) => {
-      const next = b.cars[i];
-      return {
-        ...car,
-        x: lerp(car.x, next.x, t),
-        y: lerp(car.y, next.y, t),
-        heading: lerpAngle(car.heading, next.heading, t),
-        speed: lerp(car.speed, next.speed, t),
-        steer: lerp(car.steer, next.steer, t),
-        distance: lerp(car.distance, next.distance, t),
-      };
-    });
+    return a.cars.map((car, i) => ({
+      ...lerpCar(car, b.cars[i], t), distance: lerp(car.distance, b.cars[i].distance, t),
+    }));
   }
 }

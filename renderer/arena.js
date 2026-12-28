@@ -2,10 +2,8 @@
 
 import * as THREE from 'three';
 import { Playback, lapTime } from './playback.js';
-import { buildF1CarModel, buildTrackScene, createStage, disposeScene, poseCar } from './scene.js';
+import { CAR_COLORS, buildF1CarModel, buildTrackScene, createStage, disposeScene, inLane, poseCar } from './scene.js';
 
-const COLORS = ['#ffd23f', '#e4572e', '#2e86ab', '#f4f6f8'];
-const LANE_M = 1.3; // Ghosts share a start position, so draw them side by side.
 const MODEL_FILES = ['manifest.json', 'model.onnx', 'training_contract.json'];
 
 const $ = (id) => document.getElementById(id);
@@ -28,7 +26,7 @@ function element(tag, className, text) {
 
 function swatch(index) {
   const node = element('span', 'swatch', '');
-  node.style.background = COLORS[index];
+  node.style.background = CAR_COLORS[index];
   return node;
 }
 
@@ -177,7 +175,7 @@ function beginRace(hello) {
   const group = new THREE.Group();
   group.add(buildTrackScene(playback.hello.track));
   const cars = playback.hello.entrants.map((entrant, index) => {
-    const model = buildF1CarModel(COLORS[index], '#17130a', String(index + 1));
+    const model = buildF1CarModel(CAR_COLORS[index], '#17130a', String(index + 1));
     group.add(model);
     const button = document.createElement('button');
     const detail = element('span', 'detail', '');
@@ -208,13 +206,8 @@ function drawRace(seconds) {
   if (cars === null) return;
   cars.forEach((car, index) => {
     const { model, detail, button } = race.cars[index];
-    const lane = (index - (cars.length - 1) / 2) * LANE_M;
-    poseCar(model, {
-      ...car,
-      x: car.x - Math.sin(car.heading) * lane,
-      y: car.y + Math.cos(car.heading) * lane,
-      speed: car.status === 'running' ? car.speed : 0,
-    }, seconds, race.playback.road);
+    const speed = car.status === 'running' ? car.speed : 0;
+    poseCar(model, { ...inLane(car, index, cars.length), speed }, seconds, race.playback.road);
     const states = { running: `${Math.round(car.speed * 3.6)} km/h`, finished: 'finished' };
     detail.textContent = states[car.status] ?? 'out';
     button.setAttribute('aria-pressed', String(index === race.followed));

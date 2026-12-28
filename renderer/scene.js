@@ -785,6 +785,15 @@ export function placeOnRoad(object, road, x, y, heading) {
   );
 }
 
+export const CAR_COLORS = ['#ffd23f', '#e4572e', '#2e86ab', '#f4f6f8'];
+const LANE_M = 1.3;
+
+/** Ghosts share one path, so return the state moved sideways to draw car `index` of `count` beside the others. */
+export function inLane(car, index, count) {
+  const lane = (index - (count - 1) / 2) * LANE_M;
+  return { ...car, x: car.x - Math.sin(car.heading) * lane, y: car.y + Math.cos(car.heading) * lane };
+}
+
 /** Place a car model at a simulated position and roll its wheels for the elapsed time. */
 export function poseCar(model, { x, y, heading, speed, steer }, seconds, road) {
   placeOnRoad(model, road, x, y, heading);

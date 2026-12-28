@@ -10,23 +10,29 @@
 <body>
   <canvas id="view" aria-hidden="true"></canvas>
 
-  <main id="menu">
+  <header id="title">
     <h1>SYNAPSE</h1>
     <p>Drive it yourself, or build a driver that does.</p>
+  </header>
+
+  <main id="menu">
     <nav>
       <a class="button primary" href="drive.html">Drive</a>
       <a class="button" href="arena.html">Race online</a>
-      <details>
-        <summary class="button">Train a driver</summary>
-        <p>Training runs on your own computer. Start the workshop from the SYNAPSE folder:</p>
-        <code>.venv/bin/python tools/participant_ui.py</code>
-        <p>Then <a href="http://127.0.0.1:8766/" target="_blank" rel="noopener">open the workshop</a>.</p>
-      </details>
+      <button type="button" popovertarget="training">Train a driver</button>
     </nav>
-    <label for="track">Track</label>
-    <select id="track"></select>
-    <p id="track-facts"></p>
+    <div id="track-choice">
+      <select id="track" aria-label="Track"></select>
+      <p id="track-facts"></p>
+    </div>
   </main>
+
+  <div id="training" class="panel" popover>
+    <h2>Train a driver</h2>
+    <p>Training runs on your own computer. Start the workshop from the SYNAPSE folder:</p>
+    <code>.venv/bin/python tools/participant_ui.py</code>
+    <p>Then <a href="http://127.0.0.1:8766/" target="_blank" rel="noopener">open the workshop</a>.</p>
+  </div>
 
   <script type="importmap">{"imports": {"three": "./vendor/three.module.min.js"}}</script>
   <script type="module" src="menu.js"></script>
