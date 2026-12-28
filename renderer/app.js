@@ -4,16 +4,17 @@
    - Beautiful Daytime Lighting & Azure Sky (No pitch black!)
    - Clear Track Perimeter: All light poles & gantry pillars strictly outside barriers
    - Authentic F1 Circuit Materials: Grey tarmac, gravel traps, green turf, vibrant apex curbs
-   - High-End F1 Car Models with Pearlescent Clearcoat & Pirelli tires
-   - Dynamic Overlap Transparency & Holographic Wireframe Matrix
+   - Toy F1 cars with painted liveries
+   - Overlap Transparency & Glowing Outlines
    - Dynamic 3rd-Person Chase Cameras (Battle, Car A, Car B, Cockpit, Top)
    - Real-Time Broadcast HUD, Incident Alerts, G-Force & Minimap Frustum
    ============================================================ */
 
 import * as THREE from 'three';
+import { buildCar, poseCar } from './car.js';
 import { connectLive, parseLiveMessage } from './live_source.js';
 import { Road } from './road.js';
-import { buildF1CarModel, buildTrackScene, createStage, lerpAngle, placeOnRoad } from './scene.js';
+import { buildTrackScene, createStage, lerpAngle } from './scene.js';
 
 // ============================================================
 // PHASE 1: Data Ingestion & Interpolation Engine
@@ -368,11 +369,9 @@ function loadRaceIntoScene() {
     trackBounds.maxZ = Math.max(trackBounds.maxZ, -p[1]);
   }
 
-  // Build F1 Cars:
-  // Car A: Electric Cyan (#00f0ff) with pure white accents
-  // Car B: Radiant Papaya Solar Orange (#ff5500) with solar gold accents (#ffd166)
-  carModelA = buildF1CarModel(0x00f0ff, 0xffffff, '1');
-  carModelB = buildF1CarModel(0xff5500, 0xffd166, '2');
+  // The panels show car A in cyan and car B in orange.
+  carModelA = buildCar({ body: '#00d5f0', accent: '#ffffff', pattern: 'stripe' }, 1);
+  carModelB = buildCar({ body: '#ff5500', accent: '#ffd166', pattern: 'chevron' }, 2);
   scene.add(carModelA);
   scene.add(carModelB);
 
@@ -440,39 +439,17 @@ function updateCars(timeS, dt) {
     offBz = -Math.sin(rotYB) * sepM;
   }
 
-  // Position root car groups
-  placeOnRoad(carModelA, road, sA.x + offAx, sA.y - offAz, sA.heading);
+  poseCar(carModelA, { ...sA, x: sA.x + offAx, y: sA.y - offAz }, dt, road);
+  poseCar(carModelB, { ...sB, x: sB.x + offBx, y: sB.y - offBz }, dt, road);
 
-  placeOnRoad(carModelB, road, sB.x + offBx, sB.y - offBz, sB.heading);
-
-  // --- 3. Dynamic Overlap Transparency & Glowing Wireframe Matrix ---
+  // --- 3. Dynamic Overlap Transparency & Glowing Outlines ---
   const carDist = carModelA.position.distanceTo(carModelB.position);
   const OVERLAP_THRESHOLD = 2.8;
   const overlapFactor = Math.max(0, Math.min(1, (OVERLAP_THRESHOLD - carDist) / 2.2));
 
-  const targetBodyOpacity = 1.0 - overlapFactor * 0.55;
-  const targetWireOpacity = overlapFactor * 0.95;
-
-  // Car A transparency & wireframe
-  for (const m of carModelA.userData.bodyMaterials) {
-    m.opacity = targetBodyOpacity;
-  }
-  for (const m of carModelA.userData.edgeMaterials) {
-    m.opacity = targetWireOpacity;
-  }
-  for (const m of carModelA.userData.wireMaterials) {
-    m.opacity = targetWireOpacity * 0.35;
-  }
-
-  // Car B transparency & wireframe
-  for (const m of carModelB.userData.bodyMaterials) {
-    m.opacity = targetBodyOpacity;
-  }
-  for (const m of carModelB.userData.edgeMaterials) {
-    m.opacity = targetWireOpacity;
-  }
-  for (const m of carModelB.userData.wireMaterials) {
-    m.opacity = targetWireOpacity * 0.35;
+  for (const { userData } of [carModelA, carModelB]) {
+    for (const material of userData.materials) material.opacity = 1 - overlapFactor * 0.55;
+    userData.outline.opacity = overlapFactor * 0.95;
   }
 
   // Overlap badge in timing tower
@@ -480,23 +457,7 @@ function updateCars(timeS, dt) {
     overlapIndicator.classList.toggle('hidden', overlapFactor <= 0.25);
   }
 
-  // --- 4. Dynamic Visual Dynamics (Wheel steering, spin, chassis pitch/roll) ---
-  const wheelRadius = 0.34;
-
-  for (const w of carModelA.userData.frontWheels) {
-    w.rotation.y = sA.steer * 0.7;
-  }
-  for (const w of carModelA.userData.wheels) {
-    w.rotation.x += (sA.speed / wheelRadius) * dt;
-  }
-
-  for (const w of carModelB.userData.frontWheels) {
-    w.rotation.y = sB.steer * 0.7;
-  }
-  for (const w of carModelB.userData.wheels) {
-    w.rotation.x += (sB.speed / wheelRadius) * dt;
-  }
-
+  // --- 4. Chassis Pitch & Roll ---
   const chassisA = carModelA.userData.chassis;
   chassisA.rotation.z = -sA.yaw_rate * 0.035;
   chassisA.rotation.x = sA.throttle_brake < 0 ? sA.throttle_brake * 0.025 : 0;
@@ -507,8 +468,8 @@ function updateCars(timeS, dt) {
 
   // Pulsing rear rain LED
   const pulseIntensity = (Math.sin(timeS * 14) + 1) * 0.5;
-  carModelA.userData.rainLed.material.color.setRGB(0.5 + pulseIntensity * 0.5, 0, 0.05);
-  carModelB.userData.rainLed.material.color.setRGB(0.5 + pulseIntensity * 0.5, 0, 0.05);
+  carModelA.userData.rainLight.material.color.setRGB(0.5 + pulseIntensity * 0.5, 0, 0.05);
+  carModelB.userData.rainLight.material.color.setRGB(0.5 + pulseIntensity * 0.5, 0, 0.05);
 
   // --- 5. Update Telemetry HUD & G-Force ---
   const speedKmhA = Math.round(sA.speed * 3.6);

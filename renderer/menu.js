@@ -1,11 +1,12 @@
 /* SYNAPSE main menu: pick what to do and where, while the house drivers lap the chosen track. */
 
 import * as THREE from 'three';
+import { LIVERIES, buildCar, inLane, poseCar } from './car.js';
 import { lapAt } from './laps.js';
 import { lapTime, lerpAngle } from './playback.js';
 import { Road } from './road.js';
 import { bestLap, setUpTrackPicker } from './saved.js';
-import { CAR_COLORS, buildF1CarModel, buildTrackScene, createStage, disposeScene, inLane, poseCar } from './scene.js';
+import { buildTrackScene, createStage, disposeScene } from './scene.js';
 
 // High and in line with the car, so walls and hillsides stay out of the way.
 const SHOT_S = 9; // Then it cuts between behind and in front.
@@ -35,7 +36,7 @@ async function openTrack() {
     stage.scene.remove(show.group);
     disposeScene(show.group);
   }
-  const cars = laps.drivers.map((_, index) => buildF1CarModel(CAR_COLORS[index], '#17130a', String(index + 1)));
+  const cars = laps.drivers.map((_, index) => buildCar(LIVERIES[index], index + 1));
   const group = new THREE.Group().add(buildTrackScene(track), ...cars);
   stage.scene.add(group);
   const fastest = laps.drivers.reduce((a, b) => (b.lap_time_s < a.lap_time_s ? b : a));

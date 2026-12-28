@@ -1,8 +1,9 @@
 /* SYNAPSE Arena: lobby and live race view. The page only draws what it receives. */
 
 import * as THREE from 'three';
+import { LIVERIES, buildCar, inLane, poseCar } from './car.js';
 import { Playback, lapTime } from './playback.js';
-import { CAR_COLORS, buildF1CarModel, buildTrackScene, createStage, disposeScene, inLane, poseCar } from './scene.js';
+import { buildTrackScene, createStage, disposeScene } from './scene.js';
 
 const MODEL_FILES = ['manifest.json', 'model.onnx', 'training_contract.json'];
 
@@ -26,7 +27,7 @@ function element(tag, className, text) {
 
 function swatch(index) {
   const node = element('span', 'swatch', '');
-  node.style.background = CAR_COLORS[index];
+  node.style.background = LIVERIES[index].body;
   return node;
 }
 
@@ -175,7 +176,7 @@ function beginRace(hello) {
   const group = new THREE.Group();
   group.add(buildTrackScene(playback.hello.track));
   const cars = playback.hello.entrants.map((entrant, index) => {
-    const model = buildF1CarModel(CAR_COLORS[index], '#17130a', String(index + 1));
+    const model = buildCar(LIVERIES[index], index + 1);
     group.add(model);
     const button = document.createElement('button');
     const detail = element('span', 'detail', '');

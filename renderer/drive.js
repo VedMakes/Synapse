@@ -1,13 +1,14 @@
 /* SYNAPSE test drive: one car on the keyboard, simulated in this page. */
 
 import * as THREE from 'three';
+import { LIVERIES, buildCar, poseCar } from './car.js';
 import { Keyboard } from './keyboard.js';
 import { carAt, hitsBarrier, isOffTrack, stepCar } from './physics.js';
 import { Progress, lapTime, lerp, lerpAngle } from './playback.js';
 import { Recorder } from './recorder.js';
 import { Road } from './road.js';
 import { bestLap, saveLap, setUpTrackPicker } from './saved.js';
-import { buildF1CarModel, buildTrackScene, createStage, disposeScene, placeOnRoad, poseCar } from './scene.js';
+import { buildTrackScene, createStage, disposeScene, placeOnRoad } from './scene.js';
 
 const TUNABLE = {
   max_accel_mps2: ['Acceleration', 4, 24],
@@ -28,7 +29,7 @@ const stage = createStage($('view'));
 const clock = new THREE.Clock();
 const keyboard = new Keyboard();
 const recorder = new Recorder();
-const model = buildF1CarModel('#ffd23f', '#17130a', '1');
+const model = buildCar(LIVERIES[0], 1);
 const skids = new THREE.InstancedMesh(
   new THREE.PlaneGeometry(0.3, 0.9).rotateX(-Math.PI / 2),
   new THREE.MeshBasicMaterial({ color: 0x111111, transparent: true, opacity: 0.45, depthWrite: false }),
