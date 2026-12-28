@@ -2,7 +2,7 @@
 
 import * as THREE from 'three';
 import { shadeWithClouds } from './clouds.js';
-import { placeOnRoad } from './scene.js';
+import { NIGHT_LAYER, placeOnRoad } from './scene.js';
 
 const LENGTH_M = 4.8;
 const WIDTH_M = 2;
@@ -26,12 +26,12 @@ const PATTERNS = {
   },
 };
 
-/** One livery per starting place. */
+/** One livery per starting place. `glow` lights the road at night and marks the car in lists. */
 export const LIVERIES = [
-  { body: '#ffc91f', accent: '#1f2f6b', pattern: 'stripe' },
-  { body: '#e8452c', accent: '#fff3dc', pattern: 'split' },
-  { body: '#1f7fd1', accent: '#c8f135', pattern: 'chevron' },
-  { body: '#f4f6f8', accent: '#d6247f', pattern: 'bands' },
+  { body: '#ffc91f', accent: '#1f2f6b', glow: '#ffb700', pattern: 'stripe' },
+  { body: '#e8452c', accent: '#fff3dc', glow: '#ff2a12', pattern: 'split' },
+  { body: '#1f7fd1', accent: '#c8f135', glow: '#1590ff', pattern: 'chevron' },
+  { body: '#f4f6f8', accent: '#d6247f', glow: '#ff2ba6', pattern: 'bands' },
 ];
 
 function polygon(ctx, points) {
@@ -135,6 +135,25 @@ function bodyShapes() {
   };
 }
 
+/** Coloured light spilling out from under a car, drawn on the road: far cheaper than a real light per car. */
+function buildUnderglow(color) {
+  const canvas = Object.assign(document.createElement('canvas'), { width: 128, height: 128 });
+  const ctx = canvas.getContext('2d');
+  const fade = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+  for (const [stop, alpha] of [[0, 1], [0.45, 0.9], [0.7, 0.3], [1, 0]]) fade.addColorStop(stop, `rgba(255, 255, 255, ${alpha})`);
+  ctx.fillStyle = fade;
+  ctx.fillRect(0, 0, 128, 128);
+  const glow = new THREE.Mesh(
+    new THREE.PlaneGeometry(WIDTH_M * 2.4, LENGTH_M * 1.6).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({
+      color, map: new THREE.CanvasTexture(canvas), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
+    }),
+  );
+  glow.position.y = 0.06;
+  glow.layers.set(NIGHT_LAYER);
+  return glow;
+}
+
 /** Build a car with its nose along +z. Its `userData` holds the parts that viewers animate. */
 export function buildCar(livery, number) {
   const matte = (settings) => new THREE.MeshStandardMaterial({ roughness: 0.6, flatShading: true, transparent: true, ...settings });
@@ -161,7 +180,7 @@ export function buildCar(livery, number) {
   const rainLight = new THREE.Mesh(box(0, 0.4, -1.82, 0.2, 0.14, 0.06), new THREE.MeshBasicMaterial({ color: 0xff0033 }));
   chassis.add(rainLight);
 
-  const car = new THREE.Group().add(chassis);
+  const car = new THREE.Group().add(chassis, buildUnderglow(livery.glow));
   const wheels = [];
   const frontWheels = [];
   for (const [z, width] of [[AXLE_M, 0.4], [-AXLE_M, 0.5]]) {

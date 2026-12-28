@@ -19,6 +19,7 @@ const MAX_FRAME_S = 0.1;
 const $ = (id) => document.getElementById(id);
 const stage = createStage($('view'));
 const clock = new THREE.Clock();
+stage.setNight(Math.random() < 0.5);
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 const { tracks } = await (await fetch('game.json')).json();
 let show = null;

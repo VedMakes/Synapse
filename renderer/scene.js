@@ -551,12 +551,20 @@ export function disposeScene(root) {
   });
 }
 
+// The sun doubles as the moon, so both cast the same shadows.
+const SKIES = {
+  day: { haze: 0x86c4f0, cloud: 0xffffff, sun: [0xfff8ee, 3.2], bounce: [0x7dd3fc, 1.4], fill: [0xdbeafe, 0.9] },
+  night: { haze: 0x131f45, cloud: 0x35467a, sun: [0xc4d2ff, 1.5], bounce: [0x9db4f0, 1.1], fill: [0xb9c8f2, 1.0] },
+};
+/** Objects on this layer are drawn only at night. */
+export const NIGHT_LAYER = 1;
+
 export function createStage(canvas) {
   const scene = new THREE.Scene();
 
   // The haze has the colour of the sky and is almost solid at the camera's range, so nothing ends abruptly.
-  scene.background = new THREE.Color(0x86c4f0);
-  scene.fog = new THREE.FogExp2(0x86c4f0, 2 / VIEW_RANGE_M);
+  scene.background = new THREE.Color();
+  scene.fog = new THREE.FogExp2(0, 2 / VIEW_RANGE_M);
 
   const camera = new THREE.PerspectiveCamera(54, window.innerWidth / window.innerHeight, 0.4, VIEW_RANGE_M);
   camera.position.set(0, 60, 0);
@@ -569,9 +577,8 @@ export function createStage(canvas) {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.15;
 
-  // High-intensity warm sunlight
   const sunOffset = new THREE.Vector3(140, 220, 100);
-  const sun = new THREE.DirectionalLight(0xfff8ee, 3.2);
+  const sun = new THREE.DirectionalLight();
   sun.castShadow = true;
   sun.shadow.mapSize.width = 2048;
   sun.shadow.mapSize.height = 2048;
@@ -593,13 +600,26 @@ export function createStage(canvas) {
   const { clouds, drift } = buildClouds(sunOffset, VIEW_RANGE_M);
   scene.add(clouds);
 
-  // Hemisphere Light (Sky blue above, warm green grass bounce below)
-  const hemi = new THREE.HemisphereLight(0x7dd3fc, 0x55aa44, 1.4);
+  // The sky's light from above and the grass's from below
+  const hemi = new THREE.HemisphereLight(0xffffff, 0x55aa44);
   scene.add(hemi);
 
-  // Ambient daylight fill
-  const ambient = new THREE.AmbientLight(0xdbeafe, 0.9);
+  const ambient = new THREE.AmbientLight();
   scene.add(ambient);
+
+  const setNight = (night) => {
+    const sky = SKIES[night ? 'night' : 'day'];
+    scene.background.set(sky.haze);
+    scene.fog.color.set(sky.haze);
+    clouds.material.color.set(sky.cloud);
+    for (const [light, [color, intensity]] of [[sun, sky.sun], [hemi, sky.bounce], [ambient, sky.fill]]) {
+      light.color.set(color);
+      light.intensity = intensity;
+    }
+    if (night) camera.layers.enable(NIGHT_LAYER);
+    else camera.layers.disable(NIGHT_LAYER);
+  };
+  setNight(false);
 
   window.addEventListener('resize', () => {
     camera.aspect = window.innerWidth / window.innerHeight;
@@ -610,5 +630,5 @@ export function createStage(canvas) {
     drift(performance.now() / 1000, camera);
     renderer.render(scene, camera);
   };
-  return { scene, camera, renderer, followSun, render };
+  return { scene, camera, renderer, followSun, setNight, render };
 }

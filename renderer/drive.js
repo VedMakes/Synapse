@@ -45,6 +45,12 @@ let car = { ...game.config.car };
 const isStandard = () => Object.keys(TUNABLE).every((key) => car[key] === game.config.car[key]);
 let drive = null;
 let scenery = null;
+let night = false;
+
+function setNight(value) {
+  night = value;
+  stage.setNight(night);
+}
 
 function showLaps() {
   const best = bestLap(drive.track);
@@ -87,6 +93,7 @@ function openTrack() {
   }
   scenery = buildTrackScene(game.tracks[$('track').value]);
   stage.scene.add(scenery);
+  setNight(Math.random() < 0.5);
   restart();
 }
 
@@ -189,6 +196,7 @@ function showTuning() {
 addEventListener('keydown', (event) => {
   if (event.target.matches('input, select, button, summary')) return;
   if (event.code === 'KeyR') restart();
+  if (event.code === 'KeyN') setNight(!night);
   if (keyboard.set(event.code, true)) event.preventDefault();
 });
 addEventListener('keyup', (event) => keyboard.set(event.code, false));

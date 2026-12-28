@@ -38,6 +38,12 @@ export class Progress {
   }
 }
 
+/** Half of all races run at night. The run's id decides, so everyone watching sees the same sky. */
+export function isNight(runId) {
+  const sum = [...runId].reduce((total, character) => total + character.charCodeAt(0), 0);
+  return sum % 2 === 1;
+}
+
 export class Playback {
   constructor(hello) {
     this.cursor = parseLiveMessage(hello);

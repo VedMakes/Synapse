@@ -2,7 +2,7 @@
 
 import * as THREE from 'three';
 import { LIVERIES, buildCar, inLane, poseCar } from './car.js';
-import { Playback, lapTime } from './playback.js';
+import { Playback, isNight, lapTime } from './playback.js';
 import { buildTrackScene, createStage, disposeScene } from './scene.js';
 
 const MODEL_FILES = ['manifest.json', 'model.onnx', 'training_contract.json'];
@@ -27,7 +27,7 @@ function element(tag, className, text) {
 
 function swatch(index) {
   const node = element('span', 'swatch', '');
-  node.style.background = LIVERIES[index].body;
+  node.style.background = LIVERIES[index].glow;
   return node;
 }
 
@@ -173,6 +173,7 @@ $('start').addEventListener('click', () => send({ type: 'start' }));
 function beginRace(hello) {
   endRace();
   const playback = new Playback(hello);
+  stage.setNight(isNight(playback.hello.run_id));
   const group = new THREE.Group();
   group.add(buildTrackScene(playback.hello.track));
   const cars = playback.hello.entrants.map((entrant, index) => {

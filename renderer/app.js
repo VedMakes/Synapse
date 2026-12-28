@@ -370,8 +370,8 @@ function loadRaceIntoScene() {
   }
 
   // The panels show car A in cyan and car B in orange.
-  carModelA = buildCar({ body: '#00d5f0', accent: '#ffffff', pattern: 'stripe' }, 1);
-  carModelB = buildCar({ body: '#ff5500', accent: '#ffd166', pattern: 'chevron' }, 2);
+  carModelA = buildCar({ body: '#00d5f0', accent: '#ffffff', glow: '#00d5f0', pattern: 'stripe' }, 1);
+  carModelB = buildCar({ body: '#ff5500', accent: '#ffd166', glow: '#ff5500', pattern: 'chevron' }, 2);
   scene.add(carModelA);
   scene.add(carModelB);
 
