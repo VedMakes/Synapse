@@ -35,11 +35,7 @@ class TrackGeometryTests(unittest.TestCase):
         return path
 
     def test_fixture_round_trip_and_hashes(self) -> None:
-        self.assertEqual(len(FIXTURES), 2)
-        self.assertEqual(
-            {path.stem for path in FIXTURES},
-            {"monaco", "spa"},
-        )
+        self.assertEqual({path.stem for path in FIXTURES}, set(REFERENCE_TRACKS))
         for path in FIXTURES:
             track = TrackGeometry.from_file(path)
             self.assertEqual(track.content_hash, track.meta["content_hash"])
@@ -213,25 +209,28 @@ class TrackGeometryTests(unittest.TestCase):
         """A footprint is clear of the barriers exactly when all of its outline is between them."""
 
         rng = np.random.default_rng(9)
-        track = TrackGeometry.from_file(FIXTURES[0])
         sides = np.linspace(-1.0, 1.0, 41)
         ends = np.ones_like(sides)
         outline = np.concatenate([
             np.stack(pair, axis=-1) for pair in ((sides, ends), (sides, -ends), (ends, sides), (-ends, sides))
         ]) * (2.4, 1.0)
-        counts = {"clear": 0, "hit": 0, "missed": 0}
-        for _ in range(200):
-            position = track.centerline[rng.integers(0, len(track.centerline))] + rng.normal(0.0, 6.0, 2)
-            heading = rng.uniform(-np.pi, np.pi)
-            forward = np.array([np.cos(heading), np.sin(heading)])
-            axes = np.stack((forward, (-forward[1], forward[0])))
-            inside = bool(track._barrier_segments.enclose(position + outline @ axes).all())
-            hit = bool(track.edge_status(position, heading, 4.8, 2.0).barrier_contact)
-            self.assertTrue(inside or hit)
-            counts["missed" if inside and hit else "hit" if hit else "clear"] += 1
-        # Sampling can only miss contacts thinner than its spacing.
-        self.assertLess(counts["missed"], 5)
-        self.assertGreater(min(counts["clear"], counts["hit"]), 20)
+        for path in FIXTURES:
+            with self.subTest(track=path.stem):
+                track = TrackGeometry.from_file(path)
+                walls = np.concatenate((track.barrier_left, track.barrier_right))
+                counts = {"clear": 0, "hit": 0, "missed": 0}
+                for _ in range(200):
+                    position = walls[rng.integers(0, len(walls))] + rng.normal(0.0, 3.0, 2)
+                    heading = rng.uniform(-np.pi, np.pi)
+                    forward = np.array([np.cos(heading), np.sin(heading)])
+                    axes = np.stack((forward, (-forward[1], forward[0])))
+                    inside = bool(track._barrier_segments.enclose(position + outline @ axes).all())
+                    hit = bool(track.edge_status(position, heading, 4.8, 2.0).barrier_contact)
+                    self.assertTrue(inside or hit)
+                    counts["missed" if inside and hit else "hit" if hit else "clear"] += 1
+                # Sampling can only miss contacts thinner than its spacing.
+                self.assertLess(counts["missed"], 5)
+                self.assertGreater(min(counts["clear"], counts["hit"]), 20)
 
     def test_laps_begin_at_the_real_start_line(self) -> None:
         for name, spec in REFERENCE_TRACKS.items():

@@ -31,7 +31,7 @@
     <rect x="441" y="390" width="318" height="190" rx="16" fill="#172640" stroke="#4c78a8" stroke-width="2"/>
     <text x="467" y="432" fill="#ffcc66" font-family="sans-serif" font-size="20" font-weight="700">2 · Public maps</text>
     <text x="467" y="464" fill="#e9eefb" font-family="monospace" font-size="16">tracks/train/</text>
-    <text x="467" y="491" fill="#e9eefb" font-family="monospace" font-size="16">  monaco.json</text>
+    <text x="467" y="491" fill="#e9eefb" font-family="monospace" font-size="16">  bahrain.json, monaco.json</text>
     <text x="467" y="518" fill="#e9eefb" font-family="monospace" font-size="16">  spa.json</text>
     <text x="467" y="552" fill="#a9b8d4" font-family="sans-serif" font-size="15">The launcher reads every JSON map here.</text>
   </g>

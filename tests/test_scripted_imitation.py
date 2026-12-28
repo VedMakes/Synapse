@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 from racing_event.observation import TrainingContract
+from tools.build_reference_tracks import REFERENCE_TRACKS
 from tools.train_scripted_imitation import train
 
 
@@ -26,12 +27,12 @@ class ScriptedImitationTests(unittest.TestCase):
                 "steps": 4,
                 "seed": 17,
             })())
-            self.assertEqual(report["samples"], 32)
+            self.assertEqual(report["samples"], 2 * 2 * 4 * len(REFERENCE_TRACKS))  # Rounds, cars and steps on each track.
             self.assertTrue((output / "policy.pt").exists())
             self.assertTrue((output / "policy.json").exists())
             contract, normalizer = TrainingContract.load(output / "training_contract.json")
         self.assertIsNone(normalizer)
-        self.assertEqual(contract.track_ids, ("monaco", "spa"))
+        self.assertEqual(contract.track_ids, tuple(sorted(REFERENCE_TRACKS)))
 
 
 if __name__ == "__main__":

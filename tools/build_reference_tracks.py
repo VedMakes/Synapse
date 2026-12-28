@@ -1,4 +1,4 @@
-"""Build the public Monaco and Spa tracks from their source outlines.
+"""Build the public tracks from their source outlines.
 
 ``tracks/sources`` holds the circuit outlines from ``bacinger/f1-circuits`` and
 ground heights sampled evenly along them from NASA SRTM. Each outline is projected
@@ -42,6 +42,10 @@ REFERENCE_TRACKS: dict[str, dict[str, object]] = {
         "start": [7.4212652, 43.7350269],  # The outline begins by the casino instead.
     },
     "spa": {"display_name": "Spa-Francorchamps", "track_width_m": 15.0, "min_runoff_m": 5.0, "runoff_m": 5.0},
+    "bahrain": {
+        "display_name": "Bahrain", "track_width_m": 15.0, "min_runoff_m": 5.0, "runoff_m": 5.0,
+        "start": [50.5106034, 26.0338439],  # The outline begins at the finish line, about 230 m before the grid.
+    },
 }
 
 

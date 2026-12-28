@@ -1435,7 +1435,7 @@ PAGE = r'''<!doctype html>
           <div class="contract-item"><strong>2 bounded actions</strong><span>Steering and signed throttle / brake in [-1, 1].</span></div>
           <div class="contract-item"><strong>UI reward function</strong><span>All ten published signals are editable as static weights, including one-time rewards for 16 progress zones.</span></div>
           <div class="contract-item"><strong>UI sensor layout</strong><span>Ray count and angles are part of the observation/config identity; changing them requires a new compatible run.</span></div>
-          <div class="contract-item"><strong>SYNAPSE public maps: 2</strong><span>Monaco and Spa development layouts. Final event maps are not here.</span></div>
+          <div class="contract-item"><strong>SYNAPSE public maps</strong><span>Bahrain, Monaco and Spa development layouts. Final event maps are not here.</span></div>
           <div class="watch">
             <p id="watch-hint" class="hint">Watch this training run's best saved drive. Available once its first background evaluation finishes.</p>
             <button id="watch" disabled aria-describedby="watch-hint watch-error">Play best replay</button>
@@ -1513,8 +1513,8 @@ PAGE = r'''<!doctype html>
          </div>
        </section>
        <section class="panel race-panel">
-         <div class="panel-head"><h2>06 · Experiment runs</h2><span class="status-chip">compare both maps</span></div>
-         <div class="section"><p class="subcopy">Saved runs are local experiment evidence. Compare Monaco and Spa before keeping a reward or architecture change.</p><div id="runs-table" class="log" role="region" aria-label="Saved experiment runs">No saved runs yet.</div></div>
+         <div class="panel-head"><h2>06 · Experiment runs</h2><span class="status-chip">compare every map</span></div>
+         <div class="section"><p class="subcopy">Saved runs are local experiment evidence. Compare every map before keeping a reward or architecture change.</p><div id="runs-table" class="log" role="region" aria-label="Saved experiment runs">No saved runs yet.</div></div>
        </section>
     </section>
     <footer>Local SYNAPSE UI only. Start with <code>python tools/participant_ui.py</code>. The server binds to loopback and launches the existing CLI; it never becomes a second environment authority.</footer>
@@ -1683,7 +1683,7 @@ PAGE = r'''<!doctype html>
           target.textContent = `ONNX submission package ready · ${result.source_kind} · package: ${result.package_dir} · submission: ${result.submission_dir} · manifest: ${result.manifest_path}. No track or replay was included; choose the live-test/event track in section 04 or the organizer runner.`;
           $("package-state-chip").textContent = "ready";
        }
-       function renderRuns(runs) { const target = $("runs-table"); target.replaceChildren(); if (!runs.length) { target.textContent = "No saved runs yet."; return; } runs.forEach(run => { const row = document.createElement("div"); row.className = "run-row"; const identity = run.identity || {}, metrics = run.metrics || {}; row.textContent = `${run.name} · model ${identity.model && identity.model.model_sha256 ? String(identity.model.model_sha256).slice(0, 10) : "reference"} · steps ${metrics.budget_used ?? "—"} · `; const clone = document.createElement("button"); clone.textContent = "Clone"; clone.dataset.run = run.path; clone.addEventListener("click", () => { $("output-dir").value = `${run.path}-clone`; if (run.reward && run.reward.weights) Object.entries(run.reward.weights).forEach(([name, value]) => { if ($(`reward-${name}`)) $(`reward-${name}`).value = value; }); renderRewardWarnings(); syncControls(); }); row.appendChild(clone); const compare = document.createElement("button"); compare.textContent = "Evaluate both maps"; compare.addEventListener("click", () => action("evaluate-both", { source: run.path })); row.appendChild(compare); target.appendChild(row); }); }
+       function renderRuns(runs) { const target = $("runs-table"); target.replaceChildren(); if (!runs.length) { target.textContent = "No saved runs yet."; return; } runs.forEach(run => { const row = document.createElement("div"); row.className = "run-row"; const identity = run.identity || {}, metrics = run.metrics || {}; row.textContent = `${run.name} · model ${identity.model && identity.model.model_sha256 ? String(identity.model.model_sha256).slice(0, 10) : "reference"} · steps ${metrics.budget_used ?? "—"} · `; const clone = document.createElement("button"); clone.textContent = "Clone"; clone.dataset.run = run.path; clone.addEventListener("click", () => { $("output-dir").value = `${run.path}-clone`; if (run.reward && run.reward.weights) Object.entries(run.reward.weights).forEach(([name, value]) => { if ($(`reward-${name}`)) $(`reward-${name}`).value = value; }); renderRewardWarnings(); syncControls(); }); row.appendChild(clone); const compare = document.createElement("button"); compare.textContent = "Evaluate every map"; compare.addEventListener("click", () => action("evaluate-both", { source: run.path })); row.appendChild(compare); target.appendChild(row); }); }
        function render(data) {
         latestStatus = data;
        const state = data.state || "idle", metrics = data.metrics || {}, used = Number(metrics.budget_used || 0), budget = Number(metrics.budget_steps || 1000000), remaining = Math.max(0, budget - used), clientBudget = data.client_budget || {};

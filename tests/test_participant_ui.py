@@ -24,6 +24,7 @@ from racing_event.observation import TrainingContract
 from racing_event.reward import SIGNAL_NAMES
 from racing_event.trajectory import engine_code_hash, load_replay
 from tools import participant_ui as ui
+from tools.build_reference_tracks import REFERENCE_TRACKS
 from tools.participant_ui import (
     LIVE_TELEMETRY_PREFIX,
     PAGE,
@@ -403,13 +404,12 @@ class ParticipantUiTests(unittest.TestCase):
             after = {name: (output_dir / name).read_bytes() for name in before}
         self.assertEqual(after, before)
 
-    def test_public_map_selector_has_two_development_maps(self) -> None:
+    def test_public_map_selector_has_every_development_map(self) -> None:
         maps = public_maps()
-        self.assertEqual(len(maps), 2)
         self.assertGreater(len(maps[0]["centerline"]), 3)
         self.assertEqual(
             {item["id"] for item in maps},
-            {"monaco", "spa"},
+            set(REFERENCE_TRACKS),
         )
 
     def test_training_position_metric_preserves_nested_car_locations(self) -> None:

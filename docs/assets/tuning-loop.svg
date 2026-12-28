@@ -31,7 +31,7 @@
   <g filter="url(#shadow)">
     <rect x="48" y="292" width="320" height="100" rx="18" fill="#172640" stroke="#4c78a8" stroke-width="2"/>
     <text x="208" y="331" text-anchor="middle" fill="#ffcc66" font-family="sans-serif" font-size="21" font-weight="700">5 · Keep or revert</text>
-    <text x="208" y="362" text-anchor="middle" fill="#a9b8d4" font-family="sans-serif" font-size="16">Compare Monaco and Spa.</text>
+    <text x="208" y="362" text-anchor="middle" fill="#a9b8d4" font-family="sans-serif" font-size="16">Compare every map.</text>
   </g>
   <path d="M760 182 C850 196 918 236 968 284" fill="none" stroke="#ffcc66" stroke-width="4" marker-end="url(#arrow)"/>
   <path d="M1052 394 C1048 460 976 509 962 526" fill="none" stroke="#ffcc66" stroke-width="4" marker-end="url(#arrow)"/>

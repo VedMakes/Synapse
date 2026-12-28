@@ -5,10 +5,11 @@ const spa = require('../tracks/train/spa.json');
 
 test('trees stand behind the walls, off anything built, and leave the road ahead in view', async () => {
   const { plantTrees } = await import('../renderer/planting.js');
+  const { landscapeOf } = await import('../renderer/landscapes.js');
   const { Road } = await import('../renderer/road.js');
   const road = new Road(spa);
   const built = { x: spa.barrier_left[700][0], y: spa.barrier_left[700][1], radius: 40 };
-  const trees = plantTrees(spa, road, () => 0, [built]);
+  const trees = plantTrees(spa, road, () => 0, [built], landscapeOf('spa').plants);
   assert.ok(trees.length > 2000, `${trees.length} trees`);
   for (const { x, y } of trees) {
     assert.ok(Math.hypot(x - built.x, y - built.y) >= built.radius);
@@ -19,7 +20,7 @@ test('trees stand behind the walls, off anything built, and leave the road ahead
   }
 
   // With tall ground everywhere, any tree left on a line of sight would hide the road.
-  const raised = plantTrees(spa, road, () => 1000, []);
+  const raised = plantTrees(spa, road, () => 1000, [], landscapeOf('spa').plants);
   for (let i = 0; i < road.points.length; i += 30) {
     const [ex, ey] = road.points[i].map((value, axis) => value - 9 * road.directions[i][axis]);
     const [tx, ty] = road.points[(i + 40) % road.points.length];

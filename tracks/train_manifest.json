@@ -18,6 +18,17 @@
   "manifest_version": "1",
   "maps": [
     {
+      "canonical_content_hash": "94e74190500f6774e612e6dc1a48b47b922cf4d268b1cc10e4305def72d5a8e1",
+      "delivered_file_sha256": "dc2e4b000ed649adabb8f1fdae9bda175dcebdd51ce6a3e546d2cdd319ecd568",
+      "display_name": "Bahrain",
+      "geometry_version": "1.0",
+      "map_id": "bahrain",
+      "source_note": "Derived from the public Bahrain International Circuit outline in bacinger/f1-circuits (MIT) and NASA SRTM heights (public domain), with barriers from OpenStreetMap contributors (ODbL); smoothed, scaled, widened, and bounded by SYNAPSE.",
+      "split": "train",
+      "units": "metres",
+      "validator": "TrackGeometry.validate"
+    },
+    {
       "canonical_content_hash": "a0f0c25e75de8381a9836ae4fc659ab854d882a2375a4de5ff040d5435df1ca2",
       "delivered_file_sha256": "6d9d8de27c64140993d3183004b8de63febc0b3ca1a0b3514d0724e41e94779f",
       "display_name": "Monaco",

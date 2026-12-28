@@ -19,6 +19,7 @@ from racing_event.reward import RewardConfig, SIGNAL_NAMES
 from racing_event.vector_env import VectorizedRacingEnv
 from tests.test_model_artifact import CONFIG, TRACK
 from tools.run_reference_baseline import run
+from tools.build_reference_tracks import REFERENCE_TRACKS
 from tools.evaluate_both import evaluate_both
 from tools.export_replay import export as export_replay
 import synapse
@@ -80,7 +81,7 @@ class BringYourOwnArchitectureTests(unittest.TestCase):
             contract, _ = TrainingContract.load(output / "training_contract.json")
             self.assertEqual(contract.reward_config_hash, reward.content_hash)
             report = evaluate_both(output, ROOT / "config/simulation.json", ROOT / "tracks/train", 1)
-            self.assertEqual(len(report["tracks"]), 2)
+            self.assertEqual(len(report["tracks"]), len(REFERENCE_TRACKS))
             replay_path = root / "custom-actor-replay.json"
             export_replay(Namespace(
                 config=ROOT / "config/simulation.json", track=ROOT / "tracks/train/monaco.json",

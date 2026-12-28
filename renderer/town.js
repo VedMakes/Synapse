@@ -9,8 +9,6 @@ const STOREY_M = 3.2;
 const WINDOWS = 8; // Windows and storeys on one repeat of the wall's pattern.
 const LIT_SHARE = 0.3;
 const FOOTING_M = 2;
-const PLASTER = [0xf6e7c8, 0xf3c9a5, 0xe9a886, 0xf7f1e3, 0xeed9a0, 0xe6b8a2].map((color) => new THREE.Color(color));
-const ROOFS = [0xb8573a, 0xc96f4a, 0xa94f3a, 0xd8cdbb].map((color) => new THREE.Color(color));
 
 const pairs = (values) => Array.from({ length: values.length / 2 }, (_, i) => [values[2 * i], values[2 * i + 1]]);
 
@@ -89,12 +87,13 @@ function windowPatterns() {
 
 const cast = (mesh) => Object.assign(mesh, { castShadow: true, receiveShadow: true });
 
-/** Build houses `{ height, ring }` on the land, or on a `floor` of their own. */
-export function buildTown(buildings, land) {
+/** Build houses `{ height, ring }` in the landscape's colours, on the land or on a `floor` of their own. */
+export function buildTown(buildings, land, landscape) {
+  const [plaster, tiles] = [landscape.walls, landscape.roofs].map((colors) => colors.map((color) => new THREE.Color(color)));
   const random = randomFrom(9);
   const pick = (colors) => colors[Math.floor(random() * colors.length)];
   const blocks = buildings.map(({ height, ring, floor }) => {
-    const paint = { wall: pick(PLASTER), roof: pick(ROOFS) };
+    const paint = { wall: pick(plaster), roof: pick(tiles) };
     if (floor !== undefined) return { ring, bottom: floor, top: floor + height, ...paint };
     const ground = ring.map(([x, y]) => land(x, y));
     const lowest = Math.min(...ground);
@@ -110,6 +109,34 @@ export function buildTown(buildings, land) {
     }))),
     cast(new THREE.Mesh(roofs, painted([0.3, 0.27, 0.62]))),
   );
+  return group;
+}
+
+const TOWER_FLOOR_M = 4;
+const TOWER_STONE = 0xf3e7cd;
+const TOWER_GLASS = 0x37566b;
+
+/** Build round towers `[x, y, radius, height]`: glass floors between stone rings, under a wide crown. */
+export function buildTowers(towers, land) {
+  const group = new THREE.Group();
+  const stone = new THREE.MeshStandardMaterial({ color: TOWER_STONE, roughness: 0.85, userData: { night: new THREE.Color(0x8d7bb0) } });
+  const glass = new THREE.MeshStandardMaterial({ color: TOWER_GLASS, roughness: 0.3, emissive: 0xffc46b, userData: { night: new THREE.Color(0xffc46b) } });
+  for (const [x, y, radius, height] of towers) {
+    const ground = land(x, y);
+    const disc = (width, bottom, top, material) => {
+      const shape = new THREE.CylinderGeometry(radius * width, radius * width, top - bottom, 20);
+      const mesh = cast(new THREE.Mesh(shape, material));
+      mesh.position.set(x, ground + (bottom + top) / 2, -y);
+      group.add(mesh);
+    };
+    const crown = height - 2 * TOWER_FLOOR_M;
+    disc(0.62, -FOOTING_M, crown, glass);
+    for (let floor = 0; floor < crown; floor += TOWER_FLOOR_M) disc(0.7, floor - (floor ? 0 : FOOTING_M), floor + 1.5, stone);
+    disc(1, crown, crown + 1.2, stone);
+    disc(0.9, crown + 1.2, crown + 4, glass);
+    disc(1, crown + 4, crown + 5.2, stone);
+    disc(0.3, crown + 5.2, height, stone);
+  }
   return group;
 }
 

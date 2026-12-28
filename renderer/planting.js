@@ -1,6 +1,6 @@
 /* Where trees stand around a track: loose clumps beside the road, low ones inside the lap, forest behind. No rendering. */
 
-import { randomFrom } from './random.js';
+import { randomFrom, smoothNoise } from './random.js';
 import { isInside } from './shapes.js';
 
 const SEED = 11;
@@ -10,25 +10,12 @@ const FOREST_FROM_M = 45; // Outside the lap, trees close up into forest over th
 const FOREST_FULL_M = 90;
 const FOREST_END_M = 260;
 const CLUMP_M = 40;
-const CLUMP_COVER = 0.3; // Share of the open land that has clumps.
 const ROAD_STEP = 3; // Every third centerline point is close enough for placing trees.
 
 const EYE_BACK_M = 9; // The chase camera.
 const EYE_UP_M = 3.6;
 const LOOK_AHEAD_M = [40, 80, 120, 170, 230, 300];
 const SIGHT_CLEARANCE_M = 1.5;
-
-/** Return smooth noise from 0 to 1 that changes over `scale` metres. */
-function smoothNoise(random, scale) {
-  const size = 64;
-  const knots = Float64Array.from({ length: size * size }, random);
-  const at = (column, row) => knots[(((row % size) + size) % size) * size + (((column % size) + size) % size)];
-  return (x, y) => {
-    const [c, r] = [Math.floor(x / scale), Math.floor(y / scale)];
-    const [u, v] = [x / scale - c, y / scale - r];
-    return (at(c, r) * (1 - u) + at(c + 1, r) * u) * (1 - v) + (at(c, r + 1) * (1 - u) + at(c + 1, r + 1) * u) * v;
-  };
-}
 
 /** Return the trees that do not hide the road ahead from a driver anywhere on the lap. */
 function clearSightlines(trees, road) {
@@ -63,10 +50,10 @@ function clearSightlines(trees, road) {
 
 /**
  * Plant trees around a track, given the land's height at any point, the circles to keep free as `{ x, y, radius }`,
- * and whether forest surrounds it. Points without land, where `land` returns null, stay bare.
- * Each tree has a place, its `ground` height, `height`, `width`, a `shade` from 0 to 1 and whether it is `near` the road.
+ * and the `plants` of its landscape. Points without land, where `land` returns null, stay bare.
+ * Each tree has a `shape`, a place, its `ground` height, `height`, `width`, a `shade` from 0 to 1 and whether it is `near` the road.
  */
-export function plantTrees(track, road, land, taken, wooded = true) {
+export function plantTrees(track, road, land, taken, plants) {
   const random = randomFrom(SEED);
   const clump = smoothNoise(random, CLUMP_M);
   const verges = road.points.map(([x, y], i) => (
@@ -92,14 +79,15 @@ export function plantTrees(track, road, land, taken, wooded = true) {
       }
       if (room < MARGIN_M || room > FOREST_END_M) continue;
       const inside = isInside(line, x, y);
-      const forest = inside || !wooded ? 0 : Math.min(1, Math.max(0, (room - FOREST_FROM_M) / (FOREST_FULL_M - FOREST_FROM_M)));
-      const open = clump(x, y) > 1 - CLUMP_COVER ? 0.6 : 0.015;
+      const forest = inside || !plants.forest ? 0 : Math.min(1, Math.max(0, (room - FOREST_FROM_M) / (FOREST_FULL_M - FOREST_FROM_M)));
+      const open = clump(x, y) > 1 - plants.cover ? 0.6 : 0.015;
       if (chance > Math.max(open, 0.85 * forest)) continue;
       if (taken.some((spot) => Math.hypot(spot.x - x, spot.y - y) < spot.radius)) continue;
       const ground = land(x, y);
       if (ground === null) continue;
-      const height = inside || !wooded ? 4.5 + 5 * size : 9 + 7.5 * size + 7.5 * forest;
-      trees.push({ x, y, ground, height, width: 2.7 + 0.3 * height, shade, near: room < FOREST_FULL_M });
+      const height = inside || !plants.forest ? plants.height[0] + plants.height[1] * size : 9 + 7.5 * size + 7.5 * forest;
+      const shape = plants.shapes[trees.length % plants.shapes.length];
+      trees.push({ shape, x, y, ground, height, width: plants.width[0] + plants.width[1] * height, shade, near: room < FOREST_FULL_M });
     }
   }
   return clearSightlines(trees, road);

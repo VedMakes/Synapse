@@ -30,6 +30,7 @@ You will complete this sequence:
 The local public maps are:
 
 ```text
+tracks/train/bahrain.json
 tracks/train/monaco.json
 tracks/train/spa.json
 ```
@@ -123,8 +124,8 @@ Run:
 .venv/bin/python tools/build_training_manifest.py
 ```
 
-You should see `validated 2 public training maps` and a list containing
-`monaco` and `spa`. This command checks geometry, hashes, widths, boundaries,
+You should see `validated 3 public training maps` and a list containing
+`bahrain`, `monaco` and `spa`. This command checks geometry, hashes, widths, boundaries,
 and the published training contract. It does not train a model.
 
 ## 3. Choose the actor architecture
@@ -243,7 +244,7 @@ when training succeeds. A non-zero exit code is shown as a failed run.
 Start small. A 256-transition run is for checking paths and file formats, not
 for producing a fast racer.
 
-### 4.1 Train on both public maps
+### 4.1 Train on every public map
 
 This command runs the reference PPO baseline with its default actor:
 
@@ -265,7 +266,7 @@ Read the command from left to right:
 1. `.venv/bin/python` uses the installed project environment.
 2. `tools/train_participant.py` is the safe launcher around the reference baseline.
 3. `--reward ...` selects the ten weights used by PPO for every transition.
-4. `--track-dir ...` exposes Monaco and Spa.
+4. `--track-dir ...` exposes Bahrain, Monaco and Spa.
 5. `--config ...` selects the sensor/physics configuration.
 6. `--output-dir ...` selects a new folder for this experiment.
 7. `--steps 256` makes this invocation short.
@@ -293,8 +294,8 @@ reference baseline before spending more transitions.
 ### 4.2 Training always uses the complete public set
 
 The participant launcher requires `tracks/train` to contain every public
-training map. In this release that means both Monaco and Spa. It rejects a
-directory containing only Monaco or only Spa, because a model trained on one
+training map. In this release that means Bahrain, Monaco and Spa. It rejects a
+directory that lacks any of them, because a model trained on one
 map can learn that map's geometry instead of learning a route-following policy
 that transfers to unseen competition maps.
 
@@ -415,12 +416,12 @@ component instead of silently falling back to CPU. CPU and GPU checkpoints have
 different runtime identities, so resume a run on its original processor.
 
 A race lasts up to 240 seconds. The house drivers lap Monaco in
-about two minutes and Spa in about three, so braking for corners matters more than holding the throttle.
+about two minutes, Bahrain in two and a half and Spa in about three, so braking for corners matters more than holding the throttle.
 
 The car can slide. Its tyres share their grip between turning, driving and
 braking, so full throttle in a slow corner swings the tail out;
 steer into the slide and ease off to catch it. Downforce adds grip with speed,
-and grass both cuts grip and drags the car down. Both circuits have hills: gravity
+and grass both cuts grip and drags the car down. All circuits have hills: gravity
 slows the car on climbs and lengthens braking on descents. The `car` section of
 `config/simulation.json` holds these settings. To feel them yourself, use the
 test drive in [section 12.5](#125-drive-the-car-yourself).
@@ -472,8 +473,8 @@ In the training panel:
    weights are used by every PPO rollout.
 2. **Actor model:** optionally enter `participant_code/model.py` to change the
    network architecture without changing PPO or reward handling.
-3. **Training maps:** leave `tracks/train`; this always means Monaco and Spa
-   together. The training launcher rejects a one-map directory.
+3. **Training maps:** leave `tracks/train`; this always means Bahrain, Monaco
+   and Spa together. The training launcher rejects a directory without all of them.
 4. **Output directory:** type a new folder such as
    `artifacts/runs/dashboard-first`.
 5. **Steps:** enter `256` for the first smoke run.
@@ -498,7 +499,7 @@ retrain allocations. This is why dashboard-created runs are convenient for
 later replay and packaging.
 
 While training, use the **Latest driven position** map to follow each parallel
-environment. Select a lane to inspect its car on Monaco or Spa; the forward
+environment. Select a lane to inspect its car on its map; the forward
 marker, lap-distance, speed, and time-in-episode readout update after each PPO
 rollout. To watch a complete deterministic rollout from an evaluated policy,
 use **Training run · best captured replay** in the replay panel. This works
@@ -644,7 +645,7 @@ Use this loop instead of changing five values and guessing which one helped:
    training return.
 7. **Keep or revert:** record the change in a notebook or text file, then try
    the next single change.
-8. **Check both maps:** a change that helps Monaco but makes Spa crash is not a
+8. **Check every map:** a change that helps Monaco but makes Spa crash is not a
    reliable improvement.
 
 ### 7.2 Example: stronger off-track penalty
@@ -806,7 +807,7 @@ For a safe NumPy artifact, use:
   --output artifacts/evaluation/numpy-monaco.json
 ```
 
-Repeat the command with `tracks/train/spa.json` before deciding which run is
+Repeat the command with `tracks/train/bahrain.json` and `tracks/train/spa.json` before deciding which run is
 better.
 
 ## 10. Export ONNX
@@ -1111,7 +1112,7 @@ For a practical participant check, do all of these:
 
 - train a tiny run;
 - replay it on Monaco;
-- replay or evaluate it on Spa;
+- replay or evaluate it on Bahrain and Spa;
 - export ONNX;
 - package it into a new directory;
 - run a short two-entrant heat; and

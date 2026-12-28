@@ -1,6 +1,6 @@
-"""Build ``renderer/surroundings.js``: the buildings, shore, piers, tunnels, pools and hills around each circuit.
+"""Build ``renderer/surroundings.js``: the buildings, towers, shore, piers, tunnels, pools and hills around each circuit.
 
-``tracks/sources/*_map.json`` holds building outlines, coastlines, piers, pools and tunnels over the road from OpenStreetMap,
+``tracks/sources/*_map.json`` holds building and round tower outlines, coastlines, piers, pools and tunnels over the road from OpenStreetMap,
 and ``*_land.json`` ground heights from NASA SRTM. Our roads are wider than the real ones, so
 outlines move back behind the barriers. Buildings step up with their distance from the road, and
 none hides the road ahead from a driver. This is scenery only; the simulator never reads it.
@@ -231,6 +231,12 @@ def build(track_id: str) -> dict[str, list]:
     road = Corridor(track)
     result = {"buildings": [[round(height, 1), *numbers(ring.ravel())]
                             for height, ring in place_buildings(entries["buildings"], to_metres, road, track["s"][1])]}
+    if "towers" in entries:
+        result["towers"] = []
+        for height, outline in entries["towers"]:
+            ring = to_metres(outline)
+            middle = (ring.min(axis=0) + ring.max(axis=0)) / 2
+            result["towers"].append(numbers([*middle, np.mean(np.linalg.norm(ring - middle, axis=1)), height]))
     if entries["coast"]:
         sea = shoreline(entries["coast"], to_metres)
         piers = [to_metres(pier) for pier in entries["piers"]]

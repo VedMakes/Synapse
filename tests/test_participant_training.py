@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import torch
 
+from tools.build_reference_tracks import REFERENCE_TRACKS
 from tools.build_training_manifest import build_manifest
 from racing_event.budget import RunBudget
 from racing_event.client_budget import client_budget_status
@@ -46,10 +47,10 @@ class ParticipantTrainingTests(unittest.TestCase):
         manifest = build_manifest(DEFAULT_TRACK_DIR, "test-release")
         self.assertEqual(manifest["release_id"], "test-release")
         self.assertFalse(manifest["private_tracks_included"])
-        self.assertEqual([item["split"] for item in manifest["maps"]], ["train"] * 2)
+        self.assertEqual([item["split"] for item in manifest["maps"]], ["train"] * len(REFERENCE_TRACKS))
         self.assertEqual(
             {item["map_id"] for item in manifest["maps"]},
-            {"monaco", "spa"},
+            set(REFERENCE_TRACKS),
         )
         self.assertTrue(all(len(item["canonical_content_hash"]) == 64 for item in manifest["maps"]))
         self.assertTrue(all(len(item["delivered_file_sha256"]) == 64 for item in manifest["maps"]))

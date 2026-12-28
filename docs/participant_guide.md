@@ -52,6 +52,6 @@ reference baseline's enforced reward/PPO path.
 
 ## Selection and evaluation
 
-Public-map selection is diagnostic only. Use the dashboard's both-map evaluation
-or evaluate Monaco and Spa separately. It is not event ranking and does not
+Public-map selection is diagnostic only. Use the dashboard's all-map evaluation
+or evaluate each map separately. It is not event ranking and does not
 spend training transitions.

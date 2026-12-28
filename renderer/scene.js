@@ -4,26 +4,24 @@ import * as THREE from 'three';
 import { buildClouds } from './clouds.js';
 import { buildFloodlights } from './floodlights.js';
 import { buildForest } from './forest.js';
+import { landscapeOf } from './landscapes.js';
 import { clock, lightSurfaces, nightfall } from './lighting.js';
 import { plantTrees } from './planting.js';
+import { smoothNoise, randomFrom } from './random.js';
 import { Road } from './road.js';
 import { distanceTo, indexAt, isInside } from './shapes.js';
 import { SURROUNDINGS } from './surroundings.js';
-import { buildHarbour, buildPalms, buildPools, buildTown, standingBuildings } from './town.js';
+import { buildHarbour, buildPalms, buildPools, buildTowers, buildTown, standingBuildings } from './town.js';
 import { beside, buildBanners, buildBrakingSigns, buildGrandstands, buildWallBoards, placeBeside } from './trackside.js';
 import { buildTunnels, buildingsOnTop, tunnelPools } from './tunnel.js';
 
 // Each surface by day and in the dark: blues and violets, so that the warm floodlights stand out against them.
 const PALETTE = {
-  grass: [0x3d8b37, 0x17505c],
-  paving: [0xb9ae98, 0x3a3566],
-  runoff: [0x6fae45, 0x2b7a78],
   road: [0x363b46, 0x2c2a4a],
   wall: [0xf8fafc, 0x8a7fd0],
 };
 
-function surface(name, settings) {
-  const [day, night] = PALETTE[name];
+function surface([day, night], settings) {
   return new THREE.MeshStandardMaterial({ color: day, userData: { night: new THREE.Color(night) }, ...settings });
 }
 
@@ -92,7 +90,7 @@ function buildBarrierWall(poly, base, height) {
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
 
-  const mat = surface('wall', {
+  const mat = surface(PALETTE.wall, {
     roughness: 0.35,
     metalness: 0.15,
     side: THREE.DoubleSide,
@@ -338,13 +336,19 @@ function floodlightPlaces(track, land) {
 
 const POOL_REACH_M = 120; // Longer than any pool.
 const GROUND_CELL_M = 8;
+const DUNE_SEED = 5;
+const DUNE_M = 45;
+const DUNES_FROM_M = 45; // From the middle of the road. Dunes rise gently from there, so that the road ahead stays in view.
+const DUNE_SLOPE = 0.08;
 const VIEW_RANGE_M = 2000;
 
 /** Return places for palms along both walls, clear of the buildings and of everything in `taken`. */
-function palmPlaces(track, land, buildings, taken) {
+function palmPlaces(track, reach, land, buildings, taken) {
   const count = Math.round(track.L / PALM_SPACING_M);
   return Array.from({ length: count }, (_, i) => {
-    const index = indexAt(track, i * PALM_SPACING_M);
+    const distance = i * PALM_SPACING_M;
+    if (Math.min(distance, track.L - distance) > reach) return null;
+    const index = indexAt(track, distance);
     const place = placeBeside(track, index, 1, 0.6, land, [i % 2 ? 'barrier_left' : 'barrier_right']);
     return place && { x: place.position.x, y: -place.position.z, ground: place.position.y, height: 7 + (i % 5) * 0.6, turn: i };
   }).filter((palm) => palm
@@ -357,7 +361,8 @@ function palmPlaces(track, land, buildings, taken) {
  * of the known `hills` around it, kept just under any road close enough to share a ground cell.
  * Land lies above the sea's level, and the sea bed below it.
  */
-function landAround(track, road, { hills = [], sea }, seaLevel) {
+function landAround(track, road, { hills = [], sea }, seaLevel, dunes) {
+  const dune = smoothNoise(randomFrom(DUNE_SEED), DUNE_M);
   const near = Float64Array.from(track.centerline, ([x, y], i) => {
     const verge = Math.max(...[track.barrier_left, track.barrier_right].map((wall) => Math.hypot(wall[i][0] - x, wall[i][1] - y)));
     return (verge + Math.SQRT2 * GROUND_CELL_M) ** 2;
@@ -369,10 +374,12 @@ function landAround(track, road, { hills = [], sea }, seaLevel) {
     let total = 0;
     let weights = 0;
     let lowest = Infinity;
+    let room = Infinity;
     for (let i = 0; i < heights.length; i++) {
       const dx = xs[i] - x;
       const dy = ys[i] - y;
       const distance = dx * dx + dy * dy;
+      if (distance < room) room = distance;
       const weight = 1 / ((distance + 1) * (distance + 1));
       total += weight * heights[i];
       weights += weight;
@@ -384,7 +391,8 @@ function landAround(track, road, { hills = [], sea }, seaLevel) {
       total += weight * height;
       weights += weight;
     }
-    const level = Math.min(total / weights, lowest - 0.3);
+    const rise = Math.min(dunes, Math.max(0, DUNE_SLOPE * (Math.sqrt(room) - DUNES_FROM_M)));
+    const level = Math.min(total / weights, lowest - 0.3) + rise * dune(x, y);
     if (!sea) return level;
     return isInside(sea, x, y) ? Math.min(level, seaLevel - 3) : Math.max(level, seaLevel + 1);
   };
@@ -446,6 +454,7 @@ function digPools(land, pools) {
 export function buildTrackScene(geometry) {
   const id = geometry.meta?.id;
   const around = SURROUNDINGS[id] ?? {};
+  const landscape = landscapeOf(id);
   const tunnels = around.tunnels ?? [];
   const trackData = { ...geometry, tunnels };
   const road = new Road(trackData);
@@ -453,21 +462,21 @@ export function buildTrackScene(geometry) {
   const group = new THREE.Group();
 
   const seaLevel = Math.min(...road.height) - SEA_BELOW_ROAD_M;
-  const hills = landAround(trackData, road, around, seaLevel);
+  const hills = landAround(trackData, road, around, seaLevel, landscape.dunes);
   const pools = (around.pools ?? []).map((ring) => ({ ring, level: Math.min(...ring.map(([x, y]) => hills(x, y))) + 0.3 }));
   const land = digPools(hills, pools);
-  group.add(buildGround(trackData, land, surface(around.sea ? 'paving' : 'grass', { roughness: 0.9, metalness: 0.05 })));
+  group.add(buildGround(trackData, land, surface(landscape.ground, { roughness: 0.9, metalness: 0.05 })));
 
   // 1. Asphalt Road Surface (Realistic grey racing tarmac)
-  const roadMat = surface('road', {
+  const roadMat = surface(PALETTE.road, {
     roughness: 0.72,
     metalness: 0.12,
     side: THREE.DoubleSide,
   });
   group.add(buildRibbonMesh(track.left_boundary, track.right_boundary, roadMat, 0.015));
 
-  // 2. Runoff: mown grass between the road and the barriers
-  const runoffMat = surface('runoff', { roughness: 0.95, side: THREE.DoubleSide });
+  // 2. Runoff: mown grass or raked sand between the road and the barriers
+  const runoffMat = surface(landscape.runoff, { roughness: 0.95, side: THREE.DoubleSide });
   group.add(buildRibbonMesh(track.barrier_left, track.left_boundary, runoffMat, 0.008));
   group.add(buildRibbonMesh(track.right_boundary, track.barrier_right, runoffMat, 0.008));
 
@@ -515,20 +524,22 @@ export function buildTrackScene(geometry) {
   const spots = (objects, radius) => objects.map(({ position }) => ({ x: position.x, y: -position.z, radius }));
   const feet = lights.map(({ foot }) => foot);
   const buildings = standingBuildings(around.buildings ?? [], [...spots(feet, 2), ...spots(stands.places, 9)]);
-  if (buildings.length) scenery.add(buildTown([...buildings, ...buildingsOnTop(track, tunnels)], land));
+  if (buildings.length) scenery.add(buildTown([...buildings, ...buildingsOnTop(track, tunnels)], land, landscape));
   if (pools.length) group.add(buildPools(pools));
-  if (around.sea) {
-    group.add(buildHarbour(around, seaLevel, VIEW_RANGE_M, NIGHT_LAYER));
-    scenery.add(buildPalms(palmPlaces(trackData, land, buildings, [...spots(feet, 3), ...spots(stands.places, 9)])));
+  if (around.towers) scenery.add(buildTowers(around.towers, land));
+  if (around.sea) group.add(buildHarbour(around, seaLevel, VIEW_RANGE_M, NIGHT_LAYER));
+  if (landscape.palms) {
+    scenery.add(buildPalms(palmPlaces(trackData, landscape.palms, land, buildings, [...spots(feet, 3), ...spots(stands.places, 9)])));
   }
   if (id in SURROUNDINGS) {
     const houses = buildings.map(({ ring }) => {
       const [x, y] = [0, 1].map((axis) => ring.reduce((sum, point) => sum + point[axis], 0) / ring.length);
       return { x, y, radius: 3 + Math.max(...ring.map((point) => Math.hypot(point[0] - x, point[1] - y))) };
     });
-    const taken = [...spots([...feet, start, ...stands.places], CLEARING_M), ...houses];
+    const taken = [...spots([...feet, start, ...stands.places], CLEARING_M), ...houses,
+      ...(around.towers ?? []).map(([x, y, radius]) => ({ x, y, radius: radius + 3 }))];
     const soil = around.sea ? (x, y) => (isInside(around.sea, x, y) ? null : land(x, y)) : land;
-    scenery.add(buildForest(plantTrees(trackData, road, soil, taken, !around.sea)));
+    scenery.add(buildForest(plantTrees(trackData, road, soil, taken, landscape.plants)));
   }
   group.add(scenery);
 

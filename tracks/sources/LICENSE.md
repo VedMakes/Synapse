@@ -2,7 +2,7 @@ The `*_heights.json` and `*_land.json` files hold NASA SRTM ground heights, whic
 domain, as `[longitude, latitude, metres]`. The `*_walls.json` files
 hold wall and fence lines, and the `*_map.json` files building outlines, coastlines, piers, pools and tunnels, as `[longitude, latitude]`, © OpenStreetMap contributors,
 available under the Open Database License (https://www.openstreetmap.org/copyright).
-The barriers of `tracks/train/spa.json` are derived from them, so that file's barrier
+The barriers of `tracks/train/spa.json` and `tracks/train/bahrain.json` are derived from them, so those files' barrier
 data is under the same licence, and so is `renderer/surroundings.js`. The `*.geojson` outlines come from
 bacinger/f1-circuits under this licence:
 
