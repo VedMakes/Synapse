@@ -10,7 +10,6 @@ A modern, broadcast-grade **2.5D WebGL F1 TV Chase Viewer** built with Three.js 
   - **Broadcast Hero Overlay:** Elegant neo-brutalist F1 pre-race launchpad displayed on initial load.
   - **Circuit Selection Grid:** Direct visual card selector for all official championship circuits (**Oval Speedway**, **Flowing Esses**, **Tight Loop**).
   - **Dual Racer Selectors:** Configurable head-to-head matchmaker for Car 1 (Cyan `#00f0ff`) and Car 2 (Papaya `#ff5500`), supporting both default built-in AI telemetry and instant custom replay JSON uploads.
-  - **Hero BGM Audio Engine:** Dedicated background music player for the Hero Section. Automatically plays `renderer/assets/hero_bgm.mp3` (or `.wav`), with procedural ambient synth chord progression fallback when the file is not yet added. Fades out smoothly when launching the Grand Prix.
   - **6 Aesthetic Cinematic Racing Highlights & Cuts:**
     In the background of the hero section, the camera continuously tracks the cars across 6 aesthetic broadcast camera cuts with optical shutter flashes, repeating every 4.5 seconds:
     1. *Apex Curb Ground Cam:* Low-slung curb perspective ($Y = 0.42\text{m}$) clipping the corner rumble strip.
@@ -51,16 +50,9 @@ A modern, broadcast-grade **2.5D WebGL F1 TV Chase Viewer** built with Three.js 
   - 3D curved titanium Halo safety ring, driver helmet with iridescent gold/dark visor, and cockpit digital steering wheel dash.
   - **Car A (Racer Alpha):** Pearlescent Electric Cyan (`#00f0ff`) with gloss clearcoat and white aerodynamic flaps.
   - **Car B (Racer Beta):** Metallic Solar Papaya Orange (`#ff5500`) with gold aerodynamic flaps.
-- **🎵 Real-Time Sound Engine & Custom Audio Asset Support:**
-  - **Dual Engine Architecture:** Built-in procedural Web Audio API synthesizer + automatic custom WAV/MP3 loader from `renderer/assets/`.
-  - **Audible Custom Audio Assets Supported:**
-    - `renderer/assets/crowd_noise.mp3` (or `.wav`) — Real grandstand crowd cheering & murmur (audible baseline gain `0.52`, scaling up to `0.86` during high-speed action).
-    - `renderer/assets/hero_bgm.mp3` (or `.wav`) — **Required file for the Hero Section background music!** (Smoothly fades in on intro and fades out upon race launch).
-    - `renderer/assets/bg_sound.mp3` (or `.wav`) — TV broadcast background music / trackside ambient sound bed.
-    - `renderer/assets/engine_sound.mp3` (or `.wav`) — Recorded F1 engine audio.
-  - **Procedural Fallback (Zero Assets Required):** Multi-oscillator V6 turbo-hybrid engine roar mapped across 8 sequential gears (5,000–13,800 RPM), resonant grandstand crowd formant filter ($420\text{Hz}$) with speed/overtake cheering swells, and soft ambient synth broadcast music bed.
-  - **Stereo Spatial Panning:** Car A and Car B have distinct spatial audio positioning.
-  - **Audio Toggle & Shortcut:** `#btn-audio` toggle button on the bottom bar with keyboard shortcut (`M`). Auto-resumes on first user gesture.
+- **🎵 Sound (test drive only):**
+  - Made in the browser by `engine.js` (V10 loops and an automatic gearbox that only affects the sound) and `sound.js` (engine, tyres, wind, grass, walls, tunnel echo). It uses no sound files.
+  - Starts at the first key press or click. `M` mutes it, and the choice is remembered.
 - **🏁 Neo-Brutalist F1 TV Broadcast Graphics UI:**
   - **Broadcast Typography:** Authentic F1 broadcast typography using `Titillium Web` (italic bold caps), `Chakra Petch` HUD numerals, and `JetBrains Mono` telemetry readouts.
   - **F1 Steering Wheel 15-LED Shift Light HUD:** 15 sequential RPM LEDs (5 Green $\rightarrow$ 5 Red $\rightarrow$ 5 Blue) with redline flashing at $>92\%$ RPM.
@@ -228,7 +220,6 @@ You can double-click any generated `.html` file in `artifacts/replay/` to run it
 | Control | Shortcut | Description |
 |---|---|---|
 | **Play / Pause** | `Space` | Toggle playback |
-| **Sound Mute / Unmute** | `Key M` | Toggle F1 engine, crowd, and TV broadcast audio |
 | **Reset to Start** | `Key R` | Rewind simulation to Tick 0 |
 | **Lane Separation** | `Key L` | Toggle Side-by-Side Dual Lane vs Raw Telemetry (test overlap wireframe!) |
 | **Battle Cam** | `1` | Default broadcast chase camera tracking both cars |

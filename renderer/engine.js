@@ -1,0 +1,91 @@
+/* A V10 engine: which gear and revs a car would be in, and short loops of what that sounds like. No audio output. */
+
+import { randomFrom } from './random.js';
+
+export const REDLINE_RPM = 18000;
+export const LOOP_RPMS = [4500, 6500, 9000, 12000, 15000, 18000];
+const IDLE_RPM = 4500;
+const LAUNCH_RPM = 9500; // A slipping clutch keeps the revs up from a standstill.
+const GEAR_TOPS_MPS = [12, 18, 25, 32, 39, 46, 53, 62]; // Speed at the redline in each gear.
+const SHIFT_UP = 0.97;
+const SHIFT_DOWN = 0.8; // Of the lower gear's top speed, so a shift up is never undone at once.
+const SHIFT_S = 0.07;
+
+/** An automatic gearbox that only makes sound: the car's physics has no gears. */
+export class Gearbox {
+  constructor() {
+    this.gear = 1;
+    this.shifting = 0;
+    this.blip = 0;
+  }
+
+  /** Return the revs, and the load from 0 (coasting) to 1 (full throttle). */
+  update(speed, pedal, seconds) {
+    const before = this.gear;
+    while (this.gear < GEAR_TOPS_MPS.length && speed > SHIFT_UP * GEAR_TOPS_MPS[this.gear - 1]) this.gear += 1;
+    while (this.gear > 1 && speed < SHIFT_DOWN * GEAR_TOPS_MPS[this.gear - 2]) this.gear -= 1;
+    this.shifting = Math.max(0, this.shifting - seconds);
+    if (this.gear !== before) {
+      this.shifting = SHIFT_S;
+      this.blip = Number(this.gear < before); // The throttle closes to shift up and opens to shift down.
+    }
+    const throttle = Math.max(0, pedal);
+    const clutch = this.gear === 1 ? IDLE_RPM + throttle * (LAUNCH_RPM - IDLE_RPM) : IDLE_RPM;
+    const rpm = Math.min(REDLINE_RPM, Math.max(clutch, (REDLINE_RPM * speed) / GEAR_TOPS_MPS[this.gear - 1]));
+    return { rpm, load: this.shifting > 0 ? this.blip : throttle };
+  }
+}
+
+const LOOP_S = 1;
+const CYLINDERS_PER_BANK = 5;
+const BANK_OFFSET = 90 / 720; // Of a cycle. 72 degrees would fire evenly; off that, each bank growls an octave lower.
+const BANGS_PER_CYCLE = 2 * CYLINDERS_PER_BANK;
+const PIPE_ECHO_S = [0.00155, 0.00172]; // There and back along each bank's exhaust.
+const PIPE_REFLECTION = 0.62;
+const PIPE_DAMPING = 0.45;
+const LOUDNESS = 0.2;
+
+/**
+ * Return one engine sound as samples that repeat without a seam: a train of bangs through two exhaust pipes.
+ * It starts at the start of an engine cycle, so loops for different revs played at the same revs stay in step.
+ */
+export function engineLoop(rpm, onThrottle, sampleRate) {
+  const random = randomFrom(rpm + Number(onThrottle));
+  const cycles = Math.round((LOOP_S * rpm) / 120);
+  const length = Math.round((cycles * 120 * sampleRate) / rpm);
+  const cycle = length / cycles;
+  const rise = Math.max(1.5, (0.09 * cycle) / BANGS_PER_CYCLE);
+  const sound = new Float32Array(length);
+
+  PIPE_ECHO_S.forEach((echo, bank) => {
+    const bangs = new Float32Array(length);
+    const strengths = Array.from({ length: CYLINDERS_PER_BANK }, () => 0.9 + 0.2 * random());
+    for (let i = 0; i < cycles * CYLINDERS_PER_BANK; i++) {
+      const start = (i / CYLINDERS_PER_BANK + bank * BANK_OFFSET) * cycle;
+      // Off the throttle little fuel burns, unevenly, with the odd pop.
+      const burn = onThrottle ? 0.93 + 0.14 * random() : (random() < 0.03 ? 2.2 : 0.25 + 0.6 * random());
+      const strength = burn * strengths[i % CYLINDERS_PER_BANK];
+      for (let n = Math.ceil(start); n < start + 10 * rise; n++) {
+        const age = (n - start) / rise;
+        bangs[n % length] += strength * age * Math.exp(1 - age) * (0.85 + 0.3 * random());
+      }
+    }
+    const delay = Math.round(echo * sampleRate);
+    const pipe = new Float32Array(length);
+    let damped = 0;
+    // The first lap round the loop fills the pipe, so the last one ends as it began.
+    for (let n = 0; n < 3 * length; n++) {
+      damped += (1 - PIPE_DAMPING) * (pipe[(n + length - delay) % length] - damped);
+      pipe[n % length] = bangs[n % length] - PIPE_REFLECTION * damped;
+    }
+    for (let n = 0; n < length; n++) sound[n] += pipe[n];
+  });
+
+  const mean = sound.reduce((sum, value) => sum + value, 0) / length;
+  const level = (samples) => Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / length);
+  const centred = sound.map((value) => value - mean);
+  const drive = (onThrottle ? 1.1 : 0.7) / level(centred);
+  const rough = centred.map((value) => Math.tanh(drive * value));
+  const volume = LOUDNESS / level(rough);
+  return rough.map((value) => value * volume);
+}

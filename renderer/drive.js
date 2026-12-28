@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { LIVERIES, buildCar, poseCar } from './car.js';
 import { Chase } from './chase.js';
+import { Gearbox } from './engine.js';
 import { Keyboard } from './keyboard.js';
 import { carAt, cornersOff, hitsBarrier, stepCar } from './physics.js';
 import { Progress, lapTime, lerp, lerpAngle } from './playback.js';
@@ -10,6 +11,8 @@ import { Recorder } from './recorder.js';
 import { Road } from './road.js';
 import { bestLap, saveLap, setUpTrackPicker } from './saved.js';
 import { buildTrackScene, createStage, disposeScene, placeOnRoad } from './scene.js';
+import { Speakers } from './sound.js';
+import { SURROUNDINGS } from './surroundings.js';
 
 const TUNABLE = {
   max_accel_mps2: ['Acceleration', 4, 24],
@@ -30,6 +33,7 @@ const stage = createStage($('view'));
 const chase = new Chase(stage.camera, 9);
 const keyboard = new Keyboard();
 const recorder = new Recorder();
+const speakers = new Speakers();
 const model = buildCar(LIVERIES[0], 1);
 const skids = new THREE.InstancedMesh(
   new THREE.PlaneGeometry(0.3, 0.9).rotateX(-Math.PI / 2),
@@ -94,7 +98,8 @@ function restart() {
   const state = placeCar(road, ...track.centerline[0]);
   const progress = new Progress(road);
   progress.update('me', state.x, state.y);
-  drive = { track, road, state, previous: state, progress, laps: 0, lapTicks: 0, last: null, pending: 0, cornersOff: 0 };
+  const tunnels = SURROUNDINGS[track.meta.id]?.tunnels ?? [];
+  drive = { track, road, tunnels, gearbox: new Gearbox(), state, previous: state, progress, laps: 0, lapTicks: 0, last: null, pending: 0, cornersOff: 0 };
   chase.reset();
   keyboard.release();
   recorder.start(track);
@@ -123,6 +128,7 @@ function tick() {
   drive.lapTicks += 1;
   if (hitsBarrier(track, drive.state, car)) {
     notify('Into the wall!');
+    speakers.car?.thud(drive.state.speed);
     recorder.crash();
     recorder.start(track);
     drive.state = placeCar(road, drive.state.x, drive.state.y);
@@ -142,11 +148,14 @@ function tick() {
   }
 }
 
+/** How fast the rear wheels move sideways, in m/s. */
+const rearSlide = ({ lateral_velocity: sideways, yaw_rate: yawRate }) => sideways - 0.5 * car.wheelbase_m * yawRate;
+
 const placement = new THREE.Object3D();
 function leaveSkids() {
-  const { x, y, heading, speed, lateral_velocity: sideways, yaw_rate: yawRate } = drive.state;
+  const { x, y, heading, speed, lateral_velocity: sideways } = drive.state;
   const axle = 0.5 * car.wheelbase_m;
-  if (Math.abs(sideways - axle * yawRate) < SKID_SLIP_MPS) return;
+  if (Math.abs(rearSlide(drive.state)) < SKID_SLIP_MPS) return;
   for (const side of [-0.8, 0.8]) {
     placeOnRoad(
       placement, drive.road,
@@ -179,7 +188,7 @@ function draw(seconds) {
   // Look where the car is going, so a slide shows the car's side.
   const sideways = lerp(a.lateral_velocity, b.lateral_velocity, t);
   const travel = heading + 0.6 * Math.atan2(sideways, Math.max(speed, 5));
-  const [climbX, climbY] = drive.road.at(model.position.x, -model.position.z).slope;
+  const { s, slope: [climbX, climbY] } = drive.road.at(model.position.x, -model.position.z);
   const climb = climbX * Math.cos(travel) + climbY * Math.sin(travel);
   const behind = new THREE.Vector3(-Math.cos(travel) * 9, 3.6 - 9 * climb, Math.sin(travel) * 9).add(model.position);
   chase.follow(behind, seconds);
@@ -187,6 +196,14 @@ function draw(seconds) {
   stage.followSun(model.position);
   stage.camera.fov = 54 + 0.35 * speed;
   stage.camera.updateProjectionMatrix();
+
+  speakers.car?.update({
+    ...drive.gearbox.update(speed, keyboard.pedal, seconds),
+    speed,
+    slide: rearSlide(b),
+    rough: drive.cornersOff / 4,
+    indoors: Number(drive.tunnels.some(({ from, to }) => s > from && s < to)),
+  });
 
   $('clock').textContent = lapTime(drive.lapTicks * dt);
   $('recorded').textContent = isStandard() ? `Recorded ${lapTime(recorder.ticks * dt)}` : 'Not recording: reset the car first.';
@@ -215,6 +232,7 @@ addEventListener('keydown', (event) => {
   if (event.code === 'KeyR') restart();
   if (event.code === 'KeyN') setNight(!night);
   if (event.code === 'KeyT') toggleScenery();
+  if (event.code === 'KeyM') notify(speakers.toggle() ? 'Sound off' : 'Sound on');
   if (keyboard.set(event.code, true)) event.preventDefault();
 });
 addEventListener('keyup', (event) => keyboard.set(event.code, false));
