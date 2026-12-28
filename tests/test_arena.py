@@ -65,7 +65,7 @@ class ArenaTests(unittest.TestCase):
         async def run() -> None:
             self.task = asyncio.current_task()
             await serve_arena(
-                self.arena, web_root=ROOT / "renderer", index="arena.html", host="127.0.0.1", port=0, ready=ready,
+                self.arena, web_root=ROOT / "renderer", index="menu.html", host="127.0.0.1", port=0, ready=ready,
             )
 
         def main() -> None:
@@ -209,7 +209,8 @@ class ArenaTests(unittest.TestCase):
             page = (ROOT / "renderer" / name).read_text(encoding="utf-8")
             return page.split('<script type="importmap">')[1].split("</script>")[0]
 
-        self.assertEqual(import_map("drive.html"), import_map("arena.html"))
+        for name in ("arena.html", "drive.html"):
+            self.assertEqual(import_map(name), import_map("menu.html"))
 
     def test_page_is_served_and_nothing_outside_it(self) -> None:
         base = f"http://127.0.0.1:{self.port}"

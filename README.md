@@ -1041,7 +1041,7 @@ docker build -t synapse-evaluator:v1 .
 Players' models run inside that Docker image. In a group that trusts each other,
 `--trust-models` skips Docker. `--room CODE` offers the computer to one room only.
 
-Players open `http://SERVER-ADDRESS:8770`, press **Play** or enter a room code,
+Players open `http://SERVER-ADDRESS:8770`, choose **Race online**, press **Play** or enter a room code,
 and choose the three files of their exported package under **Use my model**. The
 package must come from the same engine version and `config/simulation.json` as
 the server. Finishers rank by lap time and the rest by distance, with one point
@@ -1050,8 +1050,7 @@ result, so treat the standings as friendly.
 
 ### 12.5 Drive the car yourself
 
-Start the arena server and choose **Drive the car yourself** on its front page, or
-open `http://localhost:8770/drive.html`. No race computer is needed. Drive with the
+Start the arena server, open `http://localhost:8770` and choose **Drive**. No race computer is needed. Drive with the
 arrow keys or WASD, brake with Space and restart with R. **Tune the car** changes
 the car on that page only; **Copy settings** gives the values to put in
 `config/simulation.json`. Changing that file means retraining every model.

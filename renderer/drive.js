@@ -6,6 +6,7 @@ import { carAt, hitsBarrier, isOffTrack, stepCar } from './physics.js';
 import { Progress, lapTime, lerp, lerpAngle } from './playback.js';
 import { Recorder } from './recorder.js';
 import { Road } from './road.js';
+import { bestLap, saveLap, setUpTrackPicker } from './saved.js';
 import { buildF1CarModel, buildTrackScene, createStage, disposeScene, placeOnRoad, poseCar } from './scene.js';
 
 const TUNABLE = {
@@ -44,10 +45,8 @@ const isStandard = () => Object.keys(TUNABLE).every((key) => car[key] === game.c
 let drive = null;
 let scenery = null;
 
-const bestKey = () => `synapse-best-${game.tracks[$('track').value].meta.content_hash}`;
-
 function showLaps() {
-  const best = Number(localStorage.getItem(bestKey()));
+  const best = bestLap(drive.track);
   const last = drive.last === null ? '' : `Last ${lapTime(drive.last)}  `;
   $('laps').textContent = last + (best ? `Best ${lapTime(best)}` : '');
 }
@@ -113,11 +112,7 @@ function tick() {
     drive.laps = laps;
     drive.last = drive.lapTicks * dt;
     drive.lapTicks = 0;
-    const best = Number(localStorage.getItem(bestKey()));
-    if (!best || drive.last < best) {
-      localStorage.setItem(bestKey(), drive.last);
-      notify(`New best lap: ${lapTime(drive.last)}`);
-    }
+    if (saveLap(track, drive.last)) notify(`New best lap: ${lapTime(drive.last)}`);
     showLaps();
   }
 }
@@ -200,7 +195,6 @@ addEventListener('blur', () => keyboard.release());
 // Hand the keys back to the car after a control has been used.
 $('standings').addEventListener('change', () => document.activeElement.blur());
 $('standings').addEventListener('click', ({ target }) => target.closest('button, summary')?.blur());
-$('track').addEventListener('change', openTrack);
 $('defaults').addEventListener('click', () => {
   car = { ...game.config.car };
   showTuning();
@@ -223,7 +217,7 @@ $('copy').addEventListener('click', async () => {
   }
 });
 
-$('track').replaceChildren(...Object.entries(game.tracks).map(([id, track]) => new Option(track.meta.display_name ?? id, id)));
+setUpTrackPicker($('track'), game.tracks, openTrack);
 showTuning();
 openTrack();
 stage.renderer.setAnimationLoop(() => {

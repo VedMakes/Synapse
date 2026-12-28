@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SYNAPSE</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="arena.css">
+</head>
+<body>
+  <canvas id="view" aria-hidden="true"></canvas>
+
+  <main id="menu">
+    <h1>SYNAPSE</h1>
+    <p>Drive it yourself, or build a driver that does.</p>
+    <nav>
+      <a class="button primary" href="drive.html">Drive</a>
+      <a class="button" href="arena.html">Race online</a>
+      <details>
+        <summary class="button">Train a driver</summary>
+        <p>Training runs on your own computer. Start the workshop from the SYNAPSE folder:</p>
+        <code>.venv/bin/python tools/participant_ui.py</code>
+        <p>Then <a href="http://127.0.0.1:8766/" target="_blank" rel="noopener">open the workshop</a>.</p>
+      </details>
+    </nav>
+    <label for="track">Track</label>
+    <select id="track"></select>
+    <p id="track-facts"></p>
+  </main>
+
+  <script type="importmap">{"imports": {"three": "./vendor/three.module.min.js"}}</script>
+  <script type="module" src="menu.js"></script>
+</body>
+</html>

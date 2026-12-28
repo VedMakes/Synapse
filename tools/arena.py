@@ -59,7 +59,7 @@ def serve(args: argparse.Namespace) -> None:
         print(f"Offer a race computer with: python tools/arena.py host --url ws://<address>:{port}{ARENA_PATH}", flush=True)
 
     asyncio.run(serve_arena(
-        arena, web_root=ROOT / "renderer", index="arena.html", host=args.bind, port=args.port, ready=ready,
+        arena, web_root=ROOT / "renderer", index="menu.html", host=args.bind, port=args.port, ready=ready,
     ))
 
 

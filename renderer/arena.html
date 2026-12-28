@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>SYNAPSE Arena</title>
+  <title>SYNAPSE Race online</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="arena.css">
 </head>
@@ -11,7 +11,7 @@
   <canvas id="view" aria-label="Race view"></canvas>
 
   <main id="join" class="panel">
-    <h1>SYNAPSE Arena</h1>
+    <h1>Race online</h1>
     <p>Train a driver. Race it against everyone else's.</p>
     <form id="join-form">
       <label for="name">Name</label>
@@ -23,7 +23,7 @@
       </div>
       <button type="submit" value="private" class="link">Create a private room</button>
     </form>
-    <a href="drive.html">Drive the car yourself</a>
+    <a href="./">Main menu</a>
   </main>
 
   <main id="room" class="panel" hidden>
@@ -54,6 +54,7 @@
     </section>
     <button id="start" type="button" class="primary"></button>
     <p id="host-status"></p>
+    <a href="./">Leave room</a>
   </main>
 
   <aside id="standings" hidden>
