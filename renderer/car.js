@@ -10,6 +10,10 @@ const AXLE_M = 1.4;
 const WHEEL_RADIUS_M = 0.44;
 const LANE_M = 1.3;
 const PAINT_PX_PER_M = 128;
+const GLOW_PX_PER_M = 64;
+const GLOW_REACH_M = 1;
+const GLOW_BELOW_M = 0.5; // Higher parts, such as the rear wing, do not shape the light.
+const GLOW_LAYERS = [{ spread: 0.22, blur: 0.8, strength: 0.4 }, { spread: 0.1, blur: 0.14, strength: 0.75 }];
 
 // A livery is a picture of the car from above, in metres: x runs from left to right, y from nose to tail.
 const PATTERNS = {
@@ -135,16 +139,46 @@ function bodyShapes() {
   };
 }
 
-/** Coloured light spilling out from under a car, drawn on the road: far cheaper than a real light per car. */
-function buildUnderglow(color) {
-  const canvas = Object.assign(document.createElement('canvas'), { width: 128, height: 128 });
+/** The outline of a model's low parts seen from above: x runs to the car's left, y to its nose, in metres. */
+function footprint(model) {
+  const path = new Path2D();
+  model.updateMatrixWorld(true);
+  model.traverse((node) => {
+    if (!node.isMesh) return;
+    const { position } = (node.geometry.index ? node.geometry.toNonIndexed() : node.geometry).attributes;
+    for (let i = 0; i < position.count; i += 3) {
+      const [a, b, c] = [0, 1, 2].map((k) => new THREE.Vector3().fromBufferAttribute(position, i + k).applyMatrix4(node.matrixWorld));
+      if (Math.min(a.y, b.y, c.y) > GLOW_BELOW_M) continue;
+      // Triangles must turn the same way, or overlapping ones would cancel out.
+      const turn = (b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x);
+      const [first, ...rest] = turn > 0 ? [a, b, c] : [a, c, b];
+      path.moveTo(first.x, first.z);
+      for (const point of rest) path.lineTo(point.x, point.z);
+      path.closePath();
+    }
+  });
+  return path;
+}
+
+/** Coloured light in the shape of a car's underside, drawn on the road: far cheaper than a real light per car. */
+function buildUnderglow(model, color) {
+  const [width, length] = [WIDTH_M + 2 * GLOW_REACH_M, LENGTH_M + 2 * GLOW_REACH_M];
+  const canvas = Object.assign(document.createElement('canvas'), { width: width * GLOW_PX_PER_M, height: length * GLOW_PX_PER_M });
   const ctx = canvas.getContext('2d');
-  const fade = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
-  for (const [stop, alpha] of [[0, 1], [0.45, 0.9], [0.7, 0.3], [1, 0]]) fade.addColorStop(stop, `rgba(255, 255, 255, ${alpha})`);
-  ctx.fillStyle = fade;
-  ctx.fillRect(0, 0, 128, 128);
+  // Draw outside the picture and keep only the shadow, which every browser can blur.
+  ctx.shadowOffsetX = 2 * canvas.width;
+  ctx.setTransform(GLOW_PX_PER_M, 0, 0, GLOW_PX_PER_M, -1.5 * canvas.width, canvas.height / 2);
+  ctx.lineJoin = 'round';
+  const shape = footprint(model);
+  for (const { spread, blur, strength } of GLOW_LAYERS) {
+    ctx.shadowColor = `rgba(255, 255, 255, ${strength})`;
+    ctx.shadowBlur = blur * GLOW_PX_PER_M;
+    ctx.lineWidth = 2 * spread;
+    ctx.stroke(shape);
+    ctx.fill(shape);
+  }
   const glow = new THREE.Mesh(
-    new THREE.PlaneGeometry(WIDTH_M * 2.4, LENGTH_M * 1.6).rotateX(-Math.PI / 2),
+    new THREE.PlaneGeometry(width, length).rotateX(-Math.PI / 2),
     new THREE.MeshBasicMaterial({
       color, map: new THREE.CanvasTexture(canvas), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
     }),
@@ -180,7 +214,7 @@ export function buildCar(livery, number) {
   const rainLight = new THREE.Mesh(box(0, 0.4, -1.82, 0.2, 0.14, 0.06), new THREE.MeshBasicMaterial({ color: 0xff0033 }));
   chassis.add(rainLight);
 
-  const car = new THREE.Group().add(chassis, buildUnderglow(livery.glow));
+  const car = new THREE.Group().add(chassis);
   const wheels = [];
   const frontWheels = [];
   for (const [z, width] of [[AXLE_M, 0.4], [-AXLE_M, 0.5]]) {
@@ -195,6 +229,7 @@ export function buildCar(livery, number) {
       if (z > 0) frontWheels.push(mount);
     }
   }
+  car.add(buildUnderglow(car, livery.glow));
   car.userData = { chassis, wheels, frontWheels, rainLight, outline, materials: Object.values(materials) };
   return shadeWithClouds(car);
 }
