@@ -10,17 +10,19 @@ const MUTE_KEY = 'synapse-muted';
 const SMOOTH_S = 0.025;
 const ECHO_S = 1.3;
 const VOLUME = 0.8;
+const RIVAL_RPMS = [4500, 8000, 12000]; // Of the loops, enough for a car outside.
 const RIVAL_VOLUME = 0.7;
 const CROWD_VOLUME = 1.8;
+const EARSHOT_M = 450;
 const CEILING_RANGE = 4; // The loudest level the curve covers.
 const RIVAL_DOPPLER = 3;
 
-/** Return each loop's share at these revs: the two nearest blend, at constant power. */
-function blend(rpm) {
-  const above = Math.max(1, LOOP_RPMS.findIndex((value) => value >= rpm));
-  const [low, high] = [LOOP_RPMS[above - 1], LOOP_RPMS[above]];
+/** Return the share at these revs of loops made for each of `rpms`: the two nearest blend, at constant power. */
+function blend(rpm, rpms) {
+  const above = Math.max(1, rpms.findIndex((value) => value >= rpm));
+  const [low, high] = [rpms[above - 1], rpms[above]];
   const t = clamp((rpm - low) / (high - low), 0, 1);
-  return LOOP_RPMS.map((_, i) => (i === above - 1 ? Math.sqrt(1 - t) : i === above ? Math.sqrt(t) : 0));
+  return rpms.map((_, i) => (i === above - 1 ? Math.sqrt(1 - t) : i === above ? Math.sqrt(t) : 0));
 }
 
 /** Return a curve that passes levels up to 0.8 unchanged and bends louder ones to stay below 1. */
@@ -32,17 +34,34 @@ function softCeiling() {
   });
 }
 
+/** Return a switch that connects two nodes. The browser does no work for what is disconnected. */
+function link(from, to) {
+  let connected = false;
+  return (wanted) => {
+    if (wanted === connected) return;
+    connected = wanted;
+    if (wanted) from.connect(to);
+    else from.disconnect(to);
+  };
+}
+
+/** Let these settings change once per block of 128 samples: working them out for every sample is slow. */
+function inBlocks(...params) {
+  for (const param of params) param.automationRate = 'k-rate';
+}
+
 /** The waveforms that every voice shares, made once for an audio context. */
 class Sounds {
   constructor(context, crowd) {
     this.context = context;
+    this.targets = new Map();
     this.noise = this.buffer([this.hiss(2, 1)]);
     // The echoes of a single clap in a tunnel.
     const fade = (samples) => samples.map((value, i) => value * Math.exp((-6 * i) / samples.length));
     this.echoes = this.buffer([fade(this.hiss(ECHO_S, 2)), fade(this.hiss(ECHO_S, 3))]);
     this.thumps = this.buffer([thumpLoop(context.sampleRate)]);
     this.engine = [false, true].map((onThrottle) => (
-      LOOP_RPMS.map((rpm) => this.buffer([engineLoop(rpm, onThrottle, context.sampleRate)]))
+      new Map(LOOP_RPMS.map((rpm) => [rpm, this.buffer([engineLoop(rpm, onThrottle, context.sampleRate)])]))
     ));
     this.crowd = this.buffer([crowd], CROWD_SAMPLE_RATE);
   }
@@ -60,6 +79,8 @@ class Sounds {
 
   /** Move a setting smoothly, so that it never clicks. */
   set(param, value) {
+    if (this.targets.get(param) === value) return; // A setting at rest costs nothing.
+    this.targets.set(param, value);
     param.setTargetAtTime(value, this.context.currentTime, SMOOTH_S);
   }
 
@@ -92,9 +113,10 @@ class Sounds {
   }
 }
 
-/** One car's engine and exhaust. */
+/** One car's engine and exhaust. It blends the loops for `rpms`: more of them sound better and cost more. */
 class Engine {
-  constructor(sounds, out) {
+  constructor(sounds, out, rpms) {
+    this.rpms = rpms;
     this.sounds = sounds;
     this.out = out;
     this.thumps = sounds.loop(sounds.thumps, out);
@@ -102,16 +124,16 @@ class Engine {
     const body = new BiquadFilterNode(sounds.context, { type: 'lowshelf', frequency: 450, gain: 7 });
     tone.connect(body).connect(out);
     const at = sounds.context.currentTime + 0.05; // Together, so the loops stay in step.
-    this.loops = sounds.engine.map((buffers) => buffers.map((buffer) => sounds.loop(buffer, tone, { at })));
+    this.loops = sounds.engine.map((buffers) => rpms.map((rpm) => sounds.loop(buffers.get(rpm), tone, { at })));
   }
 
   /** Follow the gearbox. `pitch` scales every frequency. */
   update({ rpm, load, shiftedUp }, pitch) {
     const { sounds } = this;
     const revs = rpm / REDLINE_RPM;
-    const shares = blend(rpm);
+    const shares = blend(rpm, this.rpms);
     this.loops.forEach((loops, onThrottle) => loops.forEach((loop, i) => {
-      sounds.set(loop.rate, (pitch * rpm) / LOOP_RPMS[i]);
+      sounds.set(loop.rate, (pitch * rpm) / this.rpms[i]);
       sounds.set(loop.gain, (0.45 + 0.55 * revs) * shares[i] * (onThrottle ? Math.sqrt(load) : 0.55 * Math.sqrt(1 - load)));
     }));
     // The exhaust thumps along under power, and hardest when the driver lifts off at high revs.
@@ -126,9 +148,10 @@ class OwnCar {
   constructor(sounds, out) {
     this.sounds = sounds;
     this.out = out;
-    this.engine = new Engine(sounds, out);
+    this.engine = new Engine(sounds, out, LOOP_RPMS);
     const hiss = (type, frequency, Q) => {
       const filter = new BiquadFilterNode(sounds.context, { type, frequency, Q });
+      inBlocks(filter.frequency);
       filter.connect(out);
       return { gain: sounds.loop(sounds.noise, filter).gain, frequency: filter.frequency };
     };
@@ -161,7 +184,9 @@ class Place {
     this.input = new BiquadFilterNode(sounds.context, { type: 'lowpass', Q: 0 });
     this.panner = new PannerNode(sounds.context, { distanceModel: 'inverse', ...options });
     this.volume = new GainNode(sounds.context, { gain: 0 });
-    this.input.connect(this.panner).connect(this.volume).connect(out);
+    inBlocks(this.input.frequency, this.panner.positionX, this.panner.positionZ);
+    this.input.connect(this.panner).connect(this.volume);
+    this.hear = link(this.volume, out);
   }
 
   move({ ahead, right, distance }) {
@@ -169,11 +194,13 @@ class Place {
     sounds.set(panner.positionX, right);
     sounds.set(panner.positionZ, -ahead);
     sounds.set(this.input.frequency, 9000 / (1 + distance / 40));
-    sounds.set(this.volume.gain, this.loudness);
+    // Fades to nothing at the edge of earshot, so that leaving it makes no click.
+    sounds.set(this.volume.gain, this.loudness * clamp(4 * (1 - distance / EARSHOT_M), 0, 1));
+    this.hear(distance < EARSHOT_M);
   }
 
   silence() {
-    this.sounds.set(this.volume.gain, 0);
+    this.hear(false);
   }
 }
 
@@ -181,7 +208,7 @@ class Place {
 class Rival {
   constructor(sounds, out) {
     this.place = new Place(sounds, out, RIVAL_VOLUME, { panningModel: 'HRTF', refDistance: 7 });
-    this.engine = new Engine(sounds, this.place.input);
+    this.engine = new Engine(sounds, this.place.input, RIVAL_RPMS);
   }
 
   update(listener, car) {
@@ -221,8 +248,9 @@ export class Soundscape {
     this.crowdOut = limiter;
     this.carsOut = new GainNode(context); // A tunnel echoes the cars.
     this.carsOut.connect(limiter);
-    this.echo = new GainNode(context, { gain: 0 });
-    this.carsOut.connect(this.echo).connect(new ConvolverNode(context, { buffer: this.sounds.echoes })).connect(limiter);
+    const echo = new GainNode(context, { gain: 0.35 });
+    this.echo = link(this.carsOut, echo);
+    echo.connect(new ConvolverNode(context, { buffer: this.sounds.echoes })).connect(limiter);
     this.car = new OwnCar(this.sounds, this.carsOut);
     this.rivals = [];
     this.crowds = [];
@@ -234,7 +262,7 @@ export class Soundscape {
    */
   update({ car, rivals = [], stands, indoors }) {
     this.sounds.set(this.volume.gain, VOLUME / CEILING_RANGE);
-    this.sounds.set(this.echo.gain, 0.35 * Number(indoors));
+    this.echo(indoors);
     this.car.update(car);
     const place = (voices, sources, make) => {
       while (voices.length < sources.length) voices.push(make(voices.length));
