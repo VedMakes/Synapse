@@ -35,6 +35,17 @@ export function sharpestCorners(track, count, apart) {
   return corners;
 }
 
+const LOW_CAMERA_M = 5;
+const [CLEAR_M, RAMP_M] = [25, 40]; // A camera trails its car, so it stays low until it has left the tunnel too.
+
+/** Return a camera's height above the road: as wanted in the open, but low enough for a roof in and near tunnels. */
+export function heightUnderRoof(wanted, tunnels, distance) {
+  const gap = Math.min(...tunnels.map(({ from, to }) => Math.max(from - distance, distance - to, 0)));
+  const open = Math.min(1, Math.max(0, (gap - CLEAR_M) / RAMP_M));
+  const low = Math.min(wanted, LOW_CAMERA_M);
+  return low + (wanted - low) * open * open * (3 - 2 * open);
+}
+
 /** Return the index of the point a distance along the lap, which may lie before the start or past the finish. */
 export function indexAt(track, distance) {
   const s = ((distance % track.L) + track.L) % track.L;

@@ -71,10 +71,10 @@ function beamGeometry() {
 
 /**
  * Build the floodlights. Each has a `foot` whose -z side faces the road, and a `target` on the road.
- * The glow and the beams go on the given layer, so that they are drawn only at night.
+ * Lamps elsewhere light the road around `otherTargets`. The glow and the beams go on the given layer, so that they are drawn only at night.
  */
-export function buildFloodlights(places, nightLayer) {
-  mapPools(places.map(({ target }) => target));
+export function buildFloodlights(places, otherTargets, nightLayer) {
+  mapPools([...places.map(({ target }) => target), ...otherTargets]);
   const pole = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.8, roughness: 0.2 });
   const glowing = { color: LAMP, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false };
   const repeat = (geometry, material, matrixAt) => {

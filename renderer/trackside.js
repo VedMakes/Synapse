@@ -46,9 +46,10 @@ export function beside(track, index, side, distance) {
 
 /**
  * Stand an object of the given radius beside the road, its back to the open land,
- * on whichever of the sides has more room. Return null where none has enough.
+ * on whichever of the sides has more room. Return null where none has enough, and at a tunnel.
  */
 export function placeBeside(track, index, gap, radius, land, sides = WALLS) {
+  if (track.tunnels.some(({ from, to }) => track.s[index] > from - radius && track.s[index] < to + radius)) return null;
   const [spot] = sides.map((side) => {
     const place = beside(track, index, side, gap + radius);
     let nearest = Infinity;
@@ -160,8 +161,10 @@ export function buildBanners(track, name) {
   for (let slot = 0; slot < count; slot++) {
     // The start has a gantry of its own.
     const options = Array.from({ length: 40 }, (_, k) => indexAt(track, ((slot + 0.25 + k / 80) * track.L) / count));
-    const cost = (i) => width(i) + 1500 * Math.abs(track.curvature[i]);
+    const roofed = (i) => track.tunnels.some(({ from, to }) => track.s[i] > from - 30 && track.s[i] < to + 30);
+    const cost = (i) => width(i) + 1500 * Math.abs(track.curvature[i]) + (roofed(i) ? Infinity : 0);
     const index = options.reduce((best, i) => (cost(i) < cost(best) ? i : best));
+    if (roofed(index)) continue;
     const feet = WALLS.map((side) => beside(track, index, side, 1));
     const crossesRoad = feet.some((foot) => track.centerline.some(([x, y]) => Math.hypot(x - foot.x, y - foot.y) < foot.width));
     if (crossesRoad) continue;

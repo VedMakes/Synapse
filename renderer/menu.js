@@ -6,6 +6,8 @@ import { lapAt } from './laps.js';
 import { lapTime, lerpAngle } from './playback.js';
 import { Road } from './road.js';
 import { bestLap, setUpTrackPicker } from './saved.js';
+import { heightUnderRoof } from './shapes.js';
+import { SURROUNDINGS } from './surroundings.js';
 import { buildTrackScene, createStage, disposeScene } from './scene.js';
 
 // High and in line with the car, so walls and hillsides stay out of the way.
@@ -40,7 +42,7 @@ async function openTrack() {
   const group = new THREE.Group().add(buildTrackScene(track), ...cars);
   stage.scene.add(group);
   const fastest = laps.drivers.reduce((a, b) => (b.lap_time_s < a.lap_time_s ? b : a));
-  show = { road, laps, cars, group, fastest, time: 0, heading: null };
+  show = { tunnels: SURROUNDINGS[id]?.tunnels ?? [], road, laps, cars, group, fastest, time: 0, heading: null };
 }
 
 function draw(seconds) {
@@ -55,7 +57,8 @@ function draw(seconds) {
   show.heading = lerpAngle(show.heading ?? heading, heading, 1 - Math.exp(-TURN_PER_S * seconds));
   const shot = show.time / SHOT_S;
   const angle = show.heading + Math.PI * (Math.floor(shot) + 1) + SWAY_RAD * Math.sin(2 * Math.PI * shot);
-  stage.camera.position.set(Math.cos(angle) * CAMERA_DISTANCE_M, CAMERA_HEIGHT_M, -Math.sin(angle) * CAMERA_DISTANCE_M).add(position);
+  const height = heightUnderRoof(CAMERA_HEIGHT_M, show.tunnels, show.road.at(position.x, -position.z).s);
+  stage.camera.position.set(Math.cos(angle) * CAMERA_DISTANCE_M, height, -Math.sin(angle) * CAMERA_DISTANCE_M).add(position);
   stage.camera.lookAt(position.x, position.y + 1, position.z);
   stage.followSun(position);
 }

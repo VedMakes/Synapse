@@ -89,13 +89,16 @@ function windowPatterns() {
 
 const cast = (mesh) => Object.assign(mesh, { castShadow: true, receiveShadow: true });
 
+/** Build houses `{ height, ring }` on the land, or on a `floor` of their own. */
 export function buildTown(buildings, land) {
   const random = randomFrom(9);
   const pick = (colors) => colors[Math.floor(random() * colors.length)];
-  const blocks = buildings.map(({ height, ring }) => {
+  const blocks = buildings.map(({ height, ring, floor }) => {
+    const paint = { wall: pick(PLASTER), roof: pick(ROOFS) };
+    if (floor !== undefined) return { ring, bottom: floor, top: floor + height, ...paint };
     const ground = ring.map(([x, y]) => land(x, y));
     const lowest = Math.min(...ground);
-    return { ring, bottom: lowest - FOOTING_M, top: lowest + height, wall: pick(PLASTER), roof: pick(ROOFS) };
+    return { ring, bottom: lowest - FOOTING_M, top: lowest + height, ...paint };
   });
   const [walls, roofs] = raise(blocks, STOREY_M);
   const [map, emissiveMap] = windowPatterns();
@@ -138,6 +141,13 @@ export function buildHarbour({ piers, yachts }, level, range, nightLayer) {
   const group = new THREE.Group();
   group.add(sea, ...raise(blocks, STOREY_M).map((shape) => cast(new THREE.Mesh(shape, painted()))), copies(mergeBoxes(YACHT), painted([0.5, 0.48, 0.95]), places), lights);
   return group;
+}
+
+/** Build swimming pools `{ ring, level }` sunk into the ground. */
+export function buildPools(pools) {
+  const [stone, water] = [0xf1ead9, 0x35c9e0].map((color) => new THREE.Color(color));
+  const blocks = pools.map(({ ring, level }) => ({ ring, bottom: level - FOOTING_M, top: level, wall: stone, roof: water }));
+  return new THREE.Group().add(...raise(blocks, STOREY_M).map((shape) => cast(new THREE.Mesh(shape, painted([0.5, 0.6, 1.1])))));
 }
 
 /** Build palms at the given `{ x, y, ground, height }` places. */

@@ -9,8 +9,9 @@ import { plantTrees } from './planting.js';
 import { Road } from './road.js';
 import { distanceTo, indexAt, isInside } from './shapes.js';
 import { SURROUNDINGS } from './surroundings.js';
-import { buildHarbour, buildPalms, buildTown, standingBuildings } from './town.js';
+import { buildHarbour, buildPalms, buildPools, buildTown, standingBuildings } from './town.js';
 import { beside, buildBanners, buildBrakingSigns, buildGrandstands, buildWallBoards, placeBeside } from './trackside.js';
+import { buildTunnels, buildingsOnTop, tunnelPools } from './tunnel.js';
 
 // Each surface by day and in the dark: blues and violets, so that the warm floodlights stand out against them.
 const PALETTE = {
@@ -335,6 +336,7 @@ function floodlightPlaces(track, land) {
   return places.filter(({ foot }) => foot);
 }
 
+const POOL_REACH_M = 120; // Longer than any pool.
 const GROUND_CELL_M = 8;
 const VIEW_RANGE_M = 2000;
 
@@ -430,15 +432,30 @@ function standOnSlope(group, { x, y, height, slope: [climbX, climbY] }) {
 }
 
 /** Build the complete, sunlit 3D track environment. */
-export function buildTrackScene(trackData) {
+/** Return the land with a flat spot dug for each pool, which lies just above it. */
+function digPools(land, pools) {
+  const margin = Math.SQRT2 * GROUND_CELL_M;
+  return (x, y) => {
+    const level = land(x, y);
+    return pools.reduce((lowest, pool) => (
+      Math.hypot(pool.ring[0][0] - x, pool.ring[0][1] - y) < POOL_REACH_M && distanceTo(pool.ring, x, y) < margin
+        ? Math.min(lowest, pool.level - 0.3) : lowest), level);
+  };
+}
+
+export function buildTrackScene(geometry) {
+  const id = geometry.meta?.id;
+  const around = SURROUNDINGS[id] ?? {};
+  const tunnels = around.tunnels ?? [];
+  const trackData = { ...geometry, tunnels };
   const road = new Road(trackData);
-  const track = smoothTrack(trackData, road.height);
+  const track = { ...smoothTrack(trackData, road.height), tunnels };
   const group = new THREE.Group();
 
-  const id = trackData.meta?.id;
-  const around = SURROUNDINGS[id] ?? {};
   const seaLevel = Math.min(...road.height) - SEA_BELOW_ROAD_M;
-  const land = landAround(trackData, road, around, seaLevel);
+  const hills = landAround(trackData, road, around, seaLevel);
+  const pools = (around.pools ?? []).map((ring) => ({ ring, level: Math.min(...ring.map(([x, y]) => hills(x, y))) + 0.3 }));
+  const land = digPools(hills, pools);
   group.add(buildGround(trackData, land, surface(around.sea ? 'paving' : 'grass', { roughness: 0.9, metalness: 0.05 })));
 
   // 1. Asphalt Road Surface (Realistic grey racing tarmac)
@@ -485,7 +502,8 @@ export function buildTrackScene(trackData) {
 
   // 8. Stadium Perimeter Lights (100% on the outer perimeter)
   const lights = floodlightPlaces(trackData, land);
-  group.add(buildFloodlights(lights, NIGHT_LAYER));
+  group.add(buildFloodlights(lights, tunnelPools(track, tunnels), NIGHT_LAYER));
+  group.add(buildTunnels(track, tunnels));
 
   // 9. Grandstands, banners, boards and braking signs
   const stands = buildGrandstands(track, land);
@@ -497,7 +515,8 @@ export function buildTrackScene(trackData) {
   const spots = (objects, radius) => objects.map(({ position }) => ({ x: position.x, y: -position.z, radius }));
   const feet = lights.map(({ foot }) => foot);
   const buildings = standingBuildings(around.buildings ?? [], [...spots(feet, 2), ...spots(stands.places, 9)]);
-  if (buildings.length) scenery.add(buildTown(buildings, land));
+  if (buildings.length) scenery.add(buildTown([...buildings, ...buildingsOnTop(track, tunnels)], land));
+  if (pools.length) group.add(buildPools(pools));
   if (around.sea) {
     group.add(buildHarbour(around, seaLevel, VIEW_RANGE_M, NIGHT_LAYER));
     scenery.add(buildPalms(palmPlaces(trackData, land, buildings, [...spots(feet, 3), ...spots(stands.places, 9)])));

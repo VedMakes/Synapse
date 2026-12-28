@@ -1,6 +1,6 @@
-"""Build ``renderer/surroundings.js``: the buildings, shore, piers and hills around each circuit.
+"""Build ``renderer/surroundings.js``: the buildings, shore, piers, tunnels, pools and hills around each circuit.
 
-``tracks/sources/*_map.json`` holds building outlines, coastlines and piers from OpenStreetMap,
+``tracks/sources/*_map.json`` holds building outlines, coastlines, piers, pools and tunnels over the road from OpenStreetMap,
 and ``*_land.json`` ground heights from NASA SRTM. Our roads are wider than the real ones, so
 outlines move back behind the barriers. Buildings step up with their distance from the road, and
 none hides the road ahead from a driver. This is scenery only; the simulator never reads it.
@@ -34,6 +34,7 @@ HILL_FROM_M = 90.0  # Nearer land follows the road's own height.
 OFFSHORE_M = 9000.0
 YACHT_SPACING_M = 9.0
 YACHT_RANGE_M = 320.0
+POOL_RANGE_M = 60.0
 
 
 def inside(ring: np.ndarray, points: np.ndarray) -> np.ndarray:
@@ -200,6 +201,18 @@ def moor_yachts(piers: list[np.ndarray], sea: np.ndarray, road: Corridor) -> lis
     return yachts
 
 
+def cover_road(line: np.ndarray, sea: np.ndarray, road: Corridor, s: np.ndarray) -> dict[str, object]:
+    """Return the stretch of the lap that a real tunnel covers, and its side towards the sea."""
+
+    index = np.argmin(np.linalg.norm(line[:, None] - road.points, axis=2), axis=1)
+    first, last = int(index.min()), int(index.max())
+    ahead = road.points[last] - road.points[first]
+    to_shore = sea[:-4][:, None] - road.points[first:last]
+    shore = to_shore.reshape(-1, 2)[np.argmin(np.linalg.norm(to_shore, axis=2))]
+    side = "barrier_left" if ahead[0] * shore[1] - ahead[1] * shore[0] > 0 else "barrier_right"
+    return {"from": round(float(s[first]), 1), "to": round(float(s[last]), 1), "open": side}
+
+
 def numbers(values) -> list:
     return np.round(np.asarray(values), 1).tolist()
 
@@ -224,6 +237,10 @@ def build(track_id: str) -> dict[str, list]:
         piers = [pier for pier in piers if np.min(road.nearest(pier)[0]) < YACHT_RANGE_M and np.min(road.nearest(pier)[0]) > 0]
         result |= {"sea": numbers(sea), "piers": [numbers(pier) for pier in piers],
                    "yachts": [[*numbers(yacht[:2]), round(yacht[2], 2), round(yacht[3], 1)] for yacht in moor_yachts(piers, sea, road)]}
+        result["tunnels"] = [cover_road(to_metres(line), sea, road, np.asarray(track["s"])) for line in entries["tunnels"]]
+    pools = [road.set_back(pool) for pool in map(to_metres, entries.get("pools", []))
+             if np.min(road.nearest(pool)[0]) < POOL_RANGE_M]
+    result["pools"] = [numbers(pool if area(pool) > 0 else pool[::-1]) for pool in pools if pool is not None]
     land_path = SOURCE_DIR / f"{track_id}_land.json"
     if land_path.exists():
         land = np.asarray(json.loads(land_path.read_text(encoding="utf-8")))

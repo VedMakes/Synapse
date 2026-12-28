@@ -45,3 +45,16 @@ test('shape helpers measure outlines, laps and corners', async () => {
   assert.equal(indexAt(lap, 105), 0);
   assert.deepEqual(sharpestCorners(lap, 2, 20), [9, 4]);
 });
+
+test('the tunnel covers the lap from Portier towards the harbour, open to the sea', async () => {
+  const { heightUnderRoof } = await shapes;
+  const { SURROUNDINGS } = await import('../renderer/surroundings.js');
+  const [tunnel, ...others] = SURROUNDINGS.monaco.tunnels;
+  assert.equal(others.length, 0);
+  assert.ok(tunnel.from > 600 && tunnel.to < 1000 && tunnel.to - tunnel.from > 300);
+  assert.equal(tunnel.open, 'barrier_left');
+  assert.equal(heightUnderRoof(16, [tunnel], 800), 5);
+  assert.equal(heightUnderRoof(3.6, [tunnel], 800), 3.6);
+  assert.equal(heightUnderRoof(16, [tunnel], 1500), 16);
+  assert.equal(heightUnderRoof(16, [], 800), 16);
+});

@@ -14,6 +14,8 @@ import * as THREE from 'three';
 import { buildCar, poseCar } from './car.js';
 import { connectLive, parseLiveMessage } from './live_source.js';
 import { Road } from './road.js';
+import { heightUnderRoof } from './shapes.js';
+import { SURROUNDINGS } from './surroundings.js';
 import { buildTrackScene, createStage, lerpAngle } from './scene.js';
 
 // ============================================================
@@ -84,6 +86,7 @@ let replayA = null, replayB = null;
 let carModelA = null, carModelB = null;
 let trackGroup = null;
 let road = null;
+let tunnels = [];
 let liveMode = false;
 let liveSocket = null;
 let liveRunId = null;
@@ -355,6 +358,7 @@ function loadRaceIntoScene() {
 
   // Build track
   road = new Road(track);
+  tunnels = SURROUNDINGS[track.meta?.id]?.tunnels ?? [];
   trackGroup = buildTrackScene(track);
   scene.add(trackGroup);
 
@@ -634,7 +638,7 @@ function updateCamera(sA, sB, rotYA, rotYB, dt) {
     const fwdZ = Math.cos(avgRotY);
 
     const dist = Math.min(32, 17 + carDist * 0.55);
-    const height = Math.min(14, 6.5 + carDist * 0.25);
+    const height = heightUnderRoof(Math.min(14, 6.5 + carDist * 0.25), tunnels, road.at(midX, -midZ).s);
 
     camTargetPos.set(midX - fwdX * dist, midY + height, midZ - fwdZ * dist);
     camTargetLook.set(midX + fwdX * 5, midY + 1.2, midZ + fwdZ * 5);
