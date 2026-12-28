@@ -7,10 +7,10 @@ import { Road } from './road.js';
 import { bestLap, setUpTrackPicker } from './saved.js';
 import { CAR_COLORS, buildF1CarModel, buildTrackScene, createStage, disposeScene, inLane, poseCar } from './scene.js';
 
-// The camera stays in line with the car, so it is always over the road and no wall can block it.
+// High and in line with the car, so walls and hillsides stay out of the way.
 const SHOT_S = 9; // Then it cuts between behind and in front.
-const CAMERA_DISTANCE_M = 10;
-const CAMERA_HEIGHT_M = 3.8;
+const CAMERA_DISTANCE_M = 20;
+const CAMERA_HEIGHT_M = 16;
 const SWAY_RAD = 0.45;
 const TURN_PER_S = 3;
 const MAX_FRAME_S = 0.1;
