@@ -82,43 +82,33 @@ function cloudGeometry(pattern) {
 }
 
 const pattern = cloudPattern();
-const shadow = {
+const uniforms = {
   cloudMap: { value: new THREE.DataTexture(pattern.map((cloud) => cloud * 255), CELLS, CELLS, THREE.RedFormat) },
   cloudOffset: { value: new THREE.Vector2() },
   cloudSun: { value: new THREE.Vector3(0, 1, 0) },
 };
-shadow.cloudMap.value.wrapS = THREE.RepeatWrapping;
-shadow.cloudMap.value.wrapT = THREE.RepeatWrapping;
-shadow.cloudMap.value.needsUpdate = true;
+uniforms.cloudMap.value.wrapS = THREE.RepeatWrapping;
+uniforms.cloudMap.value.wrapT = THREE.RepeatWrapping;
+uniforms.cloudMap.value.needsUpdate = true;
 
-/** Let cloud shadows fall on every lit part of an object. */
-export function shadeWithClouds(object) {
-  const lookup = `
-    getDirectionalLightInfo( directionalLight, directLight );
-    vec2 cloudPoint = cloudWorld.xz + cloudSun.xz * ( ( ${HEIGHT_M.toFixed(1)} - cloudWorld.y ) / cloudSun.y );
-    directLight.color *= 1.0 - ${SHADE.toFixed(2)} * texture2D( cloudMap, ( cloudPoint - cloudOffset ) / ${TILE_M.toFixed(1)} ).r;`;
-  const lights = THREE.ShaderChunk.lights_fragment_begin.replace('getDirectionalLightInfo( directionalLight, directLight );', lookup);
-  object.traverse((node) => {
-    for (const material of [node.material ?? []].flat()) {
-      if (!material.isMeshStandardMaterial) continue;
-      material.onBeforeCompile = (shader) => {
-        Object.assign(shader.uniforms, shadow);
-        shader.vertexShader = `varying vec3 cloudWorld;\n${shader.vertexShader}`.replace(
-          '#include <project_vertex>', '#include <project_vertex>\ncloudWorld = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;',
-        );
-        shader.fragmentShader = `varying vec3 cloudWorld;\nuniform sampler2D cloudMap;\nuniform vec2 cloudOffset;\nuniform vec3 cloudSun;\n${
-          shader.fragmentShader.replace('#include <lights_fragment_begin>', lights)}`;
-      };
-    }
-  });
-  return object;
-}
+/** How much sunlight passes the clouds to a point in the world, for the shared surface shader. */
+export const cloudShadow = {
+  uniforms,
+  glsl: `
+    uniform sampler2D cloudMap;
+    uniform vec2 cloudOffset;
+    uniform vec3 cloudSun;
+    float sunThroughClouds( vec3 point ) {
+      vec2 cloudPoint = point.xz + cloudSun.xz * ( ( ${HEIGHT_M.toFixed(1)} - point.y ) / cloudSun.y );
+      return 1.0 - ${SHADE.toFixed(2)} * texture2D( cloudMap, ( cloudPoint - cloudOffset ) / ${TILE_M.toFixed(1)} ).r;
+    }`,
+};
 
 /** Build a cloud layer that reaches the given range in every direction. Call its ``drift`` before drawing each frame. */
 export function buildClouds(sunDirection, range) {
   const around = Math.ceil(range / TILE_M);
   const across = 2 * around + 1;
-  shadow.cloudSun.value.copy(sunDirection);
+  uniforms.cloudSun.value.copy(sunDirection);
   const clouds = new THREE.InstancedMesh(
     cloudGeometry(pattern),
     new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.88, toneMapped: false }),
@@ -133,7 +123,7 @@ export function buildClouds(sunDirection, range) {
   /** Move the clouds with the wind, keeping the middle tile over the camera. */
   const drift = (seconds, camera) => {
     const wind = (seconds * DRIFT_MPS) % TILE_M;
-    shadow.cloudOffset.value.set(wind, 0);
+    uniforms.cloudOffset.value.set(wind, 0);
     const tile = (position, offset) => Math.floor((position - offset) / TILE_M) * TILE_M + offset;
     clouds.position.set(tile(camera.position.x, wind), HEIGHT_M, tile(camera.position.z, 0));
     clouds.visible = camera.position.y < HEIGHT_M; // An overhead camera needs to see the track.

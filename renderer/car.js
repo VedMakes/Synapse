@@ -1,7 +1,7 @@
 /* The toy F1 car every SYNAPSE viewer draws, and the liveries painted on it. */
 
 import * as THREE from 'three';
-import { shadeWithClouds } from './clouds.js';
+import { lightSurfaces } from './lighting.js';
 import { NIGHT_LAYER, placeOnRoad } from './scene.js';
 
 const LENGTH_M = 4.8;
@@ -231,7 +231,7 @@ export function buildCar(livery, number) {
   }
   car.add(buildUnderglow(car, livery.glow));
   car.userData = { chassis, wheels, frontWheels, rainLight, outline, materials: Object.values(materials) };
-  return shadeWithClouds(car);
+  return lightSurfaces(car);
 }
 
 /** Ghosts share one path, so return the state moved sideways to draw car `index` of `count` beside the others. */

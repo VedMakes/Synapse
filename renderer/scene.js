@@ -1,8 +1,25 @@
 /* Shared Three.js scenery and stage used by every SYNAPSE viewer. */
 
 import * as THREE from 'three';
-import { buildClouds, shadeWithClouds } from './clouds.js';
+import { buildClouds } from './clouds.js';
+import { buildFloodlights } from './floodlights.js';
+import { lightSurfaces, nightfall } from './lighting.js';
 import { Road } from './road.js';
+
+// Each surface by day and in the dark: blues and violets, so that the warm floodlights stand out against them.
+const PALETTE = {
+  grass: [0x3d8b37, 0x17505c],
+  runoff: [0x6fae45, 0x2b7a78],
+  road: [0x363b46, 0x2c2a4a],
+  wall: [0xf8fafc, 0x8a7fd0],
+  stand: [0x334155, 0x2a2458],
+  roof: [0xe2e8f0, 0x6d63b8],
+};
+
+function surface(name, settings) {
+  const [day, night] = PALETTE[name];
+  return new THREE.MeshStandardMaterial({ color: day, userData: { night: new THREE.Color(night) }, ...settings });
+}
 
 /** Shortest-angle linear interpolation for heading (prevents wrapping jumps). */
 export function lerpAngle(a, b, t) {
@@ -43,7 +60,7 @@ function buildRibbonMesh(polyA, polyB, material, y_offset = 0) {
 }
 
 /** Build barrier walls that stand on a base level, so they also hold up a road built above the land. */
-function buildBarrierWall(poly, base, height, baseColor = 0xf1f5f9) {
+function buildBarrierWall(poly, base, height) {
   const group = new THREE.Group();
   const n = poly.length;
   const positions = [];
@@ -69,8 +86,7 @@ function buildBarrierWall(poly, base, height, baseColor = 0xf1f5f9) {
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
 
-  const mat = new THREE.MeshStandardMaterial({
-    color: baseColor,
+  const mat = surface('wall', {
     roughness: 0.35,
     metalness: 0.15,
     side: THREE.DoubleSide,
@@ -82,7 +98,6 @@ function buildBarrierWall(poly, base, height, baseColor = 0xf1f5f9) {
   group.add(wallMesh);
 
   // Top blue safety rail
-  const railMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.3, metalness: 0.4 });
   const railPoints = poly.map(p => new THREE.Vector3(p[0], p[2] + height + 0.05, -p[1]));
   railPoints.push(railPoints[0].clone());
   const railGeo = new THREE.BufferGeometry().setFromPoints(railPoints);
@@ -298,6 +313,8 @@ function buildStartFinishStructure(track) {
   return group;
 }
 
+const FLOODLIGHT_SPACING_M = 95;
+
 /** Return the point a given distance outside a barrier, and the direction away from the road there. */
 function beside(track, index, side, distance) {
   const [x, y] = track[side][index];
@@ -324,36 +341,22 @@ function placeBeside(track, index, gap, radius, land) {
   return object;
 }
 
-/** Build floodlight poles spread evenly around the lap. */
+/** Stand floodlights evenly around the lap, each aimed at the road beside it. */
 function buildStadiumLights(track, land) {
-  const group = new THREE.Group();
-  const count = 8;
-  const poleHeight = 22;
-  const poleMat = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.8, roughness: 0.2 });
-  const lampMat = new THREE.MeshBasicMaterial({ color: 0xfffbeb });
-
-  for (let i = 0; i < count; i++) {
-    const light = placeBeside(track, Math.floor((i * track.centerline.length) / count), 15, 3, land);
-    if (light === null) continue;
-
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.6, poleHeight, 8), poleMat);
-    pole.position.y = poleHeight / 2;
-    pole.castShadow = true;
-    const head = new THREE.Mesh(new THREE.BoxGeometry(4.2, 1.4, 2.0), poleMat);
-    head.position.y = poleHeight;
-    const bulb = new THREE.Mesh(new THREE.BoxGeometry(3.6, 1.0, 0.4), lampMat);
-    bulb.position.set(0, poleHeight, -1.0);
-    light.add(pole, head, bulb);
-    group.add(light);
-  }
-  return group;
+  const count = Math.round(track.L / FLOODLIGHT_SPACING_M);
+  const places = Array.from({ length: count }, (_, i) => {
+    const index = Math.floor((i * track.centerline.length) / count);
+    const [x, y] = track.centerline[index];
+    return { foot: placeBeside(track, index, 5, 3, land), target: new THREE.Vector3(x, track.height[index], -y) };
+  });
+  return buildFloodlights(places.filter(({ foot }) => foot), NIGHT_LAYER);
 }
 
 /** Build spectator stands facing the road after the start. */
 function buildGrandstands(track, land) {
   const group = new THREE.Group();
-  const standMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.5, metalness: 0.3 });
-  const roofMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.3, metalness: 0.5 });
+  const standMat = surface('stand', { roughness: 0.5, metalness: 0.3 });
+  const roofMat = surface('roof', { roughness: 0.3, metalness: 0.5 });
   const seatMats = [0xe10600, 0x2563eb].map((color) => new THREE.MeshStandardMaterial({ color }));
   const footing = 3; // Reaches into the ground, so that no side floats on a slope.
 
@@ -437,7 +440,7 @@ function buildGround(track, land) {
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
-  const ground = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: 0x3d8b37, roughness: 0.9, metalness: 0.05 }));
+  const ground = new THREE.Mesh(geometry, surface('grass', { roughness: 0.9, metalness: 0.05 }));
   ground.receiveShadow = true;
   return ground;
 }
@@ -463,8 +466,7 @@ export function buildTrackScene(trackData) {
   group.add(buildGround(trackData, land));
 
   // 1. Asphalt Road Surface (Realistic grey racing tarmac)
-  const roadMat = new THREE.MeshStandardMaterial({
-    color: 0x363b46,
+  const roadMat = surface('road', {
     roughness: 0.72,
     metalness: 0.12,
     side: THREE.DoubleSide,
@@ -472,7 +474,7 @@ export function buildTrackScene(trackData) {
   group.add(buildRibbonMesh(track.left_boundary, track.right_boundary, roadMat, 0.015));
 
   // 2. Runoff: mown grass between the road and the barriers
-  const runoffMat = new THREE.MeshStandardMaterial({ color: 0x6fae45, roughness: 0.95, side: THREE.DoubleSide });
+  const runoffMat = surface('runoff', { roughness: 0.95, side: THREE.DoubleSide });
   group.add(buildRibbonMesh(track.barrier_left, track.left_boundary, runoffMat, 0.008));
   group.add(buildRibbonMesh(track.right_boundary, track.barrier_right, runoffMat, 0.008));
 
@@ -494,8 +496,8 @@ export function buildTrackScene(trackData) {
   // 5. Clean White/Silver Safety Barrier Walls
   const barrierHeight = 1.35;
   const base = Math.min(...road.height) - 1;
-  group.add(buildBarrierWall(track.barrier_left, base, barrierHeight, 0xf8fafc));
-  group.add(buildBarrierWall(track.barrier_right, base, barrierHeight, 0xf8fafc));
+  group.add(buildBarrierWall(track.barrier_left, base, barrierHeight));
+  group.add(buildBarrierWall(track.barrier_right, base, barrierHeight));
 
   // 6. Vibrant Apex Curbs (Red & White)
   group.add(buildCurbs(track));
@@ -506,12 +508,12 @@ export function buildTrackScene(trackData) {
   group.add(start);
 
   // 8. Stadium Perimeter Lights (100% on the outer perimeter)
-  group.add(buildStadiumLights(track, land));
+  group.add(buildStadiumLights(trackData, land));
 
   // 9. Spectator Grandstands
   group.add(buildGrandstands(track, land));
 
-  return shadeWithClouds(group);
+  return lightSurfaces(group);
 }
 
 /** Create the daylight scene, camera and WebGL renderer, sized to the window. */
@@ -540,7 +542,7 @@ export function disposeScene(root) {
 // The sun doubles as the moon, so both cast the same shadows.
 const SKIES = {
   day: { haze: 0x86c4f0, cloud: 0xffffff, sun: [0xfff8ee, 3.2], bounce: [0x7dd3fc, 1.4], fill: [0xdbeafe, 0.9] },
-  night: { haze: 0x131f45, cloud: 0x35467a, sun: [0xc4d2ff, 1.5], bounce: [0x9db4f0, 1.1], fill: [0xb9c8f2, 1.0] },
+  night: { haze: 0x1c1745, cloud: 0x4a3f86, sun: [0xb4c0ff, 1.3], bounce: [0x8f9cf5, 1.0], fill: [0xa9b4ff, 0.9] },
 };
 /** Objects on this layer are drawn only at night. */
 export const NIGHT_LAYER = 1;
@@ -602,6 +604,7 @@ export function createStage(canvas) {
       light.color.set(color);
       light.intensity = intensity;
     }
+    nightfall.value = night ? 1 : 0;
     if (night) camera.layers.enable(NIGHT_LAYER);
     else camera.layers.disable(NIGHT_LAYER);
   };
