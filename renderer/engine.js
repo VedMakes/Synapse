@@ -2,10 +2,10 @@
 
 import { randomFrom } from './random.js';
 
-export const REDLINE_RPM = 18000;
-export const LOOP_RPMS = [4500, 6500, 9000, 12000, 15000, 18000];
-const IDLE_RPM = 4500;
-const LAUNCH_RPM = 9500; // A slipping clutch keeps the revs up from a standstill.
+export const REDLINE_RPM = 12000; // Real ones reached 19000, which sounds like a toy through small speakers.
+export const LOOP_RPMS = [3000, 4500, 6000, 8000, 10000, 12000];
+const IDLE_RPM = 3000;
+const LAUNCH_RPM = 6000; // A slipping clutch keeps the revs up from a standstill.
 const GEAR_TOPS_MPS = [12, 18, 25, 32, 39, 46, 53, 62]; // Speed at the redline in each gear.
 const SHIFT_UP = 0.97;
 const SHIFT_DOWN = 0.8; // Of the lower gear's top speed, so a shift up is never undone at once.
@@ -38,9 +38,9 @@ export class Gearbox {
 
 const LOOP_S = 1;
 const CYLINDERS_PER_BANK = 5;
-const BANK_OFFSET = 90 / 720; // Of a cycle. 72 degrees would fire evenly; off that, each bank growls an octave lower.
+const BANK_OFFSET = 98 / 720; // Of a cycle. 72 degrees would fire evenly; off that, each bank growls an octave lower.
 const BANGS_PER_CYCLE = 2 * CYLINDERS_PER_BANK;
-const PIPE_ECHO_S = [0.00155, 0.00172]; // There and back along each bank's exhaust.
+const PIPE_ECHO_S = [0.0027, 0.0031]; // There and back along each bank's exhaust.
 const PIPE_REFLECTION = 0.62;
 const PIPE_DAMPING = 0.45;
 const LOUDNESS = 0.2;
@@ -54,7 +54,7 @@ export function engineLoop(rpm, onThrottle, sampleRate) {
   const cycles = Math.round((LOOP_S * rpm) / 120);
   const length = Math.round((cycles * 120 * sampleRate) / rpm);
   const cycle = length / cycles;
-  const rise = Math.max(1.5, (0.09 * cycle) / BANGS_PER_CYCLE);
+  const rise = Math.max(1.5, (0.16 * cycle) / BANGS_PER_CYCLE);
   const sound = new Float32Array(length);
 
   PIPE_ECHO_S.forEach((echo, bank) => {
@@ -81,11 +81,14 @@ export function engineLoop(rpm, onThrottle, sampleRate) {
     for (let n = 0; n < length; n++) sound[n] += pipe[n];
   });
 
-  const mean = sound.reduce((sum, value) => sum + value, 0) / length;
+  const centre = (samples) => {
+    const mean = samples.reduce((sum, value) => sum + value, 0) / length;
+    return samples.map((value) => value - mean);
+  };
   const level = (samples) => Math.sqrt(samples.reduce((sum, value) => sum + value * value, 0) / length);
-  const centred = sound.map((value) => value - mean);
-  const drive = (onThrottle ? 1.1 : 0.7) / level(centred);
-  const rough = centred.map((value) => Math.tanh(drive * value));
+  const smooth = centre(sound);
+  const drive = (onThrottle ? 1.1 : 0.7) / level(smooth);
+  const rough = centre(smooth.map((value) => Math.tanh(drive * value)));
   const volume = LOUDNESS / level(rough);
   return rough.map((value) => value * volume);
 }

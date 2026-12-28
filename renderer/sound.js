@@ -34,16 +34,18 @@ export class CarSound {
     const hiss = (type, frequency, Q) => {
       const source = new AudioBufferSourceNode(context, { buffer: noise, loop: true });
       const gain = new GainNode(context, { gain: 0 });
-      source.connect(new BiquadFilterNode(context, { type, frequency, Q })).connect(gain).connect(this.out);
+      const filter = new BiquadFilterNode(context, { type, frequency, Q });
+      source.connect(filter).connect(gain).connect(this.out);
       source.start();
-      return gain.gain;
+      return { gain: gain.gain, frequency: filter.frequency };
     };
-    this.wind = hiss('bandpass', 550, 0.5);
+    this.wind = hiss('bandpass', 300, 0.6);
     this.rumble = hiss('lowpass', 160, 1);
     this.squeal = [hiss('bandpass', 950, 14), hiss('bandpass', 1420, 18)];
 
-    this.engine = new BiquadFilterNode(context, { type: 'lowpass', frequency: 7000, Q: 0.5 });
-    this.engine.connect(this.out);
+    this.engine = new BiquadFilterNode(context, { type: 'lowpass', frequency: 3500, Q: 0.5 });
+    const body = new BiquadFilterNode(context, { type: 'lowshelf', frequency: 450, gain: 7 });
+    this.engine.connect(body).connect(this.out);
     const start = context.currentTime + 0.05; // Together, so the loops stay in step.
     this.loops = [false, true].map((onThrottle) => LOOP_RPMS.map((rpm) => {
       const buffer = this.buffer([engineLoop(rpm, onThrottle, context.sampleRate)]);
@@ -84,9 +86,13 @@ export class CarSound {
     }));
     const fast = speed / 60;
     const squeal = clamp((Math.abs(slide) - 1.5) / 5, 0, 1);
-    set(this.wind, 0.16 * fast ** 2);
-    set(this.rumble, 1.1 * rough * Math.min(1, 2 * fast));
-    this.squeal.forEach((gain, i) => set(gain, (0.9 - 0.3 * i) * squeal));
+    // Wind rises in pitch as well as loudness, and never blows quite evenly.
+    const now = this.context.currentTime;
+    const gust = 1 + 0.15 * Math.sin(1.7 * now) + 0.1 * Math.sin(4.3 * now);
+    set(this.wind.gain, 0.6 * gust * fast ** 1.5);
+    set(this.wind.frequency, 300 + 700 * gust * fast);
+    set(this.rumble.gain, 1.1 * rough * Math.min(1, 2 * fast));
+    this.squeal.forEach(({ gain }, i) => set(gain, (0.9 - 0.3 * i) * squeal));
     set(this.echo, 0.35 * indoors);
   }
 
