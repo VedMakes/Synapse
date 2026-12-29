@@ -11,7 +11,7 @@
    ============================================================ */
 
 import * as THREE from 'three';
-import { buildCar, poseCar } from './car.js';
+import { buildCar, fadeCar, overlapFade, poseCar } from './car.js';
 import { connectLive, parseLiveMessage } from './live_source.js';
 import { Road } from './road.js';
 import { heightUnderRoof } from './shapes.js';
@@ -443,18 +443,14 @@ function updateCars(timeS, dt) {
     offBz = -Math.sin(rotYB) * sepM;
   }
 
-  poseCar(carModelA, { ...sA, x: sA.x + offAx, y: sA.y - offAz }, dt, road);
-  poseCar(carModelB, { ...sB, x: sB.x + offBx, y: sB.y - offBz }, dt, road);
+  const drawnA = { ...sA, x: sA.x + offAx, y: sA.y - offAz };
+  const drawnB = { ...sB, x: sB.x + offBx, y: sB.y - offBz };
+  poseCar(carModelA, drawnA, dt, road);
+  poseCar(carModelB, drawnB, dt, road);
 
   // --- 3. Dynamic Overlap Transparency & Glowing Outlines ---
-  const carDist = carModelA.position.distanceTo(carModelB.position);
-  const OVERLAP_THRESHOLD = 2.8;
-  const overlapFactor = Math.max(0, Math.min(1, (OVERLAP_THRESHOLD - carDist) / 2.2));
-
-  for (const { userData } of [carModelA, carModelB]) {
-    for (const material of userData.materials) material.opacity = 1 - overlapFactor * 0.55;
-    userData.outline.opacity = overlapFactor * 0.95;
-  }
+  const overlapFactor = overlapFade(drawnA, drawnB);
+  for (const model of [carModelA, carModelB]) fadeCar(model, overlapFactor);
 
   // Overlap badge in timing tower
   if (overlapIndicator) {

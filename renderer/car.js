@@ -2,6 +2,7 @@
 
 import * as THREE from 'three';
 import { lightSurfaces } from './lighting.js';
+import { overlapDepth } from './physics.js';
 import { NIGHT_LAYER, placeOnRoad } from './scene.js';
 
 const LENGTH_M = 4.8;
@@ -9,6 +10,8 @@ const WIDTH_M = 2;
 const AXLE_M = 1.4;
 const WHEEL_RADIUS_M = 0.44;
 const LANE_M = 1.3;
+const FADE_DEPTH_M = 0.5; // Bodies that overlap this deep are fully faded.
+const FADED_OPACITY = 0.35;
 const PAINT_PX_PER_M = 128;
 const GLOW_PX_PER_M = 64;
 const GLOW_REACH_M = 1;
@@ -238,6 +241,17 @@ export function buildCar(livery, number) {
 export function inLane(car, index, count) {
   const lane = (index - (count - 1) / 2) * LANE_M;
   return { ...car, x: car.x - Math.sin(car.heading) * lane, y: car.y + Math.cos(car.heading) * lane };
+}
+
+/** Return how far to fade a car that overlaps another: from 0 (apart) to 1. */
+export const overlapFade = (a, b) => Math.min(1, overlapDepth(a, b, LENGTH_M, WIDTH_M) / FADE_DEPTH_M);
+
+/** Make a car translucent, with a glowing outline: `amount` runs from 0 (solid) to 1. */
+export function fadeCar(model, amount) {
+  for (const material of model.userData.materials) material.opacity = 1 - amount * (1 - FADED_OPACITY);
+  model.userData.outline.opacity = amount;
+  // Drawn after the solid cars, so that they show through.
+  model.traverse((node) => { node.renderOrder = Number(amount > 0); });
 }
 
 /** Place a car model at a simulated position and roll its wheels for the elapsed time. */

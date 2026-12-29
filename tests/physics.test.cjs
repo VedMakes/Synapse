@@ -94,3 +94,21 @@ test('held keys turn the car at any speed, even under braking, and steer into sl
   assert.ok(hold([], { speed: 20, lateral_velocity: -8 }, 5).action[0] < -0.1);
   assert.equal(new Keyboard().set('KeyQ', true), false);
 });
+
+test('car bodies overlap only where they really touch', async () => {
+  const { overlapDepth } = await import('../renderer/physics.js');
+  const depth = (x, y, heading, turned = 0) => {
+    const turn = ([px, py]) => [px * Math.cos(turned) - py * Math.sin(turned), px * Math.sin(turned) + py * Math.cos(turned)];
+    const [bx, by] = turn([x, y]);
+    return overlapDepth({ x: 0, y: 0, heading: turned }, { x: bx, y: by, heading: heading + turned }, 4.8, 2);
+  };
+  const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} != ${expected}`);
+  for (const turned of [0, 1, -2.5]) {
+    near(depth(0, 1.3, 0, turned), 0.7); // Side by side
+    near(depth(4.5, 0, Math.PI, turned), 0.3); // Nose to nose
+    near(depth(5, 0, 0, turned), 0);
+    near(depth(0, 2.1, 0, turned), 0);
+    near(depth(0, 3.3, Math.PI / 2, turned), 0.1); // Crossways
+    near(depth(4, -1.2, Math.PI / 4, turned), 0); // A near miss at an angle
+  }
+});

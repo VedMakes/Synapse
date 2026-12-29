@@ -1,7 +1,7 @@
 /* SYNAPSE Arena: lobby and live race view. The page only draws what it receives. */
 
 import * as THREE from 'three';
-import { LIVERIES, buildCar, inLane, poseCar } from './car.js';
+import { LIVERIES, buildCar, fadeCar, inLane, overlapFade, poseCar } from './car.js';
 import { Chase } from './chase.js';
 import { Gearbox } from './engine.js';
 import { inTunnel } from './hearing.js';
@@ -245,10 +245,12 @@ function playRace(cars, seconds) {
 function drawRace(seconds) {
   const cars = race.playback.advance(seconds);
   if (cars === null) return;
+  const drawn = cars.map((car, index) => inLane(car, index, cars.length));
   cars.forEach((car, index) => {
     const { model, detail, button } = race.cars[index];
     const speed = car.status === 'running' ? car.speed : 0;
-    poseCar(model, { ...inLane(car, index, cars.length), speed }, seconds, race.playback.road);
+    poseCar(model, { ...drawn[index], speed }, seconds, race.playback.road);
+    fadeCar(model, index === race.followed ? 0 : overlapFade(drawn[index], drawn[race.followed]));
     const states = { running: `${Math.round(car.speed * 3.6)} km/h`, finished: 'finished' };
     detail.textContent = states[car.status] ?? 'out';
     button.setAttribute('aria-pressed', String(index === race.followed));

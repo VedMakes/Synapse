@@ -134,3 +134,16 @@ export function hitsBarrier(track, state, car) {
   const walls = [track.barrier_left, track.barrier_right];
   return walls.some((wall) => touches(wall, state, car.length_m, car.width_m)) || !isBetween(walls, state.x, state.y);
 }
+
+/** Return how deep two cars' bodies overlap, in metres: the shortest move that would part them, or 0. */
+export function overlapDepth(a, b, length, width) {
+  const [dx, dy] = [b.x - a.x, b.y - a.y];
+  // Two rectangles are apart if they are apart along one of their sides.
+  const depths = [a.heading, a.heading + Math.PI / 2, b.heading, b.heading + Math.PI / 2].map((axis) => {
+    const reach = ({ heading }) => (
+      (length * Math.abs(Math.cos(heading - axis)) + width * Math.abs(Math.sin(heading - axis))) / 2
+    );
+    return reach(a) + reach(b) - Math.abs(dx * Math.cos(axis) + dy * Math.sin(axis));
+  });
+  return Math.max(0, Math.min(...depths));
+}
