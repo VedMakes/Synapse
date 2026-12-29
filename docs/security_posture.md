@@ -40,7 +40,7 @@ Decisions for the remaining security questions, recorded 23 December 2026. Compa
 
 **Context.** `tools/arena.py serve` is the only part of the project meant to accept connections from other computers. It listens on loopback unless `--bind` says otherwise, never executes a model, and forwards entrants' packages to the computer that runs the race.
 
-**Decision.** Room codes are invitations, not authentication: whoever has the link can join. Results are for fun. The host computer runs the simulation, so it could falsify a result, and it receives every entrant's model. Models from other players run in the same Docker worker as organizer evaluation; `--trust-models` skips it and is only for groups who know each other.
+**Decision.** Room codes are invitations, not authentication: whoever has the link can join. Results are for fun. In races that players drive, each browser reports its own car and lap time; the server only checks that they are well-formed and refuses times much faster than its own clock. In races between models, the host computer runs the simulation, so it could falsify a result, and it receives every entrant's model. Models from other players run in the same Docker worker as organizer evaluation; `--trust-models` skips it and is only for groups who know each other.
 
 **Follow-up.** Before a public deployment, put the server behind a TLS reverse proxy with per-address connection limits, and require accounts before keeping any ranking. Results that matter must be rerun by a trusted computer.
 

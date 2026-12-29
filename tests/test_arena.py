@@ -7,11 +7,14 @@ import json
 from pathlib import Path
 import tempfile
 import threading
+import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 
 import numpy as np
+from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
 from racing_event.arena import ARENA_PATH, Arena, ArenaError, Room, check_package, serve_arena
@@ -123,6 +126,7 @@ class ArenaTests(unittest.TestCase):
 
     def test_only_the_leader_starts_and_only_with_a_host(self) -> None:
         leader, _ = self.player("Ann")
+        leader.send(json.dumps({"type": "mode", "mode": "models"}))
         guest, _ = self.player("Ben")
         guest.send(json.dumps({"type": "start"}))
         self.assertIn("leader", self.error(guest))
@@ -131,6 +135,7 @@ class ArenaTests(unittest.TestCase):
 
     def test_fastest_host_runs_the_race_and_its_loss_returns_the_room(self) -> None:
         leader, _ = self.player("Ann")
+        leader.send(json.dumps({"type": "mode", "mode": "models"}))
         self.host(9.0)
         fast = self.host(2.0)
         leader.send(json.dumps({"type": "start"}))
@@ -143,6 +148,7 @@ class ArenaTests(unittest.TestCase):
 
     def test_complete_race_streams_to_everyone_and_scores(self) -> None:
         leader, _ = self.player("Ann")
+        leader.send(json.dumps({"type": "mode", "mode": "models"}))
         guest, _ = self.player("Ben")
         threading.Thread(
             target=self.quietly_host, daemon=True,
@@ -171,6 +177,69 @@ class ArenaTests(unittest.TestCase):
             self.assertEqual([result["points"] for result in room["results"]], [2, 2, 0, 0])
             points = {player["name"]: player["points"] for player in room["players"]}
             self.assertGreater(points["Ann"], points["Ben"])
+
+    def test_players_race_each_other_without_a_host(self) -> None:
+        leader, _ = self.player("Ann")
+        guest, _ = self.player("Ben")
+        leader.send(json.dumps({"type": "start"}))
+        starts = [self.until(socket, lambda m: m.get("type") == "drive") for socket in (leader, guest)]
+        self.assertEqual(starts[0], starts[1])
+        self.assertEqual([entrant["name"] for entrant in starts[0]["entrants"]], ["Ann", "Ben"])
+        ann, ben = (entrant["id"] for entrant in starts[0]["entrants"])
+        late, room = self.player("Cat")
+        self.assertTrue(room["racing"])
+
+        car = [1.5, -2, 0.1, 30, 0]
+        leader.send(json.dumps({"type": "car", "car": car}))
+        self.assertEqual(self.until(guest, lambda m: m.get("type") == "car"), {"type": "car", "id": ann, "car": car})
+        late.send(json.dumps({"type": "finish", "time": 1.0}))
+        leader.send(json.dumps({"type": "track", "track": "oval"}))
+        self.assertIn("Wait", self.error(leader))
+
+        guest.send(json.dumps({"type": "finish", "time": 80.5}))
+        self.assertEqual(self.until(leader, lambda m: m.get("type") == "finished")["time"], 80.5)
+        leader.send(json.dumps({"type": "finish", "time": None}))
+        room = self.until(late, lambda m: m.get("type") == "room" and m["results"])
+        self.assertFalse(room["racing"])
+        self.assertEqual([(r["id"], r["lap_time_s"], r["points"]) for r in room["results"]], [(ben, 80.5, 1), (ann, None, 0)])
+
+    def test_a_driver_who_leaves_is_out_and_the_last_one_ends_the_race(self) -> None:
+        leader, _ = self.player("Ann")
+        guest, _ = self.player("Ben")
+        leader.send(json.dumps({"type": "start"}))
+        self.until(leader, lambda m: m.get("type") == "drive")
+        guest.close()
+        self.assertIsNone(self.until(leader, lambda m: m.get("type") == "finished")["time"])
+        leader.send(json.dumps({"type": "finish", "time": 70}))
+        room = self.until(leader, lambda m: m.get("type") == "room" and m["results"])
+        self.assertEqual([result["name"] for result in room["results"]], ["Ann", "Ben"])
+
+    def test_the_others_get_limited_time_after_the_first_finisher(self) -> None:
+        leader, _ = self.player("Ann")
+        self.player("Ben")
+        with mock.patch("racing_event.arena.DRIVE_GRACE_S", 0.1):
+            leader.send(json.dumps({"type": "start"}))
+            leader.send(json.dumps({"type": "finish", "time": 70}))
+            room = self.until(leader, lambda m: m.get("type") == "room" and m["results"])
+        self.assertEqual([result["status"] for result in room["results"]], ["finished", "dnf"])
+
+    def test_a_time_much_faster_than_the_clock_is_corrected(self) -> None:
+        leader, _ = self.player("Ann")
+        with mock.patch.multiple("racing_event.arena", DRIVE_START_S=0.0, DRIVE_SLACK_S=0.0):
+            leader.send(json.dumps({"type": "start"}))
+            self.until(leader, lambda m: m.get("type") == "drive")
+            time.sleep(0.2)
+            leader.send(json.dumps({"type": "finish", "time": 0.01}))
+            room = self.until(leader, lambda m: m.get("type") == "room" and m["results"])
+        self.assertGreater(room["results"][0]["lap_time_s"], 0.15)
+
+    def test_broken_car_states_are_refused(self) -> None:
+        for car in (None, [1, 2, 3], [1, 2, 3, 4, "5"], [1, 2, 3, 4, float("nan")], [1, 2, 3, 4, 1e9], [True, 2, 3, 4, 5]):
+            with self.subTest(car=car):
+                leader, _ = self.player("Ann", mode="private")
+                leader.send(json.dumps({"type": "car", "car": car}))
+                with self.assertRaises(ConnectionClosed):
+                    self.until(leader, lambda m: False)
 
     def quietly_host(self) -> None:
         try:

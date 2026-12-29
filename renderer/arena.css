@@ -174,7 +174,7 @@ summary { cursor: pointer; }
 .dashboard .warning { position: absolute; right: 0; bottom: calc(100% + 8px); padding: 4px 14px; background: #8f1d1d; transform: skewX(-10deg); }
 
 /* Cinematic mode: black bars above and below the picture, and only the running order on top. */
-#cinematic { margin: 10px 14px 0; }
+#cinematic, #retire { margin: 10px 14px 0; }
 #cinematic[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 #standings { transition: transform 0.4s; }
 body::after { content: ''; position: fixed; inset: 0; border: solid #000; border-width: 0; pointer-events: none; transition: border-width 0.4s; }

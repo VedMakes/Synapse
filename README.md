@@ -1018,21 +1018,27 @@ thread count. It intentionally labels these as shared resources.
 
 ### 12.4 Race other people online
 
-The arena is a small game server. Players open a web page, join a room and race
-their ONNX packages as ghosts; one player's computer runs the simulation and
-everyone watches the same stream. Empty grid places are filled by house cars, so
-a room can race before anyone has a model. House cars are the `.onnx` files in
-`config/house_drivers/`; any trained model can be added there.
+The arena is a small game server. Players open a web page, join a room with an
+invite link and race each other as ghosts, up to four at a time. The room's leader
+picks one of two kinds of race:
 
-One person runs the server, which serves the page and matches rooms to race
-computers:
+- **Everyone drives:** each browser simulates its own car, and the server passes the
+  cars' positions around. House drivers fill the empty grid places. Nothing else has
+  to run. The race ends when everyone has finished or given up, and at most 90 seconds
+  after the first finisher.
+- **Trained models drive:** players race their ONNX packages. One player's computer
+  runs the simulation and everyone watches the same stream. House cars fill the empty
+  places. They are the `.onnx` files in `config/house_drivers/`; any trained model can
+  be added there.
+
+One person runs the server, which serves the page and the rooms:
 
 ```bash
 .venv/bin/python tools/arena.py serve --bind 0.0.0.0
 ```
 
-Anyone with a capable computer offers it for races. The server gives each race
-to the computer with the shortest measured simulation step:
+For races between models, anyone with a capable computer offers it. The server gives
+each race to the computer with the shortest measured simulation step:
 
 ```bash
 docker build -t synapse-evaluator:v1 .
@@ -1042,12 +1048,14 @@ docker build -t synapse-evaluator:v1 .
 Players' models run inside that Docker image. In a group that trusts each other,
 `--trust-models` skips Docker. `--room CODE` offers the computer to one room only.
 
-Players open `http://SERVER-ADDRESS:8770`, choose **Race online**, press **Play** or enter a room code,
-and choose the three files of their exported package under **Use my model**. The
-package must come from the same engine version and `config/simulation.json` as
-the server. Finishers rank by lap time and the rest by distance, with one point
-for each car beaten. The race computer sees every model and could alter a
-result, so treat the standings as friendly.
+Players open `http://SERVER-ADDRESS:8770`, choose **Race online**, and press **Play** or
+enter a room code. To race a model, choose the three files of its exported package under
+**Use my model**. The package must come from the same engine version and
+`config/simulation.json` as the server.
+
+Finishers rank by lap time, with one point for each car beaten. Browsers report their own
+cars, and a race computer sees every model, so either could cheat: treat the standings as
+friendly.
 
 ### 12.5 Drive the car yourself
 

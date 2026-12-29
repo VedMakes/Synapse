@@ -1,36 +1,44 @@
-/* SYNAPSE Arena: lobby and live race view. The page only draws what it receives. */
+/* SYNAPSE Arena: the lobby, races that players drive, and the view of races between their models. */
 
 import * as THREE from 'three';
 import { LIVERIES, abreast, buildCar, fadeCar, inLane, overlapFade, poseCar } from './car.js';
 import { Chase } from './chase.js';
 import { Director } from './cinema.js';
 import { Gearbox } from './engine.js';
-import { Dashboard, StartLights, Tower, towerCells } from './hud.js';
+import { Contest } from './contest.js';
+import { StartLights, Tower, towerCells } from './hud.js';
 import { inTunnel } from './hearing.js';
+import { Lap } from './laps.js';
 import { cornersOff, rearSlide } from './physics.js';
-import { $, element, notify, swatch } from './page.js';
+import { $, element, notify } from './page.js';
 import { DELAY_S, Playback, isNight, lapTime } from './playback.js';
-import { buildTrackScene, createStage, disposeScene } from './scene.js';
-import { Speakers } from './sound.js';
+import { Player } from './player.js';
+import { Road } from './road.js';
+import { buildTrackScene, disposeScene } from './scene.js';
 import { SURROUNDINGS } from './surroundings.js';
 
+const FRAME_FIELDS = ['x', 'y', 'heading', 'speed', 'steer']; // As the server passes them on.
 const MODEL_FILES = ['manifest.json', 'model.onnx', 'training_contract.json'];
 const NOTICE_S = 6;
 const LEVEL_M = 1; // Cars closer than this keep their places.
 const MARK_M = 2; // Between the points where the leader's time is noted.
+const RIVAL_DELAY_S = 0.2; // Longer than states usually take to arrive, so that rivals move smoothly.
 const VOICE_STEP = 0.05; // Between the pitches of two cars' engines, to tell them apart.
 
-const stage = createStage($('view'));
+const game = await (await fetch('game.json')).json();
+const player = new Player(game.config, {
+  tick: (state) => { if (drive.contest.racing) send({ type: 'car', car: drive.contest.record(state) }); },
+  lap: (seconds) => { if (drive.contest.racing) finishDrive(seconds); },
+});
+const { stage, speakers, dashboard } = player;
 const chase = new Chase(stage.camera, 6);
-const speakers = new Speakers();
 const lights = new StartLights();
-const dashboard = new Dashboard();
-dashboard.node.hidden = true;
 
 let socket = null;
 let me = null;
 let room = null;
-let race = null;
+let race = null; // Between models.
+let drive = null; // Between players.
 let cinematic = false;
 
 // Lobby --------------------------------------------------------------------
@@ -38,29 +46,35 @@ let cinematic = false;
 const send = (message) => socket.send(JSON.stringify(message));
 
 function outcome(result) {
-  return result.lap_time_s === null ? `${Math.round(result.distance_m)} m` : lapTime(result.lap_time_s);
+  if (result.lap_time_s !== null) return lapTime(result.lap_time_s);
+  return result.distance_m ? `${Math.round(result.distance_m)} m` : 'Out';
 }
 
 /** Show the panel that matches the current state. */
 function render() {
   $('join').hidden = room !== null;
-  $('room').hidden = room === null || race !== null;
-  $('standings').hidden = race === null;
+  $('room').hidden = room === null || race !== null || drive !== null;
+  $('standings').hidden = race === null && !drive?.contest?.racing;
+  $('cinematic').hidden = race === null;
+  $('race-help').hidden = race === null;
+  $('drive-help').hidden = drive === null;
+  $('retire').hidden = drive === null;
   if (room === null) return;
 
   const leader = room.players[0].id === me;
+  const driving = room.mode === 'drive';
   const mine = room.players.find((player) => player.id === me);
   $('room-code').textContent = room.code;
   $('players').replaceChildren(...room.players.map((player) => {
     const item = document.createElement('li');
     item.append(
       element('span', 'name', player.id === me ? `${player.name} (you)` : player.name),
-      element('span', 'detail', `${player.own_model ? 'own model' : 'house car'}, ${player.points} pts`),
+      element('span', 'detail', driving ? `${player.points} pts` : `${player.own_model ? 'own model' : 'house car'}, ${player.points} pts`),
     );
     return item;
   }));
-  $('results').hidden = room.results.length === 0;
-  $('result-list').replaceChildren(...room.results.map((result, place) => {
+  $('last-race').hidden = room.results.length === 0;
+  $('last-results').replaceChildren(...room.results.map((result, place) => {
     const item = document.createElement('li');
     item.append(
       element('span', 'detail', `${place + 1}`),
@@ -73,10 +87,14 @@ function render() {
     ? 'Racing your own model.'
     : 'Racing a house car until you add an exported ONNX model.';
   $('model-clear').hidden = !mine.own_model;
+  $('model').hidden = driving;
+  $('host-status').hidden = driving;
+  $('mode').value = room.mode;
+  $('mode').disabled = !leader || room.racing;
   $('track').value = room.track;
   $('track').disabled = !leader || room.racing;
-  $('start').disabled = !leader || room.racing || room.host_step_ms === null;
-  if (room.racing) $('start').textContent = 'Preparing the race…';
+  $('start').disabled = !leader || room.racing || (!driving && room.host_step_ms === null);
+  if (room.racing) $('start').textContent = driving ? 'A race is on…' : 'Preparing the race…';
   else if (leader) $('start').textContent = 'Start race';
   else $('start').textContent = `Waiting for ${room.players[0].name} to start`;
   $('host-status').textContent = room.host_step_ms === null
@@ -93,6 +111,7 @@ function connect(join) {
     if (room !== null) notify('Disconnected from the arena.', NOTICE_S);
     socket = null;
     room = null;
+    endDrive();
     endRace();
   });
   socket.addEventListener('error', () => notify('Could not reach the arena.', NOTICE_S));
@@ -110,7 +129,14 @@ function receive(raw) {
   } else if (message.type === 'room') {
     room = message;
     history.replaceState(null, '', `?room=${room.code}`);
+    if (!room.racing) closeDrive();
     render();
+  } else if (message.type === 'drive') {
+    beginDrive(message);
+  } else if (message.type === 'car') {
+    drive?.laps.get(message.id)?.push(message.car);
+  } else if (message.type === 'finished') {
+    noteFinish(message);
   } else if (message.type === 'aborted') {
     notify(message.message, NOTICE_S);
     endRace();
@@ -160,12 +186,100 @@ $('model-files').addEventListener('change', async ({ target }) => {
   target.value = '';
 });
 $('model-clear').addEventListener('click', () => send({ type: 'model', package: null }));
+$('mode').addEventListener('change', ({ target }) => send({ type: 'mode', mode: target.value }));
 $('track').addEventListener('change', ({ target }) => send({ type: 'track', track: target.value }));
 $('start').addEventListener('click', () => send({ type: 'start' }));
 
-// Race view ----------------------------------------------------------------
+// Races that players drive -------------------------------------------------
+
+/** Load the track, then race the others and enough house drivers to fill the grid. The start is already set. */
+async function beginDrive({ run_id: runId, track, starts_in_s: countdown, entrants }) {
+  endDrive();
+  const mine = { clock: performance.now(), laps: new Map(), contest: null };
+  drive = mine;
+  // States may arrive while the track loads, so every rival needs a lap to put them in.
+  const road = new Road(game.tracks[track]);
+  const format = { tick_hz: game.config.tick_hz, fields: FRAME_FIELDS };
+  const rivals = entrants.filter(({ id }) => id !== me).map(({ id, name }) => {
+    const lap = new Lap(road, format, { delay: RIVAL_DELAY_S });
+    drive.laps.set(id, lap);
+    return { name, lap };
+  });
+  render();
+  const recorded = await (await fetch(`laps/${track}.json`)).json();
+  if (drive !== mine) return; // The race ended while it loaded.
+  player.openTrack(game.tracks[track]);
+  player.setNight(isNight(runId));
+  const house = recorded.drivers.slice(0, room.seats - entrants.length);
+  rivals.push(...house.map((lap) => ({ name: lap.name, lap: new Lap(road, recorded, lap) })));
+  drive.contest = new Contest(player, format, rivals);
+  drive.contest.restart(countdown);
+  render();
+}
+
+function endDrive() {
+  if (drive === null) return;
+  drive.contest?.leave();
+  drive = null;
+  player.closeTrack();
+  $('panel').hidden = true;
+}
+
+function finishDrive(seconds) {
+  drive.contest.finish(seconds);
+  $('panel-text').textContent = lapTime(seconds);
+  send({ type: 'finish', time: seconds });
+}
+
+function retire() {
+  if (!drive?.contest?.racing) return;
+  drive.contest.mine.out = true;
+  $('panel-text').textContent = '';
+  drive.contest.showResults();
+  send({ type: 'finish', time: null });
+}
+
+/** Another driver has finished, or given up when there is no time. */
+function noteFinish({ id, time }) {
+  const lap = drive?.laps.get(id);
+  if (!lap) return;
+  if (time === null) lap.out = true;
+  else lap.time = time;
+  if (drive.contest !== null && !drive.contest.racing) drive.contest.showResults();
+}
+
+/** The race is over for everyone: whoever still drives is out of time. */
+function closeDrive() {
+  if (drive === null) return;
+  if (drive.contest === null) {
+    endDrive();
+    return;
+  }
+  for (const lap of drive.laps.values()) lap.out ||= lap.time === null;
+  if (drive.contest.racing) {
+    drive.contest.mine.out = true;
+    $('panel-text').textContent = 'Out of time';
+  }
+  drive.contest.showResults();
+}
+
+/** Everyone started together, so time lost to loading or a hidden tab is made up for. */
+function drawDrive(now) {
+  const seconds = Math.max(0, (now - drive.clock) / 1000);
+  drive.clock += seconds * 1000;
+  drive.contest.draw(seconds);
+}
+
+$('retire').addEventListener('click', retire);
+$('to-room').addEventListener('click', () => {
+  endDrive();
+  render();
+});
+
+// Races between models -----------------------------------------------------
 
 function beginRace(hello) {
+  endDrive();
   endRace();
   const playback = new Playback(hello);
   stage.setNight(isNight(playback.hello.run_id));
@@ -313,13 +427,12 @@ function drawRace(seconds) {
 
 $('cinematic').addEventListener('click', toggleCinematic);
 
-addEventListener('keydown', ({ code, target }) => {
-  if (target.matches('input, select')) return;
-  if (code === 'KeyM') notify(speakers.toggle() ? 'Sound off' : 'Sound on');
-  if (code === 'KeyC' && race !== null) toggleCinematic();
-});
+player.listen({ KeyC: () => { if (race !== null) toggleCinematic(); } });
 
-stage.animate((seconds) => { if (race !== null) drawRace(seconds); });
+stage.animate((seconds, now) => {
+  if (race !== null) drawRace(seconds);
+  else if (drive !== null && drive.contest !== null) drawDrive(now);
+});
 
 $('name').value = localStorage.getItem('synapse-name') ?? '';
 $('code').value = new URLSearchParams(location.search).get('room') ?? '';

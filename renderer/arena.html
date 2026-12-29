@@ -12,7 +12,7 @@
 
   <main id="join" class="panel">
     <h1>Race online</h1>
-    <p>Train a driver. Race it against everyone else's.</p>
+    <p>Race your friends, or let the drivers you trained race theirs.</p>
     <form id="join-form">
       <label for="name">Name</label>
       <input id="name" maxlength="20" autocomplete="nickname" required>
@@ -31,15 +31,15 @@
       <h2>Room <span id="room-code"></span></h2>
       <button id="invite" type="button">Copy invite link</button>
     </header>
-    <section id="results" hidden>
+    <section id="last-race" hidden>
       <h3>Last race</h3>
-      <ol id="result-list"></ol>
+      <ol id="last-results"></ol>
     </section>
     <section>
       <h3>Drivers</h3>
       <ul id="players"></ul>
     </section>
-    <section>
+    <section id="model">
       <h3>Your car</h3>
       <p id="model-status"></p>
       <div class="row">
@@ -49,6 +49,11 @@
       </div>
     </section>
     <section>
+      <label for="mode">Race</label>
+      <select id="mode">
+        <option value="drive">Everyone drives</option>
+        <option value="models">Trained models drive</option>
+      </select>
       <label for="track">Track</label>
       <select id="track"></select>
     </section>
@@ -61,8 +66,17 @@
     <header><p id="place"></p><p id="clock"></p></header>
     <ol id="standing-list"></ol>
     <button type="button" id="cinematic" aria-pressed="false">Cinematic (C)</button>
-    <p class="help">Pick a car to follow. M to mute.</p>
+    <p id="race-help" class="help">Pick a car to follow. M to mute.</p>
+    <button type="button" id="retire">Give up</button>
+    <p id="drive-help" class="help">Arrows or WASD to drive, Space to brake, M to mute.</p>
   </aside>
+
+  <main id="panel" class="panel" hidden>
+    <h2 id="panel-title" role="status"></h2>
+    <p id="panel-text"></p>
+    <ol id="results" class="tower"></ol>
+    <button id="to-room" class="primary" type="button">Back to the room</button>
+  </main>
   <p id="notice" role="status" hidden></p>
 
   <script type="importmap">{"imports": {"three": "./vendor/three.module.min.js"}}</script>

@@ -1,8 +1,9 @@
 """Room server for online ghost races.
 
-Players join rooms from a browser and hosts offer computers that can simulate.
-The server matches a full grid with the fastest idle host and relays that
-host's live stream to the room. It never runs physics or executes a model.
+Players join rooms from a browser. A room either drives, where every browser
+simulates its own car and the server passes the cars' states around, or races
+the players' models, where the server matches a full grid with the fastest idle
+host and relays that host's live stream. It never runs physics or a model.
 
 Every message is a JSON object with a ``type``, except the host's stream, which
 is the unmodified live protocol and is recognised by its ``kind``.
@@ -38,6 +39,13 @@ CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # No look-alike characters.
 CODE_LENGTH = 5
 MAX_NAME = 20
 MAX_ROOMS = 200
+MODES = ("drive", "models")
+DRIVE_START_S = 8.0  # Time to load the track before the lights go out.
+DRIVE_LIMIT_S = 600.0
+DRIVE_GRACE_S = 90.0  # What the others get once the first driver has finished.
+DRIVE_SLACK_S = 5.0  # How much faster than our clock a reported time may be.
+CAR_FIELDS = 5  # x, y, heading, speed and steering angle, as in recorded laps.
+MAX_CAR_VALUE = 1e6
 MAX_MESSAGE_BYTES = 4 * (MAX_MODEL_BYTES + 2 * MAX_JSON_BYTES) // 3 + 4096
 
 Package = dict[str, str]
@@ -129,11 +137,24 @@ class Player:
 
 
 @dataclass(eq=False)
+class Drive:
+    """A race that players drive themselves."""
+
+    names: dict[str, str]
+    starts_at: float
+    timer: asyncio.TimerHandle
+    times: dict[str, float | None] = field(default_factory=dict)
+    """Lap times of those who are done; None for a driver who gave up."""
+
+
+@dataclass(eq=False)
 class Room:
     code: str
     public: bool
     track_id: str
+    mode: str = MODES[0]
     players: list[Player] = field(default_factory=list)
+    drive: Drive | None = None
     host: Host | None = None
     hello: str | None = None
     run: dict[str, Any] = field(default_factory=dict)
@@ -286,31 +307,107 @@ class Arena:
         room = self.room_of(player)
         room.players.remove(player)
         if room.players:
+            self.finish_driver(room, player, None)
             self.announce(room)
             return
+        if room.drive is not None:
+            room.drive.timer.cancel()
         # A host still racing for an empty room stays busy until it finishes.
         del self.rooms[room.code]
 
     def player_message(self, player: Player, message: dict[str, Any]) -> None:
         room, kind = self.room_of(player), message.get("type")
-        if kind == "model":
+        if kind == "car":
+            self.relay_car(room, player, message.get("car"))
+            return
+        if kind == "finish":
+            self.finish_driver(room, player, message.get("time"))
+        elif kind == "model":
             package = message.get("package")
             player.package = None if package is None else check_package(package, self.config_hash)
-        elif kind not in ("track", "start"):
+        elif kind not in ("track", "mode", "start"):
             raise ArenaError("Unknown request")
         elif player is not room.players[0]:
             raise ArenaError("Only the room leader can do that")
-        elif room.host is not None:
+        elif room.host is not None or room.drive is not None:
             raise ArenaError("Wait for the current race to finish")
         elif kind == "track":
             if message.get("track") not in self.tracks:
                 raise ArenaError("Unknown track")
             room.track_id = message["track"]
+        elif kind == "mode":
+            if message.get("mode") not in MODES:
+                raise ArenaError("Unknown kind of race")
+            room.mode = message["mode"]
+        elif room.mode == "drive":
+            self.start_drive(room)
         else:
             self.start(room)
         self.announce(room)
 
-    # Races -----------------------------------------------------------------
+    # Races that players drive ------------------------------------------------
+
+    def start_drive(self, room: Room) -> None:
+        loop = asyncio.get_running_loop()
+        room.results = []
+        room.drive = Drive(
+            names={player.player_id: player.name for player in room.players},
+            starts_at=loop.time() + DRIVE_START_S,
+            timer=loop.call_later(DRIVE_START_S + DRIVE_LIMIT_S, self.end_drive, room),
+        )
+        message = {
+            "type": "drive", "run_id": secrets.token_hex(8), "track": room.track_id, "starts_in_s": DRIVE_START_S,
+            "entrants": [{"id": key, "name": name} for key, name in room.drive.names.items()],
+        }
+        for player in room.players:
+            player.peer.send(message)
+
+    def relay_car(self, room: Room, player: Player, car: Any) -> None:
+        """Pass a car's state for one tick on to everybody else in the race."""
+
+        if not isinstance(car, list) or len(car) != CAR_FIELDS or not all(
+            type(value) in (int, float) and -MAX_CAR_VALUE <= value <= MAX_CAR_VALUE for value in car
+        ):
+            raise ValueError("invalid car state")
+        if room.drive is None or player.player_id not in room.drive.names or player.player_id in room.drive.times:
+            return  # It was on its way when the race ended.
+        for other in room.players:
+            if other is not player and other.player_id in room.drive.names:
+                other.peer.send({"type": "car", "id": player.player_id, "car": car})
+
+    def finish_driver(self, room: Room, player: Player, seconds: Any) -> None:
+        """Record a driver's lap time, or None for giving up."""
+
+        drive, key = room.drive, player.player_id
+        if seconds is not None and (type(seconds) not in (int, float) or not 0 < seconds <= MAX_CAR_VALUE):
+            raise ValueError("invalid lap time")
+        if drive is None or key not in drive.names or key in drive.times:
+            return
+        loop = asyncio.get_running_loop()
+        if seconds is not None:
+            seconds = max(seconds, loop.time() - drive.starts_at - DRIVE_SLACK_S)
+            if not any(time is not None for time in drive.times.values()):
+                drive.timer.cancel()
+                drive.timer = loop.call_later(DRIVE_GRACE_S, self.end_drive, room)
+        drive.times[key] = seconds
+        for other in room.players:
+            other.peer.send({"type": "finished", "id": key, "time": seconds})
+        if len(drive.times) == len(drive.names):
+            self.end_drive(room)
+
+    def end_drive(self, room: Room) -> None:
+        drive, room.drive = room.drive, None
+        drive.timer.cancel()
+        self.score(room, [
+            {
+                "participant_id": key, "label": name, "lap_time_s": drive.times.get(key), "distance_m": 0.0,
+                "status": "dnf" if drive.times.get(key) is None else "finished",
+            }
+            for key, name in drive.names.items()
+        ])
+        self.announce(room)
+
+    # Races between models ----------------------------------------------------
 
     def start(self, room: Room) -> None:
         host = self.best_host(room)
@@ -367,7 +464,8 @@ class Arena:
             "code": room.code,
             "public": room.public,
             "track": room.track_id,
-            "racing": room.host is not None,
+            "mode": room.mode,
+            "racing": room.host is not None or room.drive is not None,
             "host_step_ms": None if host is None else host.step_ms,
             "seats": MAX_ENTRANTS,
             "players": [

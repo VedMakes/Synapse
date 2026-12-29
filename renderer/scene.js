@@ -652,11 +652,11 @@ export function createStage(canvas) {
     drift(clock.value, camera);
     renderer.render(scene, camera);
   };
-  /** Draw every frame, given the seconds since the last one by the screen's own clock, which is steadier than ours. */
+  /** Draw every frame, given the seconds since the last one and the time, by the screen's own clock, which is steadier than ours. */
   const animate = (draw) => {
     let last = null;
     renderer.setAnimationLoop((now) => {
-      draw((now - (last ?? now)) / 1000);
+      draw((now - (last ?? now)) / 1000, now);
       last = now;
       render();
     });

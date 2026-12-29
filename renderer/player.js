@@ -34,6 +34,7 @@ export class Player {
     this.dt = 1 / config.tick_hz;
     this.on = on;
     this.stage = createStage($('view'));
+    this.fov = this.stage.camera.fov;
     this.chase = new Chase(this.stage.camera, 9);
     this.keyboard = new Keyboard();
     this.speakers = new Speakers();
@@ -47,6 +48,7 @@ export class Player {
     this.skids.frustumCulled = false;
     this.stage.scene.add(this.model, this.skids);
     this.scenery = null;
+    this.closeTrack();
   }
 
   setNight(night) {
@@ -56,17 +58,31 @@ export class Player {
 
   /** Build a track, by day or by night, and put the car on its start line. */
   openTrack(track) {
-    if (this.scenery !== null) {
-      this.stage.scene.remove(this.scenery);
-      disposeScene(this.scenery);
-    }
+    this.closeTrack();
     this.track = track;
     this.road = new Road(track);
     this.tunnels = SURROUNDINGS[track.meta.id]?.tunnels ?? [];
     this.scenery = buildTrackScene(track);
     this.stage.scene.add(this.scenery);
     this.setNight(Math.random() < 0.5);
+    this.model.visible = true;
+    this.dashboard.node.hidden = false;
     this.restart();
+  }
+
+  /** Leave the track, and leave the stage to others. */
+  closeTrack() {
+    if (this.scenery !== null) {
+      this.stage.scene.remove(this.scenery);
+      disposeScene(this.scenery);
+      this.scenery = null;
+    }
+    this.model.visible = false;
+    this.skids.count = 0;
+    this.dashboard.node.hidden = true;
+    this.speakers.scape?.silence();
+    this.stage.camera.fov = this.fov;
+    this.stage.camera.updateProjectionMatrix();
   }
 
   restart() {
@@ -175,7 +191,7 @@ export class Player {
     this.chase.follow(behind, seconds);
     stage.camera.lookAt(model.position.x, model.position.y + 1.3, model.position.z);
     stage.followSun(model.position);
-    stage.camera.fov = 54 + 0.35 * speed;
+    stage.camera.fov = this.fov + 0.35 * speed;
     stage.camera.updateProjectionMatrix();
 
     const { gearbox } = this;
@@ -198,7 +214,8 @@ export class Player {
     const actions = {
       KeyN: () => this.setNight(!this.night),
       KeyT: () => {
-        const surroundings = this.scenery.getObjectByName('scenery');
+        const surroundings = this.scenery?.getObjectByName('scenery');
+        if (!surroundings) return;
         surroundings.visible = !surroundings.visible;
       },
       KeyM: () => notify(this.speakers.toggle() ? 'Sound off' : 'Sound on'),
