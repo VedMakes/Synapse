@@ -57,12 +57,11 @@
     <a href="./">Leave room</a>
   </main>
 
-  <aside id="standings" hidden>
-    <p id="clock"></p>
+  <aside id="standings" class="tower" hidden>
+    <header><p id="place"></p><p id="clock"></p></header>
     <ol id="standing-list"></ol>
-    <p>Pick a car to follow. M to mute.</p>
+    <p class="help">Pick a car to follow. M to mute.</p>
   </aside>
-  <div id="countdown" hidden></div>
   <p id="notice" role="status" hidden></p>
 
   <script type="importmap">{"imports": {"three": "./vendor/three.module.min.js"}}</script>

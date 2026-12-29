@@ -5,6 +5,7 @@ import { LIVERIES, buildCar, poseCar } from './car.js';
 import { Chase } from './chase.js';
 import { Gearbox } from './engine.js';
 import { inTunnel } from './hearing.js';
+import { Dashboard } from './hud.js';
 import { Keyboard } from './keyboard.js';
 import { $, notify } from './page.js';
 import { carAt, cornersOff, hitsBarrier, rearSlide, stepCar } from './physics.js';
@@ -36,6 +37,7 @@ export class Player {
     this.chase = new Chase(this.stage.camera, 9);
     this.keyboard = new Keyboard();
     this.speakers = new Speakers();
+    this.dashboard = new Dashboard();
     this.model = buildCar(LIVERIES[0], 1);
     this.skids = new THREE.InstancedMesh(
       new THREE.PlaneGeometry(0.3, 0.9).rotateX(-Math.PI / 2),
@@ -176,10 +178,12 @@ export class Player {
     stage.camera.fov = 54 + 0.35 * speed;
     stage.camera.updateProjectionMatrix();
 
+    const { gearbox } = this;
+    const engine = gearbox.update(speed, this.keyboard.pedal, seconds);
+    this.dashboard.update({ speed, gear: gearbox.gear, rpm: engine.rpm, offTrack: this.cornersOff === 4 });
     this.speakers.scape?.update({
       car: {
-        x, y, heading, speed,
-        engine: this.gearbox.update(speed, this.keyboard.pedal, seconds),
+        x, y, heading, speed, engine,
         slide: rearSlide(this.state, this.car),
         rough: this.cornersOff / 4,
       },
@@ -187,7 +191,6 @@ export class Player {
       stands: this.scenery.userData.stands,
       indoors: inTunnel(this.tunnels, s),
     });
-    $('speed').textContent = `${Math.round(speed * 3.6)} km/h${this.cornersOff === 4 ? ', off track' : ''}`;
   }
 
   /** Drive with the keyboard. `shortcuts` maps more key codes to what they do on this page. */

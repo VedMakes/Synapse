@@ -10,19 +10,17 @@
 <body>
   <canvas id="view" aria-label="Race view"></canvas>
 
-  <aside id="standings">
-    <p id="clock">0:00.00</p>
+  <aside id="standings" class="tower">
+    <header><p id="place"></p><p id="clock">0:00.00</p></header>
     <ol id="standing-list"></ol>
     <p class="help">R to restart, Esc to pause</p>
   </aside>
-  <p id="countdown" hidden></p>
-  <p id="speed"></p>
   <p id="notice" role="status" hidden></p>
 
   <main id="panel" class="panel" hidden>
     <h2 id="panel-title" role="status"></h2>
     <p id="panel-text"></p>
-    <ol id="results"></ol>
+    <ol id="results" class="tower"></ol>
     <div class="choices">
       <button id="resume" class="primary" type="button">Resume (Esc)</button>
       <button id="restart" class="primary" type="button">Race again (R)</button>

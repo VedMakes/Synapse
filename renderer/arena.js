@@ -4,21 +4,27 @@ import * as THREE from 'three';
 import { LIVERIES, abreast, buildCar, fadeCar, inLane, overlapFade, poseCar } from './car.js';
 import { Chase } from './chase.js';
 import { Gearbox } from './engine.js';
+import { Dashboard, StartLights, Tower, towerCells } from './hud.js';
 import { inTunnel } from './hearing.js';
 import { cornersOff, rearSlide } from './physics.js';
 import { $, element, notify, swatch } from './page.js';
-import { Playback, isNight, lapTime } from './playback.js';
+import { DELAY_S, Playback, isNight, lapTime } from './playback.js';
 import { buildTrackScene, createStage, disposeScene } from './scene.js';
 import { Speakers } from './sound.js';
 import { SURROUNDINGS } from './surroundings.js';
 
 const MODEL_FILES = ['manifest.json', 'model.onnx', 'training_contract.json'];
 const NOTICE_S = 6;
+const LEVEL_M = 1; // Cars closer than this keep their places.
+const MARK_M = 2; // Between the points where the leader's time is noted.
 const VOICE_STEP = 0.05; // Between the pitches of two cars' engines, to tell them apart.
 
 const stage = createStage($('view'));
 const chase = new Chase(stage.camera, 6);
 const speakers = new Speakers();
+const lights = new StartLights();
+const dashboard = new Dashboard();
+dashboard.node.hidden = true;
 
 let socket = null;
 let me = null;
@@ -38,7 +44,6 @@ function render() {
   $('join').hidden = room !== null;
   $('room').hidden = room === null || race !== null;
   $('standings').hidden = race === null;
-  if (race === null) $('countdown').hidden = true;
   if (room === null) return;
 
   const leader = room.players[0].id === me;
@@ -170,21 +175,23 @@ function beginRace(hello) {
     const model = buildCar(LIVERIES[index], index + 1);
     group.add(model);
     const button = document.createElement('button');
-    const detail = element('span', 'detail', '');
+    const cells = towerCells(LIVERIES[index], entrant.label);
     button.type = 'button';
-    button.append(swatch(LIVERIES[index]), element('span', 'name', entrant.label), detail);
+    button.append(...cells);
     button.addEventListener('click', () => { race.followed = index; });
     const row = document.createElement('li');
     row.append(button);
-    return { model, button, detail, row, gearbox: new Gearbox(), status: 'running' };
+    return { model, detail: cells.at(-1), row, gearbox: new Gearbox(), status: 'running' };
   });
   stage.scene.add(group);
   const followed = playback.hello.entrants.findIndex((entrant) => entrant.participant_id === me);
   race = {
-    playback, group, cars, followed: Math.max(followed, 0),
+    playback, group, cars, followed: Math.max(followed, 0), leaderTimes: [],
+    tower: new Tower($('standing-list'), cars.map(({ row }) => row), LEVEL_M),
     stands: scenery.userData.stands, tunnels: SURROUNDINGS[track.meta.id]?.tunnels ?? [],
   };
   chase.reset();
+  dashboard.node.hidden = false;
   render();
 }
 
@@ -193,6 +200,8 @@ function endRace() {
     stage.scene.remove(race.group);
     disposeScene(race.group);
     race = null;
+    lights.hide();
+    dashboard.node.hidden = true;
     speakers.scape?.silence();
   }
   render();
@@ -210,8 +219,10 @@ function playRace(cars, seconds) {
   });
   const [car] = heard.splice(race.followed, 1);
   const running = car.status === 'running';
+  const off = cornersOff(track, cars[race.followed], size);
+  dashboard.update({ speed: car.speed, gear: race.cars[race.followed].gearbox.gear, rpm: car.engine.rpm, offTrack: off === 4 });
   speakers.scape?.update({
-    car: { ...car, slide: running ? rearSlide(car, size) : 0, rough: cornersOff(track, cars[race.followed], size) / 4 },
+    car: { ...car, slide: running ? rearSlide(car, size) : 0, rough: off / 4 },
     rivals: heard,
     stands: race.stands,
     indoors: inTunnel(race.tunnels, race.playback.road.at(car.x, car.y).s),
@@ -222,28 +233,45 @@ function playRace(cars, seconds) {
   });
 }
 
+/** Return how long after the leader each car reached its place on the track. */
+function gapsToLeader(cars) {
+  const { leaderTimes, playback: { time } } = race;
+  return cars.map(({ distance }) => Math.max(0, Math.floor(distance / MARK_M))).map((mark, _, marks) => {
+    while (leaderTimes.length <= Math.max(...marks)) leaderTimes.push(time);
+    return time - leaderTimes[mark];
+  });
+}
+
+/** Show the running order. Finishers keep the places they crossed the line in. */
+function showOrder(cars) {
+  const { tower, playback: { time } } = race;
+  tower.update(cars.map(({ status, distance }) => (status === 'finished' ? -Infinity : -distance)));
+  tower.showPlace($('place'), race.followed);
+  if (time < 0) return;
+  const gaps = gapsToLeader(cars);
+  cars.forEach(({ status }, index) => {
+    const states = { running: tower.order[0] === index ? 'Leader' : `+${gaps[index].toFixed(1)}`, finished: 'Finished' };
+    race.cars[index].detail.textContent = states[status] ?? 'Out';
+  });
+}
+
 function drawRace(seconds) {
   const cars = race.playback.advance(seconds);
   if (cars === null) return;
   const drawn = cars.map((car, index) => inLane(car, abreast(index, cars.length)));
   cars.forEach((car, index) => {
-    const { model, detail, button } = race.cars[index];
+    const { model, row } = race.cars[index];
     const speed = car.status === 'running' ? car.speed : 0;
     poseCar(model, { ...drawn[index], speed }, seconds, race.playback.road);
     fadeCar(model, index === race.followed ? 0 : overlapFade(drawn[index], drawn[race.followed]));
-    const states = { running: `${Math.round(car.speed * 3.6)} km/h`, finished: 'finished' };
-    detail.textContent = states[car.status] ?? 'out';
-    button.setAttribute('aria-pressed', String(index === race.followed));
+    row.classList.toggle('followed', index === race.followed);
+    row.firstChild.setAttribute('aria-pressed', String(index === race.followed));
   });
 
-  const order = cars.map((_, index) => index).sort((a, b) => cars[b].distance - cars[a].distance);
-  if (order.join() !== race.order) {
-    race.order = order.join();
-    $('standing-list').replaceChildren(...order.map((index) => race.cars[index].row));
-  }
+  showOrder(cars);
   $('clock').textContent = lapTime(Math.max(race.playback.time, 0));
-  $('countdown').hidden = race.playback.time >= 0;
-  $('countdown').textContent = Math.ceil(-race.playback.time);
+  const lit = lights.update(-race.playback.time / DELAY_S);
+  if (lit !== null) speakers.scape?.beep(lit > 0 ? 440 : 880);
 
   const target = race.cars[race.followed].model;
   const behind = new THREE.Vector3(0, 4.2, -11).applyEuler(target.rotation).add(target.position);

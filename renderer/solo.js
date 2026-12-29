@@ -3,15 +3,16 @@
 import * as THREE from 'three';
 import { LIVERIES, buildCar, fadeCar, inLane, overlapFade, poseCar } from './car.js';
 import { Gearbox } from './engine.js';
+import { StartLights, Tower, numberRows, towerRow } from './hud.js';
 import { distancesAlong, lapAt, timeAtDistance } from './laps.js';
-import { $, element, swatch } from './page.js';
+import { $ } from './page.js';
 import { lapTime } from './playback.js';
 import { Player } from './player.js';
 import { bestRace, saveRace, setUpTrackPicker } from './saved.js';
 import { disposeScene } from './scene.js';
 
-const COUNTS = 3;
-const COUNT_S = 0.7;
+const COUNTDOWN_S = 2.5;
+const LEVEL_S = 0.05; // Cars closer than this keep their places.
 const GRID_LANES = [-2, 2, -4, 4]; // The ghosts start beside the player, who has the middle.
 const SPREAD_S = 6; // Then they take this long to reach the line they really drove.
 const COASTING_MPS2 = -1; // A ghost that slows down more than this is off the throttle.
@@ -19,6 +20,7 @@ const VOICES = [0.94, 1.05, 1.1];
 const MAX_FRAME_S = 0.1; // After a pause, carry on instead of catching up.
 
 const game = await (await fetch('game.json')).json();
+const lights = new StartLights();
 let race = null;
 
 const player = new Player(game.config, {
@@ -34,10 +36,9 @@ function frameOf(state) {
 
 function buildGhost(lap, livery, number, voice) {
   const model = buildCar(livery, number);
-  const row = document.createElement('li');
-  const detail = element('span', 'detail', '');
-  row.append(swatch(livery), element('span', 'name', lap.name), detail);
-  return { lap, livery, model, row, detail, voice, gearbox: new Gearbox(), speed: 0, distances: distancesAlong(player.road, lap.frames) };
+  const row = towerRow(livery, lap.name);
+  row.classList.toggle('unranked', voice === null);
+  return { lap, livery, model, row, voice, gearbox: new Gearbox(), speed: 0, distances: distancesAlong(player.road, lap.frames) };
 }
 
 /** Bring out the house drivers, and the player's best race if there is one. */
@@ -58,11 +59,7 @@ async function openTrack() {
   const id = $('track').value;
   const laps = await (await fetch(`laps/${id}.json`)).json();
   if (id !== $('track').value) return; // Another track was picked while this one loaded.
-  const row = document.createElement('li');
-  const detail = element('span', 'detail', '');
-  row.append(swatch(LIVERIES[0]), element('strong', 'name', 'You'), detail);
-  const group = race?.group;
-  race = { laps, group, me: { row, detail } };
+  race = { laps, group: race?.group };
   player.openTrack(game.tracks[id]);
   buildGhosts();
   restart();
@@ -71,8 +68,13 @@ async function openTrack() {
 function restart() {
   if (race === null) return;
   if (race.result?.improved) buildGhosts();
-  Object.assign(race, { countdown: COUNTS * COUNT_S, count: null, result: null, frames: [], paused: false });
+  Object.assign(race, { countdown: COUNTDOWN_S, result: null, frames: [], paused: false });
+  const me = towerRow(LIVERIES[0], 'You');
+  me.classList.add('followed');
+  race.tower = new Tower($('standing-list'), [me, ...race.ghosts.map(({ row }) => row)], LEVEL_S);
+  lights.hide();
   player.restart();
+  $('standings').hidden = false;
   $('panel').hidden = true;
 }
 
@@ -91,8 +93,8 @@ function setPaused(paused) {
 function finish(seconds) {
   const previous = bestRace(player.track);
   const entrants = [
-    { name: 'You', livery: LIVERIES[0], time: seconds },
-    ...race.ghosts.map(({ lap, livery }) => ({ name: lap.name, livery, time: lap.lap_time_s })),
+    { name: 'You', livery: LIVERIES[0], time: seconds, className: 'followed' },
+    ...race.ghosts.map(({ lap, livery, row }) => ({ name: lap.name, livery, time: lap.lap_time_s, className: row.className })),
   ].sort((a, b) => a.time - b.time);
   race.frames.push(frameOf(player.state));
   race.result = { improved: saveRace(player.track, { lap_time_s: seconds, frames: race.frames }) };
@@ -100,12 +102,15 @@ function finish(seconds) {
   const house = race.laps.drivers.filter((lap) => lap.lap_time_s < seconds).length;
   $('panel-title').textContent = house === 0 ? 'You won!' : `You finished P${house + 1}`;
   $('panel-text').textContent = lapTime(seconds) + (previous === null ? ', your first finish' : comparison(seconds - previous.lap_time_s));
-  $('results').replaceChildren(...entrants.map(({ name, livery, time }, place) => {
-    const row = document.createElement('li');
-    const gap = time === seconds ? lapTime(time) : `${time > seconds ? '+' : '−'}${Math.abs(time - seconds).toFixed(2)} s`;
-    row.append(element('span', 'detail', `${place + 1}`), swatch(livery), element(name === 'You' ? 'strong' : 'span', 'name', name), element('span', 'detail', gap));
+  const rows = entrants.map(({ name, livery, time, className }) => {
+    const row = towerRow(livery, name);
+    row.className = className;
+    row.querySelector('.detail').textContent = time === seconds ? lapTime(time) : signed(time - seconds, 2);
     return row;
-  }));
+  });
+  numberRows(rows);
+  $('results').replaceChildren(...rows);
+  $('standings').hidden = true;
   $('resume').hidden = true;
   $('panel').hidden = false;
 }
@@ -114,17 +119,12 @@ const comparison = (change) => (
   change < 0 ? `, a new best by ${(-change).toFixed(2)} s` : `, ${change.toFixed(2)} s off your best`
 );
 
-/** Hold the car until the count is over. Return whether the race is on. */
+/** Hold the cars until the lights go out. Return whether the race is on. */
 function countDown(seconds) {
   race.countdown -= seconds;
-  const count = Math.max(0, Math.ceil(race.countdown / COUNT_S));
-  if (count !== race.count) {
-    race.count = count;
-    player.speakers.scape?.beep(count > 0 ? 440 : 880);
-    $('countdown').textContent = count;
-  }
-  $('countdown').hidden = count === 0;
-  return count === 0;
+  const lit = lights.update(race.countdown / COUNTDOWN_S);
+  if (lit !== null) player.speakers.scape?.beep(lit > 0 ? 440 : 880);
+  return race.countdown <= 0;
 }
 
 /** Place the ghosts for this moment of the race, and return how the audible ones sound. */
@@ -147,24 +147,16 @@ function drawGhosts(seconds) {
   return heard;
 }
 
-function gapText(gap) {
-  const size = Math.abs(gap).toFixed(1);
-  if (size === '0.0') return 'level';
-  return `${size} s ${gap < 0 ? 'ahead' : 'behind'}`;
-}
+/** Rivals ahead of the player have a minus: they were there earlier. */
+const signed = (gap, digits) => `${gap < 0 ? '−' : '+'}${Math.abs(gap).toFixed(digits)}`;
 
 /** List everyone by the time between them and the player at the player's place on the track. */
 function showGaps() {
   const { time } = player;
-  const rows = race.ghosts.map((ghost) => ({
-    ...ghost, gap: timeAtDistance(ghost.distances, player.distance, race.laps.tick_hz, ghost.lap.lap_time_s) - time,
-  }));
-  for (const { detail, gap } of rows) detail.textContent = gapText(gap);
-  rows.push({ ...race.me, gap: 0 });
-  rows.sort((a, b) => a.gap - b.gap);
-  const order = rows.map(({ row }) => row);
-  const list = $('standing-list');
-  if (order.some((row, i) => list.children[i] !== row) || list.children.length !== order.length) list.replaceChildren(...order);
+  const gaps = race.ghosts.map(({ distances, lap }) => timeAtDistance(distances, player.distance, race.laps.tick_hz, lap.lap_time_s) - time);
+  race.ghosts.forEach(({ row }, i) => { row.querySelector('.detail').textContent = signed(gaps[i], 1); });
+  race.tower.update([0, ...gaps]);
+  race.tower.showPlace($('place'), 0);
   $('clock').textContent = lapTime(player.lapSeconds);
 }
 
