@@ -14,7 +14,6 @@ from racing_event.model_artifact import load_participant_artifact
 from racing_event.observation import TrainingContract
 from racing_event.onnx_export import export_torch_policy, write_onnx_package
 from racing_event.trajectory import engine_code_hash
-from racing_event.participant_model import build_policy_from_model, load_policy_state
 
 
 def export(source: Path, output: Path, *, reference: bool = False, model: Path | None = None) -> Path:
@@ -22,6 +21,7 @@ def export(source: Path, output: Path, *, reference: bool = False, model: Path |
         contract, normalizer = TrainingContract.load(source / "training_contract.json")
         metadata = json.loads((source / "policy.json").read_text(encoding="utf-8"))
         if model is not None or metadata.get("format") == "racing_event_actor_critic":
+            from racing_event.participant_model import build_policy_from_model, load_policy_state
             model_path = model or (source / "model_source.py")
             policy, _ = build_policy_from_model(model_path, contract.observation.size)
             load_policy_state(policy, source / "policy.pt")

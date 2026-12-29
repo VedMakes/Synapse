@@ -161,9 +161,9 @@ class ParticipantUiTests(unittest.TestCase):
         self.assertIsNone(parse_live_telemetry_line(LIVE_TELEMETRY_PREFIX + json.dumps({"kind": "other", "entrants": []})))
 
     def test_live_race_command_is_workspace_bound_and_emits_telemetry(self) -> None:
-        artifact = ROOT / "artifacts" / "onnx-imitation"
         with tempfile.TemporaryDirectory(dir=ROOT) as directory, patch.object(ui, "_ready_python", return_value=Path(sys.executable)):
-            output = Path(directory) / "heat"
+            artifact, output = Path(directory) / "model", Path(directory) / "heat"
+            artifact.mkdir()
             command = build_live_race_command({
                 "participant_a": "alpha",
                 "participant_b": "beta",
@@ -185,8 +185,9 @@ class ParticipantUiTests(unittest.TestCase):
             build_live_race_command({"participant_a": "same", "participant_b": "same", "artifact_a": str(artifact), "artifact_b": str(artifact)})
 
     def test_live_race_rejects_invalid_form_values_before_the_live_probe(self) -> None:
-        artifact = ROOT / "artifacts" / "onnx-imitation"
         with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+            artifact = Path(directory) / "model"
+            artifact.mkdir()
             base = {
                 "participant_a": "alpha", "participant_b": "beta",
                 "artifact_a": str(artifact), "artifact_b": str(artifact),

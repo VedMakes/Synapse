@@ -57,6 +57,7 @@ class OnnxArtifactTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             artifact(np.full((1, 23), np.nan, dtype=np.float32))
 
+    @unittest.skipUnless(importlib.util.find_spec("torch"), "reference models are PyTorch models")
     def test_reference_actor_and_frozen_normalizer_preserve_mapping(self):
         import torch
         from racing_event.ppo import FixedMLPActorCritic
