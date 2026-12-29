@@ -91,7 +91,7 @@ addEventListener('blur', () => setPaused(true));
 $('resume').addEventListener('click', () => setPaused(false));
 $('restart').addEventListener('click', restart);
 
-setUpModelPicker(async (files) => setDriver(await openModel(files, game)));
+setUpModelPicker(async (files) => setDriver(await openModel(files, game.engine)));
 $('model-clear').addEventListener('click', () => setDriver(player.keyboard));
 $('driver-status').textContent = 'You drive.';
 setUpTrackPicker($('track'), game.tracks, openTrack);

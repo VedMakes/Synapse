@@ -21,10 +21,11 @@ from racing_event.onnx_export import write_onnx_package
 from racing_event.submission import load_submission
 from racing_event.track import TrackGeometry
 from racing_event.vector_env import VectorizedRacingEnv
-from tools.arena import CONFIG, HOUSE_DRIVERS, TRACKS
+from tools.arena import CONFIG, TRACKS
 
 
 ROOT = Path(__file__).resolve().parents[1]
+HOUSE_DRIVERS = ROOT / "config" / "house_drivers"
 LAPS = ROOT / "renderer" / "laps"
 FIELDS = ("x", "y", "heading", "speed", "steer")
 

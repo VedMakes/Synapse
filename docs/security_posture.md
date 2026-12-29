@@ -6,16 +6,15 @@ Decisions for the remaining security questions, recorded 23 December 2026. Compa
 | --- | --- | --- |
 | A | Live WebSocket Origin/auth | Keep the read-only protocol; require a token before multi-user or hosted use |
 | B | Renderer supply chain and CSP | three.js is vendored; the arena server sends a CSP; other static servers do not |
-| E | Online arena | Casual results only; isolate models by default; TLS and rate limits before public use |
+| E | Online arena | Casual results only; models stay in their owners' browsers; TLS and rate limits before public use |
 | C | Artifact FIFO TOCTOU | Low risk; fix next time the file is touched |
-| D | Worker dir mode, unkeyed ledger, ONNX IR | Accepted with the mitigations below |
+| D | Worker dir mode, ONNX IR | Accepted with the mitigations below |
 
 ## Trust model
 
 - **Python is authoritative.** Environment, physics, budget accounting and evaluation live in the trusted Python process; the submission is only ever a policy.
 - **The organizer evaluator treats the submitted model as untrusted.** Validated ONNX runs in a model-only Docker worker: `--network=none`, `--read-only`, `--cap-drop=ALL`, `no-new-privileges`, uid `65534:65534`, bounded memory/pids/tmpfs and one read-only artifact mount (`racing_event/isolated_policy.py:31-44`). This is containment, not a claim that Docker is a perfect boundary; dedicated, patched organizer hardware is still required.
 - **Participant Python runs locally by design.** `model.py`, the trainer and reward callbacks execute in the participant's own process on their own machine. The organizer evaluator never imports them; it accepts only a validated ONNX artifact.
-- **The client budget ledger is an honor-system guard, not organizer proof.** It is a hash-chained but unkeyed local file; deleting `.synapse` or re-cloning resets it (`racing_event/client_budget.py:1-7`). The organizer-side budget remains authoritative.
 - **The dashboard and live server bind loopback only;** the arena server does so by default (Decision E). `participant_ui.py` rejects any `--host` other than `127.0.0.1`/`localhost` (`tools/participant_ui.py:2052-2062`), checks the Host header against a loopback allowlist (`:1814-1815`), and `LiveStatePublisher` rejects non-loopback hosts (`racing_event/live_protocol.py:119-123`).
 
 ## Decision A: live WebSocket Origin and authentication
@@ -38,9 +37,9 @@ Decisions for the remaining security questions, recorded 23 December 2026. Compa
 
 ## Decision E: online arena
 
-**Context.** `tools/arena.py serve` is the only part of the project meant to accept connections from other computers. It listens on loopback unless `--bind` says otherwise, never executes a model, and forwards entrants' packages to the computer that runs the race.
+**Context.** `tools/arena.py serve` is the only part of the project meant to accept connections from other computers. It listens on loopback unless `--bind` says otherwise, and never receives or executes a model.
 
-**Decision.** Room codes are invitations, not authentication: whoever has the link can join. Results are for fun. In races that players drive, each browser reports its own car and lap time; the server only checks that they are well-formed and refuses times much faster than its own clock. In races between models, the host computer runs the simulation, so it could falsify a result, and it receives every entrant's model. Models from other players run in the same Docker worker as organizer evaluation; `--trust-models` skips it and is only for groups who know each other.
+**Decision.** Room codes are invitations, not authentication: whoever has the link can join. Results are for fun. Each browser reports its own car and lap time; the server only checks that they are well-formed and refuses times much faster than its own clock. A player's model runs only in that player's browser, through an interpreter for the allowed operators (`renderer/onnx.js`), so nobody runs a stranger's file.
 
 **Follow-up.** Before a public deployment, put the server behind a TLS reverse proxy with per-address connection limits, and require accounts before keeping any ranking. Results that matter must be rerun by a trusted computer.
 
@@ -64,15 +63,7 @@ Decisions for the remaining security questions, recorded 23 December 2026. Compa
 
 **Follow-up.** If the parent tree ever holds other participants' models, tighten to a group shared with 65534 instead of world-readable.
 
-### D2. Client budget ledger is unkeyed
-
-**Context.** The ledger is a SHA-256 hash chain with no secret (`racing_event/client_budget.py:61-62,111,122`).
-
-**Decision.** Accepted as an operational guard against accidental unlimited retraining, not proof of compliance. The README already states that deleting `.synapse` or re-cloning resets it.
-
-**Follow-up.** None locally; the organizer-side budget is the real control.
-
-### D3. ONNX IR is exactly 10 and opset 17
+### D2. ONNX IR is exactly 10 and opset 17
 
 **Context.** `validate_model` rejects any other IR version or opset (`racing_event/onnx_artifact.py:53-58`); exporters normalize to this profile.
 

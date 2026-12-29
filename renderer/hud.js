@@ -37,7 +37,7 @@ export function settle(order, values, margin) {
 }
 
 /** Return the cells of one car's line: place, colour, name and a detail to fill in. */
-export function towerCells(livery, name) {
+function towerCells(livery, name) {
   const colour = element('span', 'colour', '');
   colour.style.background = livery.glow;
   return [element('span', 'place', ''), colour, element('span', 'name', name), element('span', 'detail', '')];

@@ -116,7 +116,7 @@ class ParticipantUiTests(unittest.TestCase):
             "Steps this run",
             'id="processor"',
             "GPU · CUDA",
-            "Spend 1 iteration · add 1,000,000 steps to this model",
+            "Add 1,000,000 steps to this model",
             "Pause freezes the trainer process",
             "Reward function · signal weights",
             "Forward-facing ray sensors",
@@ -144,7 +144,6 @@ class ParticipantUiTests(unittest.TestCase):
             "package_manifest.json",
             "/api/package",
             "Training maps (all public)",
-            "client-budget-callout",
         ):
             self.assertIn(text, PAGE)
         self.assertNotIn("Cumulative budget", PAGE)
@@ -918,6 +917,15 @@ class ParticipantUiApiTests(unittest.TestCase):
         status, _, body = self.request(f"/api/report?output_dir={output}", method="GET")
         self.assertEqual(status, 200)
         self.assertEqual(body, b"# small again\n")
+
+    def test_only_the_files_of_a_submission_are_handed_to_the_game(self) -> None:
+        (self.root / "model.onnx").write_bytes(b"weights")
+        (self.root / "notes.txt").write_text("private")
+        folder = f"?dir={self.root}"
+        status, _, body = self.request(f"/api/submission/model.onnx{folder}", method="GET")
+        self.assertEqual((status, body), (200, b"weights"))
+        for path in (f"notes.txt{folder}", f"manifest.json{folder}", "model.onnx", "model.onnx?dir=/etc"):
+            self.assertEqual(self.request(f"/api/submission/{path}", method="GET")[0], 404, path)
 
     def test_html_and_json_responses_cannot_be_framed(self) -> None:
         for path in ("/", "/api/status"):

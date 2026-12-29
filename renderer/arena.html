@@ -43,22 +43,16 @@
       <h3>Your car</h3>
       <p id="model-status"></p>
       <div class="row">
-        <label id="model-pick" class="button" for="model-files"></label>
+        <label class="button" for="model-files">Let my model drive…</label>
         <input id="model-files" type="file" multiple accept=".json,.onnx">
-        <button id="model-clear" type="button" hidden></button>
+        <button id="model-clear" type="button" hidden>Drive myself</button>
       </div>
     </section>
     <section>
-      <label for="mode">Race</label>
-      <select id="mode">
-        <option value="drive">Everyone drives</option>
-        <option value="models">Trained models drive</option>
-      </select>
       <label for="track">Track</label>
       <select id="track"></select>
     </section>
     <button id="start" type="button" class="primary"></button>
-    <p id="host-status"></p>
     <a href="./">Leave room</a>
   </main>
 
@@ -66,7 +60,6 @@
     <header><p id="place"></p><p id="clock"></p></header>
     <ol id="standing-list"></ol>
     <button type="button" id="cinematic">Cinematic (C)</button>
-    <p id="race-help" class="help">Pick a car to follow. M to mute.</p>
     <button type="button" id="retire">Give up</button>
     <p id="drive-help" class="help">Arrows or WASD to drive, Space to brake, M to mute.</p>
   </aside>

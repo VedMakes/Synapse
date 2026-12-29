@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from argparse import Namespace
 from pathlib import Path
-import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -12,7 +11,6 @@ import torch
 from tools.build_reference_tracks import REFERENCE_TRACKS
 from tools.build_training_manifest import build_manifest
 from racing_event.budget import RunBudget
-from racing_event.client_budget import client_budget_status
 from racing_event.observation import TrainingContract
 from tools import train_participant
 from tools.run_reference_baseline import DEFAULT_CONFIG, DEFAULT_REWARD, DEFAULT_TRACK_DIR, run
@@ -143,61 +141,6 @@ class ParticipantTrainingTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "all public training maps"):
                 build_training_command(args)
-
-    @staticmethod
-    def launcher_args(output_dir: Path) -> Namespace:
-        return Namespace(
-            trainer=ROOT / "examples" / "participant_train.py",
-            reward=DEFAULT_REWARD,
-            track_dir=DEFAULT_TRACK_DIR,
-            config=DEFAULT_CONFIG,
-            output_dir=output_dir,
-            steps=1,
-            budget_steps=1,
-            n_envs=1,
-            rollout_length=1,
-            seed=17,
-        )
-
-    def run_launcher(self, args: Namespace, client_path: Path, run_result=None, run_error=None):
-        with patch.object(train_participant, "parse_args", return_value=args), \
-                patch.object(train_participant, "CLIENT_BUDGET_PATH", client_path), \
-                patch.object(
-                    train_participant.subprocess, "run",
-                    return_value=run_result, side_effect=run_error,
-                ):
-            return train_participant.main()
-
-    def test_launcher_releases_allocation_when_spawn_fails_or_is_interrupted(self) -> None:
-        for error in (OSError("cannot spawn trainer"), KeyboardInterrupt()):
-            with self.subTest(error=type(error).__name__), tempfile.TemporaryDirectory(dir=ROOT) as directory:
-                output = Path(directory) / "run"
-                client_path = Path(directory) / "client.json"
-                with self.assertRaises(type(error)):
-                    self.run_launcher(self.launcher_args(output), client_path, run_error=error)
-                self.assertEqual(client_budget_status(client_path)["retraining_started"], 0)
-
-    def test_launcher_releases_allocation_when_child_is_killed(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
-            output = Path(directory) / "run"
-            client_path = Path(directory) / "client.json"
-            killed = subprocess.CompletedProcess(args=[], returncode=-9)
-            with self.assertRaises(SystemExit) as caught:
-                self.run_launcher(self.launcher_args(output), client_path, run_result=killed)
-            self.assertEqual(caught.exception.code, -9)
-            self.assertEqual(client_budget_status(client_path)["retraining_started"], 0)
-
-    def test_launcher_keeps_allocation_when_a_checkpoint_exists(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
-            output = Path(directory) / "run"
-            output.mkdir()
-            (output / "policy.pt").write_bytes(b"published checkpoint")
-            client_path = Path(directory) / "client.json"
-            failed = subprocess.CompletedProcess(args=[], returncode=1)
-            with self.assertRaises(SystemExit) as caught:
-                self.run_launcher(self.launcher_args(output), client_path, run_result=failed)
-            self.assertEqual(caught.exception.code, 1)
-            self.assertEqual(client_budget_status(client_path)["retraining_started"], 1)
 
     def test_reference_checkpoint_refuses_inexact_recovery_after_policy_publish_failure(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

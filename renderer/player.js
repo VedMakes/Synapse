@@ -27,7 +27,7 @@ function placeCar(road, x, y) {
 }
 
 /** Return a camera as somebody who listens beside the track. */
-export function cameraEars(camera) {
+function cameraEars(camera) {
   const facing = camera.getWorldDirection(new THREE.Vector3());
   const { position } = camera;
   return { x: position.x, y: -position.z, heading: Math.atan2(-facing.z, facing.x), speed: 0 };
@@ -57,8 +57,8 @@ export class Player {
       SKID_MARKS,
     );
     this.skids.frustumCulled = false;
-    this.sight = new Sight(this.model, config.sensors);
-    this.stage.scene.add(this.model, this.skids, this.sight.group);
+    this.sight = null; // What a model that drives is told.
+    this.stage.scene.add(this.model, this.skids);
     this.scenery = null;
     this.closeTrack();
   }
@@ -91,7 +91,7 @@ export class Player {
       this.scenery = null;
     }
     this.model.visible = false;
-    this.sight.visible = false;
+    if (this.sight !== null) this.sight.visible = false;
     this.skids.count = 0;
     this.dashboard.node.hidden = true;
     this.dashboard.controls.node.hidden = true;
@@ -106,6 +106,8 @@ export class Player {
     this.driver = driver;
     driver.rest();
     if (!this.automatic) this.cinematic = false;
+    this.sight?.remove();
+    this.sight = this.automatic ? new Sight(this.stage.scene, this.model, driver.config.sensors) : null;
     if (this.scenery !== null) this.showView();
   }
 
@@ -126,7 +128,7 @@ export class Player {
     document.body.classList.toggle('cinematic', cinematic);
     this.dashboard.node.hidden = cinematic;
     this.dashboard.controls.node.hidden = !automatic;
-    this.sight.visible = automatic && !cinematic;
+    if (automatic) this.sight.visible = !cinematic;
     this.director.leave();
     this.chase.reset();
   }
@@ -237,7 +239,7 @@ export class Player {
     const { model, stage, pose } = this;
     const { x, y, heading, speed } = pose;
     poseCar(model, pose, seconds, this.road);
-    if (this.sight.visible) this.sight.update(this.track, this.road, pose);
+    if (this.sight?.visible) this.sight.update(this.track, this.road, pose);
     if (this.cinematic) this.director.film(model, speed, seconds);
     else this.followCar(pose, seconds);
     stage.followSun(model.position);

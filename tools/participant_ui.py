@@ -29,13 +29,6 @@ from uuid import uuid4
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from racing_event.client_budget import (
-    ClientTrainingBudgetError,
-    DEFAULT_MAX_RETRAINS,
-    DEFAULT_MAX_STEPS_PER_RETRAIN,
-    client_budget_status,
-    extend_training_allocation,
-)
 from racing_event.budget import RunBudget
 from racing_event.config import SimulationConfig
 from racing_event.observation import TrainingContract
@@ -51,6 +44,8 @@ from tools.train_participant import (
 
 
 ROOT = Path(__file__).resolve().parents[1]
+EXTENSION_STEPS = 1_000_000
+SUBMISSION_FILES = ("manifest.json", "model.onnx", "training_contract.json")
 UPDATE_PATTERN = re.compile(
     r"update\s+(?P<update>\d+):\s+steps\s+(?P<used>\d+)/(?P<budget>\d+)\s+"
     r"return=(?P<return>\S+)\s+lap=(?P<lap>\S+)\s+speed=(?P<speed>\S+)\s+m/s\s+"
@@ -545,9 +540,7 @@ def build_training_command(form: dict[str, object]) -> list[str]:
     processor = str(form.get("processor", "cpu")).strip().lower()
     if processor not in ("cpu", "gpu"):
         raise ValueError("processor must be CPU or GPU")
-    budget_steps = positive_int("budget_steps", DEFAULT_MAX_STEPS_PER_RETRAIN)
-    if budget_steps > DEFAULT_MAX_RETRAINS * DEFAULT_MAX_STEPS_PER_RETRAIN:
-        raise ValueError("budget_steps exceeds the total 12-iteration client cap")
+    budget_steps = positive_int("budget_steps", 1_000_000)
     n_envs = positive_int("n_envs", 2)
     rollout_length = positive_int("rollout_length", 32)
     seed = positive_int("seed", 17)
@@ -1422,8 +1415,8 @@ PAGE = r'''<!doctype html>
              <label>Rollout length<input id="rollout-length" type="number" min="1" step="1" value="32"></label>
             <label>Seed<input id="seed" type="number" min="1" step="1" value="17"></label>
           </div>
-           <div class="actions"><button id="start" class="primary" aria-describedby="run-error">Start / resume participant training</button><button id="pause" disabled>Pause</button><button id="continue" disabled>Continue</button><button id="stop" disabled>Stop now (force after 2s)</button><button id="extend" disabled>Spend 1 iteration · add 1,000,000 steps to this model</button><button id="setup">Set up / repair Python</button></div>
-          <p class="hint">Pause freezes the trainer process and Continue resumes it with its live optimizer and environment state intact. The step target stays locked after training begins. When a run reaches its cap, the explicit extension action spends one of the 12 iterations to add 1,000,000 transitions to this same checkpoint.</p>
+           <div class="actions"><button id="start" class="primary" aria-describedby="run-error">Start / resume participant training</button><button id="pause" disabled>Pause</button><button id="continue" disabled>Continue</button><button id="stop" disabled>Stop now (force after 2s)</button><button id="extend" disabled>Add 1,000,000 steps to this model</button><button id="setup">Set up / repair Python</button></div>
+          <p class="hint">Pause freezes the trainer process and Continue resumes it with its live optimizer and environment state intact. The step target stays locked after training begins. When a run reaches it, <b>Add 1,000,000 steps</b> trains the same model further.</p>
           <p id="run-error" class="validation" data-kind="error" role="alert" tabindex="-1"></p>
           <p class="hint">The trainer script is yours to replace. If NumPy is missing, use the setup button first. The first run is intentionally small. Repeat with the same output directory to continue the local counter.</p>
         </div>
@@ -1442,7 +1435,6 @@ PAGE = r'''<!doctype html>
             <p id="watch-error" class="validation" data-kind="error" role="alert" tabindex="-1"></p>
             <div id="watch-result" class="watch-result" role="status" aria-live="polite"></div>
           </div>
-           <div id="client-budget-callout" class="callout">12 training iterations are available. A new run uses one; resuming the same output directory is free, and an explicit extension spends one iteration for 1,000,000 more transitions on that checkpoint.</div>
         </div>
       </aside>
          <section id="replay-panel" class="panel race-panel" hidden>
@@ -1459,7 +1451,7 @@ PAGE = r'''<!doctype html>
                 <label>New package directory<input id="package-output" value="artifacts/onnx-packages/submission-001" spellcheck="false"></label>
                <label>Package participant ID<input id="package-participant" value="racer-alpha" spellcheck="false"></label>
              </div>
-             <div class="actions"><button id="package" data-api-endpoint="/api/package" class="primary">Build ONNX submission package</button></div>
+             <div class="actions"><button id="package" data-api-endpoint="/api/package" class="primary">Build ONNX submission package</button><button id="race-model" hidden>Race this model</button></div>
              <p id="package-error" class="validation" data-kind="error" role="alert" tabindex="-1"></p>
              <div id="package-result" class="watch-result" role="status" aria-live="polite">No ONNX submission package built yet. The package output must be a new directory; package_manifest.json will record its hashes.</div>
            </div>
@@ -1682,14 +1674,32 @@ PAGE = r'''<!doctype html>
          const target = $("package-result");
           target.textContent = `ONNX submission package ready · ${result.source_kind} · package: ${result.package_dir} · submission: ${result.submission_dir} · manifest: ${result.manifest_path}. No track or replay was included; choose the live-test/event track in section 04 or the organizer runner.`;
           $("package-state-chip").textContent = "ready";
+          $("race-model").hidden = false; $("race-model").dataset.submission = result.submission_dir;
+       }
+       // Open the game (tools/arena.py serve) and hand it the exported files once it asks for them.
+       const GAME_ORIGIN = "http://localhost:8770";
+       function raceModel() {
+         const submission = encodeURIComponent($("race-model").dataset.submission);
+         const game = window.open(`${GAME_ORIGIN}/solo.html`);
+         window.addEventListener("message", async function handOver(event) {
+           if (event.source !== game || event.origin !== GAME_ORIGIN || event.data !== "synapse-ready") return;
+           window.removeEventListener("message", handOver);
+           try {
+             const modelFiles = await Promise.all(["manifest.json", "model.onnx", "training_contract.json"].map(async name => {
+               const response = await fetch(`/api/submission/${name}?dir=${submission}`);
+               if (!response.ok) throw new Error((await response.json()).error);
+               return new File([await response.blob()], name);
+             }));
+             game.postMessage({ modelFiles }, GAME_ORIGIN);
+           } catch (error) { $("package-error").textContent = error.message; }
+         });
        }
        function renderRuns(runs) { const target = $("runs-table"); target.replaceChildren(); if (!runs.length) { target.textContent = "No saved runs yet."; return; } runs.forEach(run => { const row = document.createElement("div"); row.className = "run-row"; const identity = run.identity || {}, metrics = run.metrics || {}; row.textContent = `${run.name} · model ${identity.model && identity.model.model_sha256 ? String(identity.model.model_sha256).slice(0, 10) : "reference"} · steps ${metrics.budget_used ?? "—"} · `; const clone = document.createElement("button"); clone.textContent = "Clone"; clone.dataset.run = run.path; clone.addEventListener("click", () => { $("output-dir").value = `${run.path}-clone`; if (run.reward && run.reward.weights) Object.entries(run.reward.weights).forEach(([name, value]) => { if ($(`reward-${name}`)) $(`reward-${name}`).value = value; }); renderRewardWarnings(); syncControls(); }); row.appendChild(clone); const compare = document.createElement("button"); compare.textContent = "Evaluate every map"; compare.addEventListener("click", () => action("evaluate-both", { source: run.path })); row.appendChild(compare); target.appendChild(row); }); }
        function render(data) {
         latestStatus = data;
-       const state = data.state || "idle", metrics = data.metrics || {}, used = Number(metrics.budget_used || 0), budget = Number(metrics.budget_steps || 1000000), remaining = Math.max(0, budget - used), clientBudget = data.client_budget || {};
+       const state = data.state || "idle", metrics = data.metrics || {}, used = Number(metrics.budget_used || 0), budget = Number(metrics.budget_steps || 1000000), remaining = Math.max(0, budget - used);
       $("state-chip").textContent = state; $("state-label").textContent = stateText[state] || state; $("state-dot").dataset.state = state; $("runtime").textContent = data.running ? "Process active" : (data.returncode === undefined ? "No process running" : `Exit ${data.returncode}`);
        $("budget-label").textContent = `${formatCount(used)} / ${formatCount(budget)} transitions`; $("remaining-label").textContent = `${formatCount(remaining)} remaining`; $("progress-fill").style.width = `${Math.min(100, used / Math.max(1, budget) * 100)}%`;
-       if (clientBudget.error) { $("client-budget-callout").textContent = `Client training cap unavailable: ${clientBudget.error}`; } else if (clientBudget.max_retrains) { $("client-budget-callout").textContent = `${formatCount(clientBudget.retraining_remaining)} of ${formatCount(clientBudget.max_retrains)} training iterations remaining. New runs receive ${formatCount(clientBudget.max_steps_per_retrain)} transitions; resuming the same run is free, while extending its checkpoint spends one iteration for another ${formatCount(clientBudget.max_steps_per_retrain)} transitions.`; }
       $("metric-update").textContent = metrics.update ?? "—"; $("metric-return").textContent = format(metrics.return); $("metric-lap").textContent = format(metrics.lap); $("metric-zones").textContent = format(metrics.zones, " / 16"); $("metric-speed").textContent = format(metrics.speed, " m/s");
       $("metric-crash").textContent = format(metrics.crash); $("metric-offtrack").textContent = format(metrics.off_track);
       renderTrainingPosition(metrics.training_position);
@@ -1726,7 +1736,7 @@ PAGE = r'''<!doctype html>
        $("stop").disabled = Boolean(pending) || !active || latestStatus.state === "stopping";
        $("pause").disabled = Boolean(pending) || !active || latestStatus.state === "paused" || latestStatus.state === "stopping";
        $("continue").disabled = Boolean(pending) || !active || latestStatus.state !== "paused";
-       $("extend").disabled = Boolean(pending) || (!latestStatus.paused && latestStatus.state !== "completed") || Number((latestStatus.metrics || {}).budget_used || 0) <= 0 || Number((latestStatus.client_budget || {}).retraining_remaining || 0) <= 0;
+       $("extend").disabled = Boolean(pending) || (!latestStatus.paused && latestStatus.state !== "completed") || Number((latestStatus.metrics || {}).budget_used || 0) <= 0;
        $("watch").disabled = Boolean(pending) || Boolean(latestStatus.action_busy) || !$("output-dir").value.trim();
          $("race-start").disabled = raceBusy || Boolean(raceValidation());
          $("race-stop").disabled = Boolean(pending) || !raceActive || latestRace.state === "stopping";
@@ -1787,6 +1797,7 @@ PAGE = r'''<!doctype html>
        $("continue").addEventListener("click", () => action("continue"));
        $("extend").addEventListener("click", () => action("extend", { ...formData(), steps: "1000000" }));
        $("setup").addEventListener("click", () => action("setup"));
+         $("race-model").addEventListener("click", raceModel);
          $("package").addEventListener("click", () => action("package", { package_source: $("package-source").value, package_config: $("package-config").value, package_output: $("package-output").value, package_participant: $("package-participant").value }));
        $("race-start").addEventListener("click", () => { const error = raceValidation(); $("race-error").textContent = error; if (!error) action("race/start", raceFormData()); });
       $("race-stop").addEventListener("click", () => action("race/stop"));
@@ -1850,17 +1861,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/":
             self._send(200, "text/html; charset=utf-8", PAGE.encode("utf-8"))
         elif path == "/api/status":
-            try:
-                client_budget = client_budget_status(
-                    ROOT / ".synapse" / "client_training_budget.json",
-                    max_retrains=DEFAULT_MAX_RETRAINS,
-                    max_steps_per_retrain=DEFAULT_MAX_STEPS_PER_RETRAIN,
-                )
-            except ClientTrainingBudgetError as exc:
-                client_budget = {"error": str(exc)}
             self._json(200, {
                 **PROCESS.snapshot(),
-                "client_budget": client_budget,
                 "action_busy": ACTION_LOCK.locked(),
                 "renderer": RENDER_PROCESS.snapshot(),
                 "race": RACE_PROCESS.snapshot(),
@@ -1871,6 +1873,17 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, participant_runs())
         elif path == "/api/defaults":
             self._json(200, default_paths())
+        elif path.startswith("/api/submission/"):
+            name = path.removeprefix("/api/submission/")
+            directory = parse_qs(urlparse(self.path).query).get("dir", [""])[0]
+            try:
+                if name not in SUBMISSION_FILES:
+                    raise ValueError("not a submission file")
+                body = (_workspace_path(directory, label="dir") / name).read_bytes()
+            except (OSError, ValueError) as exc:
+                self._json(404, {"error": str(exc)})
+            else:
+                self._send(200, "application/octet-stream", body)
         elif path == "/api/report":
             requested = parse_qs(urlparse(self.path).query).get("output_dir", [None])[0]
             try:
@@ -1994,7 +2007,7 @@ class Handler(BaseHTTPRequestHandler):
                 process_state = PROCESS.snapshot()
                 paused = bool(process_state.get("paused"))
                 if process_state["running"] and not paused:
-                    raise RuntimeError("pause training before spending an iteration to extend it")
+                    raise RuntimeError("pause training before extending it")
                 if not process_state["running"] and process_state.get("state") != "completed":
                     raise RuntimeError("training must be paused or completed before extending it")
                 output_dir = _workspace_path(str(form.get("output_dir", "")), label="output_dir")
@@ -2014,21 +2027,13 @@ class Handler(BaseHTTPRequestHandler):
                 budget_state = budget.status()
                 if budget_state["runs_started"] != 1:
                     raise ValueError("the selected output directory does not contain one resumable model run")
-                old_cap = budget_state["max_steps_per_run"]
-                allocation = extend_training_allocation(
-                    ROOT / ".synapse" / "client_training_budget.json", output_dir,
-                    max_retrains=DEFAULT_MAX_RETRAINS,
-                    max_steps_per_retrain=DEFAULT_MAX_STEPS_PER_RETRAIN,
-                )
-                new_cap = budget.extend_run(budget_state["runs"][0]["run_id"], DEFAULT_MAX_STEPS_PER_RETRAIN)
+                new_cap = budget.extend_run(budget_state["runs"][0]["run_id"], EXTENSION_STEPS)
                 form["budget_steps"] = str(new_cap)
-                form["steps"] = str(DEFAULT_MAX_STEPS_PER_RETRAIN)
+                form["steps"] = str(EXTENSION_STEPS)
                 result = PROCESS.resume() if paused else PROCESS.start(form)
                 result["extension"] = {
-                    "added_steps": DEFAULT_MAX_STEPS_PER_RETRAIN,
+                    "added_steps": EXTENSION_STEPS,
                     "budget_steps": new_cap,
-                    "iteration_slot": allocation.slot,
-                    "iterations_remaining": allocation.remaining_retrains,
                 }
             elif path == "/api/evaluate-both":
                 result = evaluate_run_both(form)

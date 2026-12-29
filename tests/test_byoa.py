@@ -11,7 +11,6 @@ import numpy as np
 
 from racing_event.budget import RunBudget
 from racing_event.budgeted_env import BudgetedEnv
-from racing_event.client_budget import release_training_allocation, reserve_training_allocation
 from racing_event.participant_model import build_policy_from_model
 from racing_event.observation import TrainingContract
 from racing_event.rollout import RolloutCollector
@@ -143,15 +142,6 @@ class BringYourOwnArchitectureTests(unittest.TestCase):
             self.assertEqual(submission, output / "submission")
             self.assertTrue((output / "budget.json").is_file())
             self.assertTrue((output / "training_report.md").is_file())
-
-    def test_failed_allocation_can_be_released_before_checkpoint(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "client.json"
-            output = Path(directory) / "run"
-            reserve_training_allocation(path, output, 100, max_retrains=2, max_steps_per_retrain=100)
-            self.assertTrue(release_training_allocation(path, output, max_retrains=2, max_steps_per_retrain=100))
-            status = reserve_training_allocation(path, output, 100, max_retrains=2, max_steps_per_retrain=100)
-            self.assertFalse(status.reused)
 
 
 if __name__ == "__main__":

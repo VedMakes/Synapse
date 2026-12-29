@@ -18,17 +18,8 @@ import sys
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from racing_event.client_budget import (
-    ClientTrainingBudgetError,
-    DEFAULT_MAX_RETRAINS,
-    DEFAULT_MAX_STEPS_PER_RETRAIN,
-    reserve_training_allocation,
-    release_training_allocation,
-)
-
 
 ROOT = Path(__file__).resolve().parents[1]
-CLIENT_BUDGET_PATH = ROOT / ".synapse" / "client_training_budget.json"
 REFERENCE_TRAINER = ROOT / "tools" / "run_reference_baseline.py"
 REFERENCE_TRAINER_ALIAS = ROOT / "examples" / "participant_train.py"
 DEFAULT_REWARD = ROOT / "examples" / "baseline_reward.json"
@@ -168,8 +159,6 @@ def build_training_command(args: argparse.Namespace) -> list[str]:
         raise ValueError(f"output_dir parent must be a directory: {output_dir.parent}")
     steps = _positive_value(args.steps, "--steps")
     budget_steps = _positive_value(args.budget_steps, "--budget-steps")
-    if budget_steps > DEFAULT_MAX_RETRAINS * DEFAULT_MAX_STEPS_PER_RETRAIN:
-        raise ValueError("--budget-steps cannot exceed the combined 12-iteration transition cap")
     n_envs = _positive_value(args.n_envs, "--n-envs")
     rollout_length = _positive_value(args.rollout_length, "--rollout-length")
     seed = _positive_value(args.seed, "--seed")
@@ -194,56 +183,12 @@ def build_training_command(args: argparse.Namespace) -> list[str]:
     return command
 
 
-def checkpoint_markers(output_dir: Path) -> tuple[Path, ...]:
-    """Files whose presence means the trainer already produced durable output."""
-    return (
-        output_dir / "policy.pt",
-        output_dir / "reference_checkpoint.json",
-        output_dir / "artifact" / "manifest.json",
-        output_dir / "submission" / "manifest.json",
-    )
-
-
-def release_allocation_without_checkpoint(output_dir: Path) -> None:
-    """Return this directory's retrain slot only when no checkpoint was written."""
-    if any(path.exists() for path in checkpoint_markers(output_dir)):
-        return
-    try:
-        released = release_training_allocation(CLIENT_BUDGET_PATH, output_dir)
-        if released:
-            print("released client training allocation after failure before checkpoint", flush=True)
-    except ClientTrainingBudgetError as exc:
-        print(f"could not release failed client training allocation: {exc}", file=sys.stderr, flush=True)
-
-
 def main() -> None:
-    args = parse_args()
     try:
-        command = build_training_command(args)
-        output_dir = _workspace_path(str(args.output_dir), label="output_dir")
-        allocation = reserve_training_allocation(
-            CLIENT_BUDGET_PATH,
-            output_dir,
-            _positive_value(args.budget_steps, "--budget-steps"),
-            max_retrains=DEFAULT_MAX_RETRAINS,
-            max_steps_per_retrain=DEFAULT_MAX_STEPS_PER_RETRAIN,
-        )
+        command = build_training_command(parse_args())
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
-    print(
-        f"client training allocation {allocation.slot}/{allocation.max_retrains} "
-        f"({allocation.remaining_retrains} new retrains remaining)"
-        + ("; resuming existing allocation" if allocation.reused else ""),
-        flush=True,
-    )
-    returncode = 1  # A spawn failure or interrupt must still release the slot.
-    try:
-        completed = subprocess.run(command, cwd=ROOT, check=False)
-        returncode = completed.returncode
-    finally:
-        if returncode != 0:
-            release_allocation_without_checkpoint(output_dir)
-    raise SystemExit(returncode)
+    raise SystemExit(subprocess.run(command, cwd=ROOT, check=False).returncode)
 
 
 if __name__ == "__main__":

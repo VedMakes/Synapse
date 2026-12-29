@@ -1,7 +1,7 @@
 /* Shows what a model is told: lines to the road's edge, and dots on the road where it knows the bend. */
 
 import * as THREE from 'three';
-import { placeOnRoad } from './scene.js';
+import { disposeScene, placeOnRoad } from './scene.js';
 import { bendsAhead, edgeDistances } from './senses.js';
 
 const NEAR = new THREE.Color(0xff3b2a);
@@ -20,23 +20,30 @@ const many = (geometry, count) => {
 };
 
 export class Sight {
-  /** The lines belong to the car's `model`; `group` holds the dots. */
-  constructor(model, sensors) {
-    Object.assign(this, { model, sensors });
+  /** Show what these `sensors` tell the driver of the car `model` in this `scene`. */
+  constructor(scene, model, sensors) {
+    this.sensors = sensors;
     this.lines = many(new THREE.BoxGeometry(0.12, 0.02, 1).translate(0, 0, 0.5), sensors.ray_angles_deg.length);
     this.dots = many(new THREE.SphereGeometry(0.7, 16, 12), sensors.lookahead_distances_m.length);
-    this.group = new THREE.Group().add(this.dots);
     model.add(this.lines);
+    scene.add(this.dots);
     this.visible = false;
+  }
+
+  remove() {
+    for (const mesh of [this.lines, this.dots]) {
+      mesh.removeFromParent();
+      disposeScene(mesh);
+    }
   }
 
   set visible(value) {
     this.lines.visible = value;
-    this.group.visible = value;
+    this.dots.visible = value;
   }
 
   get visible() {
-    return this.group.visible;
+    return this.dots.visible;
   }
 
   /** Show the view from a car at `pose`. */

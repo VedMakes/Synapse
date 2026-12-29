@@ -171,7 +171,7 @@ bypassed.
 | `--config` | The simulation and sensor configuration file. | `config/simulation.json` |
 | `--output-dir` | Where your script must save the run. | `artifacts/runs/team-a` |
 | `--steps` | Maximum transitions requested in this invocation. | `256` |
-| `--budget-steps` | Persistent maximum allowed by this local run ledger (up to 1,000,000). | `1000000` |
+| `--budget-steps` | Persistent maximum allowed by this local run ledger. | `1000000` |
 | `--n-envs` | Number of parallel environment lanes requested. | `2` |
 | `--rollout-length` | Number of transitions collected per lane before an update. | `32` |
 | `--seed` | Reproducibility seed. | `17` |
@@ -327,20 +327,13 @@ that the final event budget has been frozen. Do not edit `budget.json` to try to
 refund work. The reference baseline owns the training budget accounting for
 every actor architecture.
 
-### 4.4 Client retrain cap
+### 4.4 Train a model further
 
-The participant launcher allows **12 training iterations** on one client. Each
-iteration funds up to **1,000,000 additional transitions**. A new output
-directory spends one iteration; resuming that same directory does not. When a
-run needs more training, pause it and choose **Spend 1 iteration · add
-1,000,000 steps to this model**. This raises that checkpoint's transition cap
-and continues from its actor, optimizer, normalizer, environment state, and
-random-number state. If training already completed, the same action resumes
-from the last saved checkpoint.
-The step target is normally frozen once training starts; this explicit extension
-is the only UI action that raises it, and it is recorded against one of the 12
-iterations. The extension preserves the current PPO settings and continues
-training.
+You can train as many models as you like. Each run has its own step limit, which is
+frozen once training starts. When a run needs more, pause it and choose **Add 1,000,000
+steps to this model**. Training continues from the same actor, optimizer, normalizer,
+environment state and random-number state, with the same PPO settings. If the run had
+already finished, it resumes from its last checkpoint.
 
 Use **Pause** and **Continue** to suspend and resume the live trainer process.
 Pause freezes the process in place, including its optimizer and active rollout;
@@ -348,26 +341,6 @@ Continue resumes that same process state. Stop terminates immediately. If Stop
 interrupts an update after its environment steps were reserved, exact checkpoint
 resume may be refused to avoid silently reusing charged transitions; use
 Pause/Continue when you need an interruption-free hold.
-
-An allocation is identified by its output directory. Reusing that same
-directory to resume a compatible run does not consume another allocation; a
-new output directory is a new retrain and uses one slot. The local ledger is:
-
-```text
-.synapse/client_training_budget.json
-```
-
-The dashboard shows the remaining iteration count. This is a client-side
-operational guard, not organizer-grade proof: someone who controls the client
-can delete or edit local files. Organizer-side evaluation must enforce the
-actual competition budget separately.
-
-When upgrading from a lower client cap, SYNAPSE raises the ledger cap while
-preserving its allocation history. Existing output folders keep the budget
-assigned when they were first allocated; choose a new output folder to start a
-run with the 1,000,000-step limit. Spend an iteration to extend an existing
-checkpoint instead of creating a new output folder when you want more training
-for that model.
 
 ### 4.5 Research-based starting point for training
 
@@ -494,8 +467,7 @@ Before launching, the dashboard writes `run_config.json`, `reward_config.json`,
 and `run_identity.json` beside the run. The reward file records the selected
 signal weights. Checkpoint weight gives a one-time bonus for each of 16 zones
 reached per episode; its starter weight is one. During training, the status
-panel plots the latest rollout position for each parallel environment. It also displays the remaining client
-retrain allocations. This is why dashboard-created runs are convenient for
+panel plots the latest rollout position for each parallel environment. This is why dashboard-created runs are convenient for
 later replay and packaging.
 
 While training, use the **Latest driven position** map to follow each parallel
@@ -1019,17 +991,10 @@ thread count. It intentionally labels these as shared resources.
 ### 12.4 Race other people online
 
 The arena is a small game server. Players open a web page, join a room with an
-invite link and race each other as ghosts, up to four at a time. The room's leader
-picks one of two kinds of race:
-
-- **Everyone drives:** each browser simulates its own car, and the server passes the
-  cars' positions around. House drivers fill the empty grid places. Nothing else has
-  to run. The race ends when everyone has finished or given up, and at most 90 seconds
-  after the first finisher.
-- **Trained models drive:** players race their ONNX packages. One player's computer
-  runs the simulation and everyone watches the same stream. House cars fill the empty
-  places. They are the `.onnx` files in `config/house_drivers/`; any trained model can
-  be added there.
+invite link and race each other as ghosts, up to four at a time. Each browser simulates
+its own car, driven by hand or by the player's own model, and the server passes the
+cars' positions around. House drivers fill the empty grid places. The race ends when
+everyone has finished or given up, and at most 90 seconds after the first finisher.
 
 One person runs the server, which serves the page and the rooms:
 
@@ -1037,29 +1002,13 @@ One person runs the server, which serves the page and the rooms:
 .venv/bin/python tools/arena.py serve --bind 0.0.0.0
 ```
 
-For races between models, anyone with a capable computer offers it. The server gives
-each race to the computer with the shortest measured simulation step:
-
-```bash
-docker build -t synapse-evaluator:v1 .
-.venv/bin/python tools/arena.py host --url ws://SERVER-ADDRESS:8770/arena/v1
-```
-
-Players' models run inside that Docker image. In a group that trusts each other,
-`--trust-models` skips Docker. `--room CODE` offers the computer to one room only.
-
 Players open `http://SERVER-ADDRESS:8770`, choose **Race online**, and press **Play** or
-enter a room code. To race a model, choose the three files of its exported package under
-**Use my model**. The package must come from the same engine version and
-`config/simulation.json` as the server.
-
-Finishers rank by lap time, with one point for each car beaten. Browsers report their own
-cars, and a race computer sees every model, so either could cheat: treat the standings as
-friendly.
+enter a room code. Finishers rank by lap time, with one point for each car beaten.
+Browsers report their own cars, so a player could cheat: treat the standings as friendly.
 
 ### 12.5 Drive the car yourself
 
-Start the arena server and open `http://localhost:8770`. No race computer is needed.
+Start the arena server and open `http://localhost:8770`.
 
 - **Race** is one lap from a standing start against the three house drivers and your
   own best race, all as ghosts. It shows the gap to each of them at your place on the
@@ -1075,12 +1024,16 @@ Both pages run `renderer/physics.js`, a copy of `racing_event/physics.py`. After
 intended change to the Python physics, run `tools/record_physics_trace.py` and
 update the copy until `node --test tests/physics.test.cjs` passes.
 
-To let your model drive, select its exported `manifest.json`, `model.onnx` and
-`training_contract.json` together under **Your car**, in the solo race's pause panel or in
-an online room where everyone drives. It runs in your browser, and only you see what it
-senses; press C to film it. `renderer/onnx.js` runs the model and `renderer/senses.js` is a
-copy of `racing_event/observation.py`. After changing the observations or the supported
-operators, run `tools/record_model_trace.py` and update the copies until
+To let your model drive, build its package in the Workshop and press **Race this model**. You
+can also select its exported `manifest.json`, `model.onnx` and `training_contract.json`
+together under **Your car**, in the solo race's pause panel or in an online room. It runs in
+your browser, and only you see what it senses; press C to film it. A model may use any
+distance sensors the Workshop allows, but the engine version, car and race rules must be the
+game's own.
+
+`renderer/onnx.js` runs the model and `renderer/senses.js` is a copy of
+`racing_event/observation.py`. After changing the observations or the supported operators,
+run `tools/record_model_trace.py` and update the copies until
 `node --test tests/autopilot.test.cjs` passes.
 
 The house drivers' laps in races and behind the main menu are recordings. Record them again
