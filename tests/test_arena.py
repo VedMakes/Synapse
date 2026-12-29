@@ -203,6 +203,16 @@ class ArenaTests(unittest.TestCase):
         self.assertFalse(room["racing"])
         self.assertEqual([(r["id"], r["lap_time_s"], r["points"]) for r in room["results"]], [(ben, 80.5, 1), (ann, None, 0)])
 
+    def test_a_model_may_drive_a_players_car(self) -> None:
+        leader, _ = self.player("Ann")
+        self.player("Ben")
+        leader.send(json.dumps({"type": "driver", "automatic": True}))
+        room = self.until(leader, lambda m: m.get("type") == "room" and m["players"][0]["automatic"])
+        self.assertFalse(room["players"][1]["automatic"])
+        leader.send(json.dumps({"type": "start"}))
+        race = self.until(leader, lambda m: m.get("type") == "drive")
+        self.assertEqual([entrant["name"] for entrant in race["entrants"]], ["Ann (model)", "Ben"])
+
     def test_a_driver_who_leaves_is_out_and_the_last_one_ends_the_race(self) -> None:
         leader, _ = self.player("Ann")
         guest, _ = self.player("Ben")
@@ -286,6 +296,9 @@ class ArenaTests(unittest.TestCase):
         with urllib.request.urlopen(base + "/?room=ABCDE", timeout=5) as page:
             self.assertIn("text/html", page.headers["Content-Type"])
             self.assertIn("script-src 'self' 'sha256-", page.headers["Content-Security-Policy"])
+        with urllib.request.urlopen(base + "/game.json", timeout=5) as document:
+            game = json.loads(document.read())
+            self.assertEqual((game["engine"], game["config_hash"]), (engine_code_hash(), self.arena.config_hash))
         with urllib.request.urlopen(base + "/arena.js", timeout=5) as module:
             self.assertIn("javascript", module.headers["Content-Type"])
         with urllib.request.urlopen(base + "/game.json", timeout=5) as document:

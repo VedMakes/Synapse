@@ -9,16 +9,16 @@ import { Contest } from './contest.js';
 import { StartLights, Tower, towerCells } from './hud.js';
 import { inTunnel } from './hearing.js';
 import { Lap, LiveLap } from './laps.js';
+import { MODEL_FILES, modelFiles, openModel, setUpModelPicker } from './model.js';
 import { cornersOff, rearSlide } from './physics.js';
 import { $, element, notify } from './page.js';
 import { DELAY_S, Playback, isNight, lapTime } from './playback.js';
-import { Player } from './player.js';
+import { Player, cameraEars } from './player.js';
 import { Road } from './road.js';
 import { buildTrackScene, disposeScene } from './scene.js';
 import { SURROUNDINGS } from './surroundings.js';
 
 const FRAME_FIELDS = ['x', 'y', 'heading', 'speed', 'steer']; // As the server passes them on.
-const MODEL_FILES = ['manifest.json', 'model.onnx', 'training_contract.json'];
 const NOTICE_S = 6;
 const LEVEL_M = 1; // Cars closer than this keep their places.
 const MARK_M = 2; // Between the points where the leader's time is noted.
@@ -54,9 +54,9 @@ function render() {
   $('join').hidden = room !== null;
   $('room').hidden = room === null || race !== null || drive !== null;
   $('standings').hidden = race === null && !drive?.contest?.racing;
-  $('cinematic').hidden = race === null;
+  $('cinematic').hidden = race === null && !player.automatic;
   $('race-help').hidden = race === null;
-  $('drive-help').hidden = drive === null;
+  $('drive-help').hidden = drive === null || player.automatic;
   $('retire').hidden = drive === null;
   if (room === null) return;
 
@@ -68,7 +68,7 @@ function render() {
     const item = document.createElement('li');
     item.append(
       element('span', 'name', player.id === me ? `${player.name} (you)` : player.name),
-      element('span', 'detail', driving ? `${player.points} pts` : `${player.own_model ? 'own model' : 'house car'}, ${player.points} pts`),
+      element('span', 'detail', driving ? `${player.automatic ? 'model, ' : ''}${player.points} pts` : `${player.own_model ? 'own model' : 'house car'}, ${player.points} pts`),
     );
     return item;
   }));
@@ -82,11 +82,12 @@ function render() {
     );
     return item;
   }));
-  $('model-status').textContent = mine.own_model
-    ? 'Racing your own model.'
-    : 'Racing a house car until you add an exported ONNX model.';
-  $('model-clear').hidden = !mine.own_model;
-  $('model').hidden = driving;
+  const own = driving ? mine.automatic : mine.own_model;
+  if (own) $('model-status').textContent = driving ? 'Your model drives, on this computer.' : 'Racing your own model.';
+  else $('model-status').textContent = driving ? 'You drive.' : 'Racing a house car until you add an exported ONNX model.';
+  $('model-pick').textContent = driving ? 'Let my model drive…' : 'Use my model…';
+  $('model-clear').textContent = driving ? 'Drive myself' : 'Use the house car';
+  $('model-clear').hidden = !own;
   $('host-status').hidden = driving;
   $('mode').value = room.mode;
   $('mode').disabled = !leader || room.racing;
@@ -124,6 +125,7 @@ function receive(raw) {
     race?.playback.push(raw);
   } else if (message.type === 'welcome') {
     me = message.player_id;
+    if (player.automatic) setDriver(player.driver);
     $('track').replaceChildren(...Object.entries(message.tracks).map(([id, name]) => new Option(name, id)));
   } else if (message.type === 'room') {
     room = message;
@@ -145,11 +147,9 @@ function receive(raw) {
   }
 }
 
-async function readModel(files) {
-  const byName = new Map([...files].map((file) => [file.name, file]));
-  if (byName.size !== MODEL_FILES.length || MODEL_FILES.some((name) => !byName.has(name))) {
-    throw new Error(`Select these three files together: ${MODEL_FILES.join(', ')}`);
-  }
+/** Return the files of a model as the race computer wants them. */
+async function packModel(files) {
+  const byName = modelFiles(files);
   const encode = (file) => new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result.slice(reader.result.indexOf(',') + 1));
@@ -158,6 +158,12 @@ async function readModel(files) {
   });
   const entries = MODEL_FILES.map(async (name) => [name, await encode(byName.get(name))]);
   return Object.fromEntries(await Promise.all(entries));
+}
+
+/** Choose who drives in races between players. A model stays in this browser. */
+function setDriver(driver) {
+  player.setDriver(driver);
+  send({ type: 'driver', automatic: player.automatic });
 }
 
 $('join-form').addEventListener('submit', (event) => {
@@ -176,15 +182,14 @@ $('invite').addEventListener('click', async () => {
     notify(`Share this link: ${location.href}`, NOTICE_S); // The clipboard needs HTTPS or localhost.
   }
 });
-$('model-files').addEventListener('change', async ({ target }) => {
-  try {
-    send({ type: 'model', package: await readModel(target.files) });
-  } catch (error) {
-    notify(error.message, NOTICE_S);
-  }
-  target.value = '';
+setUpModelPicker(async (files) => {
+  if (room.mode === 'drive') setDriver(await openModel(files, game));
+  else send({ type: 'model', package: await packModel(files) });
 });
-$('model-clear').addEventListener('click', () => send({ type: 'model', package: null }));
+$('model-clear').addEventListener('click', () => {
+  if (room.mode === 'drive') setDriver(player.keyboard);
+  else send({ type: 'model', package: null });
+});
 $('mode').addEventListener('change', ({ target }) => send({ type: 'mode', mode: target.value }));
 $('track').addEventListener('change', ({ target }) => send({ type: 'track', track: target.value }));
 $('start').addEventListener('click', () => send({ type: 'start' }));
@@ -331,11 +336,15 @@ function endRace() {
 
 function showCinematic() {
   document.body.classList.toggle('cinematic', cinematic);
-  $('cinematic').setAttribute('aria-pressed', String(cinematic));
   dashboard.node.hidden = cinematic;
 }
 
+/** Film the race between models, or the player's car when a model drives it. */
 function toggleCinematic() {
+  if (race === null) {
+    player.toggleCinematic();
+    return;
+  }
   cinematic = !cinematic;
   race.director.leave();
   chase.reset();
@@ -356,10 +365,8 @@ function playRace(cars, seconds) {
   const running = car.status === 'running';
   const off = cornersOff(track, cars[race.followed], size);
   dashboard.update({ speed: car.speed, gear: race.cars[race.followed].gearbox.gear, rpm: car.engine.rpm, offTrack: off === 4 });
-  const { camera } = stage;
-  const facing = camera.getWorldDirection(new THREE.Vector3());
   const ears = race.director.still
-    ? { rivals: heard, listener: { x: camera.position.x, y: -camera.position.z, heading: Math.atan2(-facing.z, facing.x), speed: 0 } }
+    ? { rivals: heard, listener: cameraEars(stage.camera) }
     : { rivals: heard.filter((other) => other !== car), car: { ...car, slide: running ? rearSlide(car, size) : 0, rough: off / 4 } };
   speakers.scape?.update({
     ...ears,
@@ -426,7 +433,7 @@ function drawRace(seconds) {
 
 $('cinematic').addEventListener('click', toggleCinematic);
 
-player.listen({ KeyC: () => { if (race !== null) toggleCinematic(); } });
+player.listen({ KeyC: toggleCinematic });
 
 stage.animate((seconds, now) => {
   if (race !== null) drawRace(seconds);

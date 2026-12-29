@@ -41,7 +41,7 @@ export class Keyboard {
   }
 
   /** Return the next [steering, pedal] action for a car in this state. */
-  action(state, car, dt) {
+  action(state, { car, dt }) {
     const active = new Set([...this.held].map((code) => BINDINGS[code]));
     const turn = active.has('left') - active.has('right');
     // A held key keeps the front tyres at their best angle to the road moving under them, never beyond it.

@@ -8,6 +8,7 @@ import { Lap } from './laps.js';
 import { $ } from './page.js';
 import { lapTime } from './playback.js';
 import { disposeScene } from './scene.js';
+import { trackMap } from './trackmap.js';
 
 export const COUNTDOWN_S = 2.5;
 const LEVEL_S = 0.05; // Cars closer than this keep their places.
@@ -44,7 +45,8 @@ export class Contest {
     this.countdown = countdown;
     this.mine = new Lap(player.road, this.format);
     for (const rival of this.rivals) Object.assign(rival, { gearbox: new Gearbox(), speed: 0 });
-    this.row = towerRow(LIVERIES[0], 'You');
+    this.who = player.automatic ? 'Your model' : 'You';
+    this.row = towerRow(LIVERIES[0], this.who);
     this.row.classList.add('followed');
     this.tower = new Tower($('standing-list'), [this.row, ...this.rivals.map(({ row }) => row)], LEVEL_S);
     lights.hide();
@@ -81,7 +83,7 @@ export class Contest {
   /** Everyone's time. Those still driving have none yet. */
   showResults() {
     const { mine } = this;
-    const entrants = [{ lap: mine, livery: LIVERIES[0], name: 'You', row: this.row }, ...this.rivals];
+    const entrants = [{ lap: mine, livery: LIVERIES[0], name: this.who, row: this.row }, ...this.rivals];
     const last = ({ lap }) => (lap.out ? Infinity : lap.time ?? Number.MAX_VALUE);
     const rows = entrants.sort((a, b) => last(a) - last(b)).map(({ lap, livery, name, row: { className } }) => {
       const row = towerRow(livery, name);
@@ -94,11 +96,21 @@ export class Contest {
     });
     numberRows(rows);
     const beatenBy = this.rivals.filter(({ lap, shadow }) => !shadow && lap.time !== null && !lap.out && lap.time < mine.time).length;
-    $('panel-title').textContent = beatenBy === 0 ? 'You won!' : `You finished P${beatenBy + 1}`;
-    if (mine.out) $('panel-title').textContent = 'You did not finish';
+    $('panel-title').textContent = beatenBy === 0 ? `${this.who} won!` : `${this.who} finished P${beatenBy + 1}`;
+    if (mine.out) $('panel-title').textContent = `${this.who} did not finish`;
     $('results').replaceChildren(...rows);
+    this.showMap();
     $('standings').hidden = true;
     $('panel').hidden = false;
+  }
+
+  /** Show where the player was slower or faster than the best of the others. */
+  showMap() {
+    const { mine, player, rivals } = this;
+    const [best] = rivals.filter(({ lap, shadow }) => !shadow && !lap.out && lap.time !== null)
+      .sort((a, b) => a.lap.time - b.lap.time);
+    const incidents = player.incidents.filter(({ tick }) => tick <= mine.frames.length);
+    $('map').replaceChildren(...trackMap(player.road, mine, best, incidents));
   }
 
   /** Hold the cars until the lights go out, and return how much of `seconds` is left to drive. */

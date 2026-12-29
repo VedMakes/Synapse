@@ -133,6 +133,9 @@ class Player:
     player_id: str
     name: str
     package: Package | None = None
+    automatic: bool = False
+    """Whether a model drives this player's car, in the player's own browser."""
+
     points: int = 0
 
 
@@ -325,6 +328,8 @@ class Arena:
         elif kind == "model":
             package = message.get("package")
             player.package = None if package is None else check_package(package, self.config_hash)
+        elif kind == "driver":
+            player.automatic = message.get("automatic") is True
         elif kind not in ("track", "mode", "start"):
             raise ArenaError("Unknown request")
         elif player is not room.players[0]:
@@ -351,7 +356,7 @@ class Arena:
         loop = asyncio.get_running_loop()
         room.results = []
         room.drive = Drive(
-            names={player.player_id: player.name for player in room.players},
+            names={p.player_id: f"{p.name} (model)" if p.automatic else p.name for p in room.players},
             starts_at=loop.time() + DRIVE_START_S,
             timer=loop.call_later(DRIVE_START_S + DRIVE_LIMIT_S, self.end_drive, room),
         )
@@ -469,7 +474,10 @@ class Arena:
             "host_step_ms": None if host is None else host.step_ms,
             "seats": MAX_ENTRANTS,
             "players": [
-                {"id": p.player_id, "name": p.name, "own_model": p.package is not None, "points": p.points}
+                {
+                    "id": p.player_id, "name": p.name, "own_model": p.package is not None,
+                    "automatic": p.automatic, "points": p.points,
+                }
                 for p in room.players
             ],
             "results": room.results,
@@ -528,7 +536,9 @@ def static_responder(root: Path, index: str, documents: Mapping[str, bytes]):
 async def serve_arena(arena: Arena, *, web_root: Path, index: str, host: str, port: int, ready: Any = None) -> None:
     from websockets.asyncio.server import serve
 
-    game = json.dumps({"config": arena.config, "tracks": arena.tracks}).encode("utf-8")
+    game = json.dumps({
+        "config": arena.config, "config_hash": arena.config_hash, "engine": engine_code_hash(), "tracks": arena.tracks,
+    }).encode("utf-8")
     async with serve(
         arena.serve_peer,
         host,

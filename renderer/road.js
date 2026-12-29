@@ -6,6 +6,7 @@ export class Road {
   constructor({ centerline, height = centerline.map(() => 0) }) { // Recordings from before hills are flat.
     const n = centerline.length;
     this.points = centerline;
+    this.columns = [0, 1].map((axis) => centerline.map((point) => point[axis]));
     this.height = height;
     this.lengths = centerline.map(([x, y], i) => Math.hypot(centerline[(i + 1) % n][0] - x, centerline[(i + 1) % n][1] - y));
     this.starts = [];
@@ -44,6 +45,22 @@ export class Road {
     return this.height[from] + (this.height[next] - this.height[from]) * (behind / (behind + ahead || 1));
   }
 
+  /** Return a function that reads a list with a value for each centerline point at `s` metres along the lap. */
+  along(s) {
+    const { starts, lengths, length } = this;
+    const wrapped = ((s % length) + length) % length;
+    let index = starts.findIndex((start) => start > wrapped) - 1;
+    if (index < 0) index = starts.length - 1;
+    const part = Math.min(1, (wrapped - starts[index]) / lengths[index]);
+    return (values) => (1 - part) * values[index] + part * values[(index + 1) % starts.length];
+  }
+
+  /** Return the centerline's [x, y] at `s` metres along the lap. */
+  pointAt(s) {
+    const at = this.along(s);
+    return this.columns.map((values) => at(values));
+  }
+
   /** Describe the road at the centerline point nearest to (x, y). */
   at(x, y) {
     const { points, lengths } = this;
@@ -68,6 +85,7 @@ export class Road {
       x: between(a[0], b[0]),
       y: between(a[1], b[1]),
       heading: Math.atan2(b[1] - a[1], b[0] - a[0]),
+      offset: ((b[0] - a[0]) * (y - between(a[1], b[1])) - (b[1] - a[1]) * (x - between(a[0], b[0]))) / lengths[nearest], // To the left
       height: this.heightNear(nearest, x, y),
       slope: [0, 1].map((axis) => between(this.slopes[nearest][axis], this.slopes[next][axis])),
     };

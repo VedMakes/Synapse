@@ -43,9 +43,9 @@
       <h3>Your car</h3>
       <p id="model-status"></p>
       <div class="row">
-        <label class="button" for="model-files">Use my model…</label>
+        <label id="model-pick" class="button" for="model-files"></label>
         <input id="model-files" type="file" multiple accept=".json,.onnx">
-        <button id="model-clear" type="button" hidden>Use the house car</button>
+        <button id="model-clear" type="button" hidden></button>
       </div>
     </section>
     <section>
@@ -65,7 +65,7 @@
   <aside id="standings" class="tower" hidden>
     <header><p id="place"></p><p id="clock"></p></header>
     <ol id="standing-list"></ol>
-    <button type="button" id="cinematic" aria-pressed="false">Cinematic (C)</button>
+    <button type="button" id="cinematic">Cinematic (C)</button>
     <p id="race-help" class="help">Pick a car to follow. M to mute.</p>
     <button type="button" id="retire">Give up</button>
     <p id="drive-help" class="help">Arrows or WASD to drive, Space to brake, M to mute.</p>
@@ -75,6 +75,7 @@
     <h2 id="panel-title" role="status"></h2>
     <p id="panel-text"></p>
     <ol id="results" class="tower"></ol>
+    <div id="map"></div>
     <button id="to-room" class="primary" type="button">Back to the room</button>
   </main>
   <p id="notice" role="status" hidden></p>

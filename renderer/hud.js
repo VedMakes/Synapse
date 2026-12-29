@@ -126,7 +126,28 @@ export class StartLights {
   }
 }
 
-/** Speed, gear and revs. */
+/** How a model steers and uses its pedals. */
+class Controls {
+  constructor() {
+    this.bars = {};
+    this.node = element('div', 'controls', '');
+    for (const name of ['Steering', 'Throttle', 'Brake']) {
+      const bar = element('span', `bar ${name.toLowerCase()}`, '');
+      this.bars[name] = bar;
+      this.node.append(element('span', '', name), bar);
+    }
+    this.node.append(element('p', '', 'Lines: distance to the edge. Dots: bends it knows of.'));
+  }
+
+  update({ steering, pedal }) {
+    this.bars.Steering.style.setProperty('--from', Math.min(0.5, 0.5 - steering / 2));
+    this.bars.Steering.style.setProperty('--to', Math.max(0.5, 0.5 - steering / 2)); // Left is positive.
+    this.bars.Throttle.style.setProperty('--to', Math.max(0, pedal));
+    this.bars.Brake.style.setProperty('--to', Math.max(0, -pedal));
+  }
+}
+
+/** Speed, gear and revs, and the controls when a model has them. */
 export class Dashboard {
   constructor() {
     this.gear = element('span', 'gear', '');
@@ -134,7 +155,9 @@ export class Dashboard {
     this.revs = element('div', 'revs', '');
     this.warning = element('p', 'warning', 'Off track');
     this.node = element('div', 'dashboard', '');
-    this.node.append(this.warning, this.revs, this.gear, this.speed, element('span', 'unit', 'km/h'));
+    this.controls = new Controls();
+    this.controls.node.hidden = true;
+    this.node.append(this.warning, this.controls.node, this.revs, this.gear, this.speed, element('span', 'unit', 'km/h'));
     document.body.append(this.node);
   }
 

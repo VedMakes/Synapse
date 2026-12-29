@@ -2,6 +2,7 @@
 
 import { Contest } from './contest.js';
 import { Lap } from './laps.js';
+import { openModel, setUpModelPicker } from './model.js';
 import { $ } from './page.js';
 import { lapTime } from './playback.js';
 import { Player } from './player.js';
@@ -54,6 +55,7 @@ function setPaused(value) {
   $('panel-title').textContent = 'Paused';
   $('panel-text').textContent = '';
   $('results').replaceChildren();
+  $('map').replaceChildren();
   $('resume').hidden = false;
   if (paused) player.speakers.scape?.silence();
 }
@@ -61,14 +63,24 @@ function setPaused(value) {
 function finish(seconds) {
   const previous = bestRace(player.track);
   contest.finish(seconds);
-  improved = saveRace(player.track, { lap_time_s: seconds, frames: contest.mine.frames });
-  $('panel-text').textContent = lapTime(seconds) + (previous === null ? ', your first finish' : comparison(seconds - previous.lap_time_s));
   $('resume').hidden = true;
+  $('panel-text').textContent = lapTime(seconds);
+  if (player.automatic) return; // The best race is for the player's own driving.
+  improved = saveRace(player.track, { lap_time_s: seconds, frames: contest.mine.frames });
+  $('panel-text').textContent += previous === null ? ', your first finish' : comparison(seconds - previous.lap_time_s);
 }
 
 const comparison = (change) => (
   change < 0 ? `, a new best by ${(-change).toFixed(2)} s` : `, ${change.toFixed(2)} s off your best`
 );
+
+/** Start again with somebody else at the wheel. */
+function setDriver(driver) {
+  player.setDriver(driver);
+  $('driver-status').textContent = player.automatic ? 'Your model drives.' : 'You drive.';
+  $('model-clear').hidden = !player.automatic;
+  restart();
+}
 
 player.listen({
   KeyR: restart,
@@ -79,6 +91,9 @@ addEventListener('blur', () => setPaused(true));
 $('resume').addEventListener('click', () => setPaused(false));
 $('restart').addEventListener('click', restart);
 
+setUpModelPicker(async (files) => setDriver(await openModel(files, game)));
+$('model-clear').addEventListener('click', () => setDriver(player.keyboard));
+$('driver-status').textContent = 'You drive.';
 setUpTrackPicker($('track'), game.tracks, openTrack);
 await openTrack();
 player.stage.animate((seconds) => { if (!paused) contest.draw(Math.min(seconds, MAX_FRAME_S)); });

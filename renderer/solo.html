@@ -13,7 +13,7 @@
   <aside id="standings" class="tower">
     <header><p id="place"></p><p id="clock">0:00.00</p></header>
     <ol id="standing-list"></ol>
-    <p class="help">R to restart, Esc to pause</p>
+    <p class="help">R to restart, Esc to pause or change the driver</p>
   </aside>
   <p id="notice" role="status" hidden></p>
 
@@ -21,13 +21,23 @@
     <h2 id="panel-title" role="status"></h2>
     <p id="panel-text"></p>
     <ol id="results" class="tower"></ol>
+    <div id="map"></div>
     <div class="choices">
       <button id="resume" class="primary" type="button">Resume (Esc)</button>
       <button id="restart" class="primary" type="button">Race again (R)</button>
       <select id="track" aria-label="Track"></select>
       <a class="button" href="./">Main menu</a>
     </div>
-    <p class="help">Arrows or WASD to drive, Space to brake, N for day or night, T to hide the trees and buildings, M to mute.</p>
+    <section>
+      <h3>Your car</h3>
+      <p id="driver-status"></p>
+      <div class="row">
+        <label class="button" for="model-files">Let my model drive…</label>
+        <input id="model-files" type="file" multiple accept=".json,.onnx">
+        <button id="model-clear" type="button" hidden>Drive myself</button>
+      </div>
+    </section>
+    <p class="help">Arrows or WASD to drive, Space to brake, N for day or night, T to hide the trees and buildings, M to mute. C films the car when your model drives.</p>
   </main>
 
   <script type="importmap">{"imports": {"three": "./vendor/three.module.min.js"}}</script>

@@ -20,6 +20,7 @@ body {
 #view { position: fixed; inset: 0; width: 100%; height: 100%; }
 
 .panel {
+  z-index: 1; /* In front of the start lights and the dashboard. */
   position: fixed;
   inset: 0;
   margin: auto;
@@ -57,14 +58,14 @@ button, .button { cursor: pointer; white-space: nowrap; }
 button:hover, .button:hover { background: rgba(255, 255, 255, 0.14); }
 button:disabled, select:disabled { opacity: 0.5; cursor: default; }
 a.button { display: block; text-align: center; text-decoration: none; }
-:focus-visible, #model-files:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+:focus-visible, [type=file]:focus-visible + .button { outline: 2px solid var(--accent); outline-offset: 2px; }
 .primary { width: 100%; background: var(--accent); color: #17130a; font-weight: 700; border: 0; }
 .primary:hover { background: #ffe07a; }
 #menu nav > *, .panel .primary { transform: skewX(-10deg); border-radius: 3px; transition: transform 0.15s, background 0.15s; }
 #menu nav > :hover, .panel .primary:hover { transform: skewX(-10deg) translateY(-3px); }
 .link { background: none; border: 0; text-decoration: underline; }
-#model-files { position: absolute; width: 1px; height: 1px; min-height: 0; padding: 0; opacity: 0; }
-#model-status, #host-status { margin-bottom: 8px; color: var(--muted); }
+[type=file] { position: absolute; width: 1px; height: 1px; min-height: 0; padding: 0; opacity: 0; }
+#model-status, #driver-status, #host-status { margin-bottom: 8px; color: var(--muted); }
 #host-status { margin: 10px 0 0; font-size: 0.9rem; }
 
 ul, ol { list-style: none; padding: 0; }
@@ -86,6 +87,7 @@ li .detail { color: var(--muted); font-variant-numeric: tabular-nums; }
 }
 #clock { font-size: 1.4rem; font-weight: 700; font-variant-numeric: tabular-nums; }
 #notice {
+  z-index: 2;
   position: fixed;
   left: 50%;
   bottom: 24px;
@@ -171,11 +173,17 @@ summary { cursor: pointer; }
 .dashboard .gear { font-size: 3rem; line-height: 1.1; color: var(--accent); }
 .dashboard .speed { font-size: 2.4rem; line-height: 1.1; text-align: right; }
 .dashboard .unit { color: var(--muted); font-size: 0.9rem; }
+.dashboard .controls { grid-column: 1 / -1; display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 5px 12px; padding-bottom: 8px; font-size: 0.85rem; font-weight: 600; font-style: normal; }
+.dashboard .controls p { grid-column: 1 / -1; color: var(--muted); font-weight: 400; }
+.dashboard .bar { height: 10px; background: linear-gradient(90deg, transparent calc(100% * var(--from, 0)), var(--fill) 0 calc(100% * var(--to, 0)), transparent 0) rgba(255, 255, 255, 0.14); }
+.dashboard .steering { --fill: var(--accent); }
+.dashboard .throttle { --fill: #2fd06f; }
+.dashboard .brake { --fill: #ff3b2a; }
 .dashboard .warning { position: absolute; right: 0; bottom: calc(100% + 8px); padding: 4px 14px; background: #8f1d1d; transform: skewX(-10deg); }
 
 /* Cinematic mode: black bars above and below the picture, and only the running order on top. */
 #cinematic, #retire { margin: 10px 14px 0; }
-#cinematic[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.cinematic #cinematic { border-color: var(--accent); color: var(--accent); }
 #standings { transition: transform 0.4s; }
 body::after { content: ''; position: fixed; inset: 0; border: solid #000; border-width: 0; pointer-events: none; transition: border-width 0.4s; }
 .cinematic::after { border-width: 9vh 0; }
@@ -184,3 +192,10 @@ body::after { content: ''; position: fixed; inset: 0; border: solid #000; border
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
 [inert] { opacity: 0.5; }
+
+/* The map after a race. */
+#map svg { display: block; width: 100%; margin-top: 14px; }
+#map text { fill: var(--ink); stroke: #10141a; stroke-width: 4px; paint-order: stroke; font-size: 15px; font-weight: 700; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+#map .caption { min-height: 1.45em; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+#map .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; font-size: 0.85rem; color: var(--muted); }
+#map .scale { width: 80px; height: 6px; }

@@ -77,7 +77,7 @@ test('held keys turn the car at any speed, even under braking, and steer into sl
     let state = { ...carAt(0, 0, 0), ...start };
     let action;
     for (let i = 0; i < ticks; i++) {
-      action = keyboard.action(state, trace.car, trace.dt);
+      action = keyboard.action(state, trace);
       state = stepCar(state, action, trace.car, trace.dt, false);
     }
     return { state, action };

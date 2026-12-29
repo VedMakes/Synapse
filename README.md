@@ -1075,6 +1075,14 @@ Both pages run `renderer/physics.js`, a copy of `racing_event/physics.py`. After
 intended change to the Python physics, run `tools/record_physics_trace.py` and
 update the copy until `node --test tests/physics.test.cjs` passes.
 
+To let your model drive, select its exported `manifest.json`, `model.onnx` and
+`training_contract.json` together under **Your car**, in the solo race's pause panel or in
+an online room where everyone drives. It runs in your browser, and only you see what it
+senses; press C to film it. `renderer/onnx.js` runs the model and `renderer/senses.js` is a
+copy of `racing_event/observation.py`. After changing the observations or the supported
+operators, run `tools/record_model_trace.py` and update the copies until
+`node --test tests/autopilot.test.cjs` passes.
+
 The house drivers' laps in races and behind the main menu are recordings. Record them again
 with `tools/record_house_laps.py` after changing the physics, a circuit or a house
 driver.
