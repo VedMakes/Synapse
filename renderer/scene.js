@@ -14,6 +14,7 @@ import { SURROUNDINGS } from './surroundings.js';
 import { buildHarbour, buildPalms, buildPools, buildTowers, buildTown, standingBuildings } from './town.js';
 import { beside, buildBanners, buildBrakingSigns, buildGrandstands, buildWallBoards, placeBeside } from './trackside.js';
 import { buildTunnels, buildingsOnTop, tunnelPools } from './tunnel.js';
+import { buildWind } from './wind.js';
 
 // Each surface by day and in the dark: blues and violets, so that the warm floodlights stand out against them.
 const PALETTE = {
@@ -619,6 +620,8 @@ export function createStage(canvas) {
 
   const { clouds, drift } = buildClouds(sunOffset, VIEW_RANGE_M);
   scene.add(clouds);
+  const { wind, blow } = buildWind();
+  scene.add(wind);
 
   // The sky's light from above and the grass's from below
   const hemi = new THREE.HemisphereLight(0xffffff, 0x55aa44);
@@ -656,8 +659,10 @@ export function createStage(canvas) {
   const animate = (draw) => {
     let last = null;
     renderer.setAnimationLoop((now) => {
-      draw((now - (last ?? now)) / 1000, now);
+      const seconds = (now - (last ?? now)) / 1000;
       last = now;
+      draw(seconds, now);
+      blow(camera, seconds);
       render();
     });
   };

@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { lightSurfaces } from './lighting.js';
 import { overlapDepth } from './physics.js';
 import { NIGHT_LAYER, placeOnRoad } from './scene.js';
+import { buildSparks } from './sparks.js';
 
 const LENGTH_M = 4.8;
 const WIDTH_M = 2;
@@ -232,8 +233,9 @@ export function buildCar(livery, number) {
       if (z > 0) frontWheels.push(mount);
     }
   }
-  car.add(buildUnderglow(car, livery.glow));
-  car.userData = { chassis, wheels, frontWheels, rainLight, outline, materials: Object.values(materials) };
+  const { sparks, scrape } = buildSparks();
+  car.add(buildUnderglow(car, livery.glow), sparks);
+  car.userData = { scrape, chassis, wheels, frontWheels, rainLight, outline, materials: Object.values(materials) };
   return lightSurfaces(car);
 }
 
@@ -262,4 +264,5 @@ export function poseCar(model, { x, y, heading, speed, steer }, seconds, road) {
   placeOnRoad(model, road, x, y, heading);
   for (const wheel of model.userData.frontWheels) wheel.rotation.y = steer * 0.7;
   for (const wheel of model.userData.wheels) wheel.rotation.x += (speed / WHEEL_RADIUS_M) * seconds;
+  model.userData.scrape(speed, seconds);
 }

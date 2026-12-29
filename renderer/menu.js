@@ -1,21 +1,15 @@
 /* SYNAPSE main menu: pick what to do and where, while the house drivers lap the chosen track. */
 
 import * as THREE from 'three';
-import { LIVERIES, abreast, buildCar, inLane, poseCar } from './car.js';
+import { LIVERIES, abreast, buildCar, fadeCar, inLane, overlapFade, poseCar } from './car.js';
+import { Director } from './cinema.js';
 import { lapAt } from './laps.js';
-import { lapTime, lerpAngle } from './playback.js';
+import { lapTime } from './playback.js';
 import { Road } from './road.js';
 import { bestRace, setUpTrackPicker } from './saved.js';
-import { heightUnderRoof } from './shapes.js';
 import { SURROUNDINGS } from './surroundings.js';
 import { buildTrackScene, createStage, disposeScene } from './scene.js';
 
-// High and in line with the car, so walls and hillsides stay out of the way.
-const SHOT_S = 9; // Then it cuts between behind and in front.
-const CAMERA_DISTANCE_M = 20;
-const CAMERA_HEIGHT_M = 16;
-const SWAY_RAD = 0.45;
-const TURN_PER_S = 3;
 const MAX_FRAME_S = 0.1;
 
 const $ = (id) => document.getElementById(id);
@@ -35,6 +29,7 @@ async function openTrack() {
   const laps = await (await fetch(`laps/${id}.json`)).json();
   if (id !== $('track').value) return; // Another track was picked while this one loaded.
   if (show !== null) {
+    show.director.leave();
     stage.scene.remove(show.group);
     disposeScene(show.group);
   }
@@ -42,25 +37,28 @@ async function openTrack() {
   const group = new THREE.Group().add(buildTrackScene(track), ...cars);
   stage.scene.add(group);
   const fastest = laps.drivers.reduce((a, b) => (b.lap_time_s < a.lap_time_s ? b : a));
-  show = { tunnels: SURROUNDINGS[id]?.tunnels ?? [], road, laps, cars, group, fastest, time: 0, heading: null };
+  const director = new Director(stage.camera, track, road, SURROUNDINGS[id]?.tunnels ?? []);
+  show = { road, laps, cars, group, star: laps.drivers.indexOf(fastest), director, time: 0 };
 }
 
 function draw(seconds) {
-  // The show starts over once the car on camera has finished its lap.
-  show.time = (show.time + seconds) % show.fastest.lap_time_s;
-  const { drivers } = show.laps;
-  drivers.forEach((driver, index) => {
-    poseCar(show.cars[index], inLane(lapAt(show.laps, driver, show.time), abreast(index, drivers.length)), seconds, show.road);
+  const { road, laps, cars, star, director } = show;
+  show.time += seconds;
+  if (show.time >= laps.drivers[star].lap_time_s) { // The show starts over once the car on camera has finished its lap.
+    show.time = 0;
+    director.cut();
+  }
+  const drawn = laps.drivers.map((driver, index) => {
+    // The slower a car, the bigger its head start, so the one on camera overtakes them all halfway round.
+    const headStart = (driver.lap_time_s - laps.drivers[star].lap_time_s) / 2;
+    return inLane(lapAt(laps, driver, show.time + headStart), abreast(index, cars.length));
   });
-  const { position } = show.cars[drivers.indexOf(show.fastest)];
-  const { heading } = lapAt(show.laps, show.fastest, show.time);
-  show.heading = lerpAngle(show.heading ?? heading, heading, 1 - Math.exp(-TURN_PER_S * seconds));
-  const shot = show.time / SHOT_S;
-  const angle = show.heading + Math.PI * (Math.floor(shot) + 1) + SWAY_RAD * Math.sin(2 * Math.PI * shot);
-  const height = heightUnderRoof(CAMERA_HEIGHT_M, show.tunnels, show.road.at(position.x, -position.z).s);
-  stage.camera.position.set(Math.cos(angle) * CAMERA_DISTANCE_M, height, -Math.sin(angle) * CAMERA_DISTANCE_M).add(position);
-  stage.camera.lookAt(position.x, position.y + 1, position.z);
-  stage.followSun(position);
+  drawn.forEach((car, index) => {
+    poseCar(cars[index], car, seconds, road);
+    fadeCar(cars[index], index === star ? 0 : overlapFade(car, drawn[star]));
+  });
+  director.film(cars[star], drawn[star].speed, seconds);
+  stage.followSun(cars[star].position);
 }
 
 setUpTrackPicker($('track'), tracks, openTrack);
