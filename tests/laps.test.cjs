@@ -33,24 +33,47 @@ test('a recorded lap tells when it reached any distance', async () => {
   assert.equal(recorded.at(4.1), null);
 });
 
+async function liveLap(frames) {
+  const { LiveLap } = await import('../renderer/laps.js');
+  const { Road } = await import('../renderer/road.js');
+  const live = new LiveLap(new Road(square), format);
+  for (const frame of frames) live.push(frame);
+  return live;
+}
+
+const near = (value, wanted) => assert.ok(Math.abs(value - wanted) < 1e-6, `${value} is not ${wanted}`);
+
 test('a live lap is projected to the present and stops when its driver goes quiet', async () => {
-  const live = await lap({ delay: 0.2 });
+  const live = await liveLap([]);
   assert.equal(live.at(0), null);
   for (const frame of driven(5, 10)) live.push(frame);
-  assert.ok(Math.abs(live.at(0.5).x - 50) < 1e-9);
-  assert.ok(Math.abs(live.at(0.6).x - 60) < 1e-9);
-  assert.ok(Math.abs(live.at(60).x - 150) < 1e-9);
+  near(live.at(0.45).x, 45);
+  near(live.at(0.6).x, 60);
+  near(live.at(60).x, 150);
   live.time = 0.6;
   assert.equal(live.at(0.6), null);
 });
 
-test('a live lap keeps turning while it is projected', async () => {
-  const live = await lap({ delay: 0.2 });
-  live.push([0, 0, 0, 10, 0]);
-  live.push([1, 0, 0.1, 10, 0]);
-  const car = live.at(0.3);
-  assert.ok(Math.abs(car.heading - 0.3) < 1e-9);
-  assert.ok(car.y > 0.2);
+test('a live lap keeps turning, sliding and braking while it is projected', async () => {
+  const turning = (await liveLap([[0, 0, 0, 10, 0], [1, 0.05, 0.1, 10, 0]])).at(0.3);
+  near(turning.heading, 0.3);
+  assert.ok(turning.y > 0.3);
+  const sliding = (await liveLap([[0, 0, 0, 10, 0], [1, 1, 0, 10, 0]])).at(0.2);
+  near(sliding.x - 1, sliding.y - 1);
+  const braking = (await liveLap([[0, 0, 0, 10, 0], [0.75, 0, 0, 5, 0]])).at(1);
+  near(braking.speed, 0);
+  assert.ok(braking.x > 0.75 && braking.x < 2);
+});
+
+test('a live lap glides to its right place when it was guessed wrong', async () => {
+  const live = await liveLap(driven(5, 10));
+  near(live.at(0.7).x, 70);
+  live.push([60, 2, 0, 100, 0]); // It moved aside meanwhile.
+  live.push([70, 2, 0, 100, 0]);
+  const first = live.at(0.71);
+  assert.ok(first.y < 0.3, 'no jump');
+  assert.ok(live.at(0.8).y > first.y);
+  near(live.at(3).y, 2);
 });
 
 test('gaps are measured at the place of the car behind', async () => {

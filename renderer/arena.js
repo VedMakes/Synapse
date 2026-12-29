@@ -8,7 +8,7 @@ import { Gearbox } from './engine.js';
 import { Contest } from './contest.js';
 import { StartLights, Tower, towerCells } from './hud.js';
 import { inTunnel } from './hearing.js';
-import { Lap } from './laps.js';
+import { Lap, LiveLap } from './laps.js';
 import { cornersOff, rearSlide } from './physics.js';
 import { $, element, notify } from './page.js';
 import { DELAY_S, Playback, isNight, lapTime } from './playback.js';
@@ -22,7 +22,6 @@ const MODEL_FILES = ['manifest.json', 'model.onnx', 'training_contract.json'];
 const NOTICE_S = 6;
 const LEVEL_M = 1; // Cars closer than this keep their places.
 const MARK_M = 2; // Between the points where the leader's time is noted.
-const RIVAL_DELAY_S = 0.2; // Longer than states usually take to arrive, so that rivals move smoothly.
 const VOICE_STEP = 0.05; // Between the pitches of two cars' engines, to tell them apart.
 
 const game = await (await fetch('game.json')).json();
@@ -201,7 +200,7 @@ async function beginDrive({ run_id: runId, track, starts_in_s: countdown, entran
   const road = new Road(game.tracks[track]);
   const format = { tick_hz: game.config.tick_hz, fields: FRAME_FIELDS };
   const rivals = entrants.filter(({ id }) => id !== me).map(({ id, name }) => {
-    const lap = new Lap(road, format, { delay: RIVAL_DELAY_S });
+    const lap = new LiveLap(road, format);
     drive.laps.set(id, lap);
     return { name, lap };
   });
@@ -437,3 +436,4 @@ stage.animate((seconds, now) => {
 $('name').value = localStorage.getItem('synapse-name') ?? '';
 $('code').value = new URLSearchParams(location.search).get('room') ?? '';
 render();
+$('join').inert = false; // Sent before this page has loaded, the form would only reload it.

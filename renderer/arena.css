@@ -182,3 +182,5 @@ body::after { content: ''; position: fixed; inset: 0; border: solid #000; border
 .cinematic #standings { transform: translateY(9vh); }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+[inert] { opacity: 0.5; }
