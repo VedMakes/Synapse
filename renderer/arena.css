@@ -68,6 +68,7 @@ a.button { display: block; text-align: center; text-decoration: none; }
 ul, ol { list-style: none; padding: 0; }
 li { display: flex; align-items: center; gap: 10px; padding: 5px 0; }
 li .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+li strong { color: var(--accent); }
 li .detail { color: var(--muted); font-variant-numeric: tabular-nums; }
 .swatch { width: 12px; height: 12px; border-radius: 3px; flex: none; }
 
@@ -145,9 +146,11 @@ a.primary { color: #17130a; }
 #training { border: 0; color: inherit; }
 #training p { margin: 12px 0; color: var(--muted); }
 #training code { overflow-wrap: anywhere; }
+.choices { display: grid; gap: 10px; margin-top: 16px; }
 .panel > a { display: block; margin-top: 12px; text-align: center; }
-#laps { min-height: 1.5em; color: var(--muted); font-variant-numeric: tabular-nums; }
-#help, #recorded { margin: 10px 0; color: var(--muted); font-size: 0.9rem; }
+#laps { min-height: 1.5em; color: var(--muted); }
+#laps, #panel-text { font-variant-numeric: tabular-nums; }
+.help { margin: 10px 0; color: var(--muted); font-size: 0.9rem; }
 details { margin-bottom: 10px; }
 summary { cursor: pointer; }
 #tuning { max-height: 45vh; margin: 8px 0; overflow: auto; }

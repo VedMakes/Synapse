@@ -237,10 +237,13 @@ export function buildCar(livery, number) {
   return lightSurfaces(car);
 }
 
-/** Ghosts share one path, so return the state moved sideways to draw car `index` of `count` beside the others. */
-export function inLane(car, index, count) {
-  const lane = (index - (count - 1) / 2) * LANE_M;
-  return { ...car, x: car.x - Math.sin(car.heading) * lane, y: car.y + Math.cos(car.heading) * lane };
+/** Return the lane of car `index` when `count` cars drive side by side in the middle of the road. */
+export const abreast = (index, count) => index - (count - 1) / 2;
+
+/** Ghosts share one path, so return the state moved `lane` lanes to the left to draw it beside the others. */
+export function inLane(car, lane) {
+  const left = lane * LANE_M;
+  return { ...car, x: car.x - Math.sin(car.heading) * left, y: car.y + Math.cos(car.heading) * left };
 }
 
 /** Return how far to fade a car that overlaps another: from 0 (apart) to 1. */

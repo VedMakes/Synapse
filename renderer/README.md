@@ -50,7 +50,7 @@ A modern, broadcast-grade **2.5D WebGL F1 TV Chase Viewer** built with Three.js 
   - 3D curved titanium Halo safety ring, driver helmet with iridescent gold/dark visor, and cockpit digital steering wheel dash.
   - **Car A (Racer Alpha):** Pearlescent Electric Cyan (`#00f0ff`) with gloss clearcoat and white aerodynamic flaps.
   - **Car B (Racer Beta):** Metallic Solar Papaya Orange (`#ff5500`) with gold aerodynamic flaps.
-- **🎵 Sound (test drive and online races):**
+- **🎵 Sound (races and practice):**
   - Made in the browser by `engine.js` (V10 loops and an automatic gearbox that only affects the sound) and `sound.js` (engine, tyres, wind, grass, walls, tunnel echo). It uses no sound files.
   - Online, you hear the race from the car you follow. The other cars come from where they are on the track, with a Doppler effect (`hearing.js`).
   - The grandstands cheer (`crowd.js`), louder as you get closer.

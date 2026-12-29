@@ -1051,16 +1051,23 @@ result, so treat the standings as friendly.
 
 ### 12.5 Drive the car yourself
 
-Start the arena server, open `http://localhost:8770` and choose **Drive**. No race computer is needed. Drive with the
-arrow keys or WASD, brake with Space and restart with R. **Tune the car** changes
-the car on that page only; **Copy settings** gives the values to put in
-`config/simulation.json`. Changing that file means retraining every model.
+Start the arena server and open `http://localhost:8770`. No race computer is needed.
 
-The page runs `renderer/physics.js`, a copy of `racing_event/physics.py`. After an
+- **Race** is one lap from a standing start against the three house drivers and your
+  own best race, all as ghosts. It shows the gap to each of them at your place on the
+  track. Press R to restart and Esc to pause.
+- **Practice** is the empty track. **Tune the car** changes the car on that page only;
+  **Copy settings** gives the values to put in `config/simulation.json`. Changing that
+  file means retraining every model.
+
+Drive with the arrow keys or WASD and brake with Space. Best laps and races are kept
+in the browser.
+
+Both pages run `renderer/physics.js`, a copy of `racing_event/physics.py`. After an
 intended change to the Python physics, run `tools/record_physics_trace.py` and
 update the copy until `node --test tests/physics.test.cjs` passes.
 
-The house drivers' laps shown behind the main menu are recordings. Record them again
+The house drivers' laps in races and behind the main menu are recordings. Record them again
 with `tools/record_house_laps.py` after changing the physics, a circuit or a house
 driver.
 

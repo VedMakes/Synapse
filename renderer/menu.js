@@ -1,11 +1,11 @@
 /* SYNAPSE main menu: pick what to do and where, while the house drivers lap the chosen track. */
 
 import * as THREE from 'three';
-import { LIVERIES, buildCar, inLane, poseCar } from './car.js';
+import { LIVERIES, abreast, buildCar, inLane, poseCar } from './car.js';
 import { lapAt } from './laps.js';
 import { lapTime, lerpAngle } from './playback.js';
 import { Road } from './road.js';
-import { bestLap, setUpTrackPicker } from './saved.js';
+import { bestRace, setUpTrackPicker } from './saved.js';
 import { heightUnderRoof } from './shapes.js';
 import { SURROUNDINGS } from './surroundings.js';
 import { buildTrackScene, createStage, disposeScene } from './scene.js';
@@ -29,8 +29,8 @@ async function openTrack() {
   const id = $('track').value;
   const track = tracks[id];
   const road = new Road(track);
-  const best = bestLap(track);
-  $('track-facts').textContent = `${(road.length / 1000).toFixed(1)} km. ${best ? `Your best lap: ${lapTime(best)}` : 'No lap set yet.'}`;
+  const best = bestRace(track);
+  $('track-facts').textContent = `${(road.length / 1000).toFixed(1)} km. ${best ? `Your best race: ${lapTime(best.lap_time_s)}` : 'No race finished yet.'}`;
 
   const laps = await (await fetch(`laps/${id}.json`)).json();
   if (id !== $('track').value) return; // Another track was picked while this one loaded.
@@ -50,7 +50,7 @@ function draw(seconds) {
   show.time = (show.time + seconds) % show.fastest.lap_time_s;
   const { drivers } = show.laps;
   drivers.forEach((driver, index) => {
-    poseCar(show.cars[index], inLane(lapAt(show.laps, driver, show.time), index, drivers.length), seconds, show.road);
+    poseCar(show.cars[index], inLane(lapAt(show.laps, driver, show.time), abreast(index, drivers.length)), seconds, show.road);
   });
   const { position } = show.cars[drivers.indexOf(show.fastest)];
   const { heading } = lapAt(show.laps, show.fastest, show.time);

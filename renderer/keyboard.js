@@ -31,6 +31,11 @@ export class Keyboard {
 
   release() {
     this.held.clear();
+    this.rest();
+  }
+
+  /** Let go of the wheel and pedals, though keys may still be held. */
+  rest() {
     this.steering = 0;
     this.pedal = 0;
   }

@@ -1,0 +1,215 @@
+/* The player's car: driven from the keyboard, simulated in this page, seen from behind and heard. */
+
+import * as THREE from 'three';
+import { LIVERIES, buildCar, poseCar } from './car.js';
+import { Chase } from './chase.js';
+import { Gearbox } from './engine.js';
+import { inTunnel } from './hearing.js';
+import { Keyboard } from './keyboard.js';
+import { $, notify } from './page.js';
+import { carAt, cornersOff, hitsBarrier, rearSlide, stepCar } from './physics.js';
+import { Progress, lerp, lerpAngle } from './playback.js';
+import { Road } from './road.js';
+import { buildTrackScene, createStage, disposeScene, placeOnRoad } from './scene.js';
+import { Speakers } from './sound.js';
+import { SURROUNDINGS } from './surroundings.js';
+
+const SKID_MARKS = 1500;
+const SKID_SLIP_MPS = 2.5;
+
+/** Put a resting car on the centerline at its nearest point to (x, y). */
+function placeCar(road, x, y) {
+  const nearest = road.at(x, y);
+  return carAt(nearest.x, nearest.y, nearest.heading);
+}
+
+export class Player {
+  /**
+   * `config` is the simulation's. `on` reacts to the drive: `tick(state, action)` before every step,
+   * `wall()` after a crash, and `lap(seconds)` after every lap.
+   */
+  constructor(config, on) {
+    this.car = { ...config.car };
+    this.dt = 1 / config.tick_hz;
+    this.on = on;
+    this.stage = createStage($('view'));
+    this.chase = new Chase(this.stage.camera, 9);
+    this.keyboard = new Keyboard();
+    this.speakers = new Speakers();
+    this.model = buildCar(LIVERIES[0], 1);
+    this.skids = new THREE.InstancedMesh(
+      new THREE.PlaneGeometry(0.3, 0.9).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0x111111, transparent: true, opacity: 0.45, depthWrite: false }),
+      SKID_MARKS,
+    );
+    this.skids.frustumCulled = false;
+    this.stage.scene.add(this.model, this.skids);
+    this.scenery = null;
+  }
+
+  setNight(night) {
+    this.night = night;
+    this.stage.setNight(night);
+  }
+
+  /** Build a track, by day or by night, and put the car on its start line. */
+  openTrack(track) {
+    if (this.scenery !== null) {
+      this.stage.scene.remove(this.scenery);
+      disposeScene(this.scenery);
+    }
+    this.track = track;
+    this.road = new Road(track);
+    this.tunnels = SURROUNDINGS[track.meta.id]?.tunnels ?? [];
+    this.scenery = buildTrackScene(track);
+    this.stage.scene.add(this.scenery);
+    this.setNight(Math.random() < 0.5);
+    this.restart();
+  }
+
+  restart() {
+    this.state = placeCar(this.road, ...this.track.centerline[0]);
+    this.previous = this.state;
+    this.progress = new Progress(this.road);
+    this.distance = this.progress.update('me', this.state.x, this.state.y);
+    this.gearbox = new Gearbox();
+    Object.assign(this, { ticks: 0, laps: 0, lapStart: 0, pending: 0, cornersOff: 0, marks: 0 });
+    this.skids.count = 0;
+    this.chase.reset();
+    this.keyboard.rest();
+  }
+
+  /** The time since the start at the moment the picture shows, between the last two ticks. */
+  get time() {
+    return Math.max(0, (this.ticks - 1) * this.dt + this.pending);
+  }
+
+  get lapSeconds() {
+    return (this.ticks - this.lapStart) * this.dt;
+  }
+
+  advance(seconds) {
+    this.pending += seconds;
+    while (this.pending >= this.dt) {
+      this.pending -= this.dt;
+      this.tick();
+    }
+  }
+
+  tick() {
+    const { track, road, state, car, dt } = this;
+    this.previous = state;
+    const action = this.keyboard.action(state, car, dt);
+    this.on.tick?.(state, action);
+    this.state = stepCar(state, action, car, dt, this.cornersOff > 0, road.at(state.x, state.y).slope);
+    this.ticks += 1;
+    if (hitsBarrier(track, this.state, car)) {
+      notify('Into the wall!');
+      this.speakers.scape?.thud(this.state.speed);
+      this.state = placeCar(road, this.state.x, this.state.y);
+      this.previous = this.state;
+      this.keyboard.steering = 0;
+      this.on.wall?.();
+    }
+    this.cornersOff = cornersOff(track, this.state, car);
+    this.leaveSkids();
+
+    this.distance = this.progress.update('me', this.state.x, this.state.y);
+    const laps = Math.floor(this.distance / road.length);
+    if (laps > this.laps) {
+      this.laps = laps;
+      const seconds = this.lapSeconds;
+      this.lapStart = this.ticks;
+      this.on.lap?.(seconds);
+    }
+  }
+
+  leaveSkids() {
+    const { car, skids, state: { x, y, heading, speed, lateral_velocity: sideways } } = this;
+    const axle = 0.5 * car.wheelbase_m;
+    if (Math.abs(rearSlide(this.state, car)) < SKID_SLIP_MPS) return;
+    const placement = new THREE.Object3D();
+    for (const side of [-0.8, 0.8]) {
+      placeOnRoad(
+        placement, this.road,
+        x - axle * Math.cos(heading) - side * Math.sin(heading),
+        y - axle * Math.sin(heading) + side * Math.cos(heading),
+        heading + Math.atan2(sideways, speed),
+      );
+      placement.position.y += 0.05;
+      placement.updateMatrix();
+      skids.setMatrixAt(this.marks % SKID_MARKS, placement.matrix);
+      this.marks += 1;
+    }
+    skids.count = Math.min(this.marks, SKID_MARKS);
+    skids.instanceMatrix.needsUpdate = true;
+  }
+
+  /** Where the car is in the picture, between the last two ticks. */
+  get pose() {
+    const { previous: a, state: b } = this;
+    const t = this.pending / this.dt;
+    return {
+      x: lerp(a.x, b.x, t),
+      y: lerp(a.y, b.y, t),
+      heading: lerpAngle(a.heading, b.heading, t),
+      speed: lerp(a.speed, b.speed, t),
+      steer: lerp(a.steering_angle, b.steering_angle, t),
+      sideways: lerp(a.lateral_velocity, b.lateral_velocity, t),
+    };
+  }
+
+  /** Show the car, follow it with the camera and play its sound among the `rivals`. */
+  draw(seconds, rivals = []) {
+    const { model, stage, pose } = this;
+    const { x, y, heading, speed, sideways } = pose;
+    poseCar(model, pose, seconds, this.road);
+
+    // Look where the car is going, so a slide shows the car's side.
+    const travel = heading + 0.6 * Math.atan2(sideways, Math.max(speed, 5));
+    const { s, slope: [climbX, climbY] } = this.road.at(x, y);
+    const climb = climbX * Math.cos(travel) + climbY * Math.sin(travel);
+    const behind = new THREE.Vector3(-Math.cos(travel) * 9, 3.6 - 9 * climb, Math.sin(travel) * 9).add(model.position);
+    this.chase.follow(behind, seconds);
+    stage.camera.lookAt(model.position.x, model.position.y + 1.3, model.position.z);
+    stage.followSun(model.position);
+    stage.camera.fov = 54 + 0.35 * speed;
+    stage.camera.updateProjectionMatrix();
+
+    this.speakers.scape?.update({
+      car: {
+        x, y, heading, speed,
+        engine: this.gearbox.update(speed, this.keyboard.pedal, seconds),
+        slide: rearSlide(this.state, this.car),
+        rough: this.cornersOff / 4,
+      },
+      rivals,
+      stands: this.scenery.userData.stands,
+      indoors: inTunnel(this.tunnels, s),
+    });
+    $('speed').textContent = `${Math.round(speed * 3.6)} km/h${this.cornersOff === 4 ? ', off track' : ''}`;
+  }
+
+  /** Drive with the keyboard. `shortcuts` maps more key codes to what they do on this page. */
+  listen(shortcuts) {
+    const actions = {
+      KeyN: () => this.setNight(!this.night),
+      KeyT: () => {
+        const surroundings = this.scenery.getObjectByName('scenery');
+        surroundings.visible = !surroundings.visible;
+      },
+      KeyM: () => notify(this.speakers.toggle() ? 'Sound off' : 'Sound on'),
+      ...shortcuts,
+    };
+    addEventListener('keydown', (event) => {
+      if (event.target.matches('input, select, button, summary')) return;
+      if (!event.repeat) actions[event.code]?.();
+      if (this.keyboard.set(event.code, true)) event.preventDefault();
+    });
+    addEventListener('keyup', (event) => this.keyboard.set(event.code, false));
+    addEventListener('blur', () => this.keyboard.release());
+    // Hand the keys back to the car after a control has been used.
+    addEventListener('change', () => document.activeElement.blur());
+    addEventListener('click', ({ target }) => target.closest('button, summary')?.blur());
+  }
+}

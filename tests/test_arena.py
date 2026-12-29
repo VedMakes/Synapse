@@ -209,7 +209,7 @@ class ArenaTests(unittest.TestCase):
             page = (ROOT / "renderer" / name).read_text(encoding="utf-8")
             return page.split('<script type="importmap">')[1].split("</script>")[0]
 
-        for name in ("arena.html", "drive.html"):
+        for name in ("arena.html", "drive.html", "solo.html"):
             self.assertEqual(import_map(name), import_map("menu.html"))
 
     def test_page_is_served_and_nothing_outside_it(self) -> None:

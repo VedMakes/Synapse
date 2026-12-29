@@ -93,14 +93,22 @@ class Sounds {
     return { rate: source.playbackRate, gain: gain.gain };
   }
 
-  /** One deep bang that fades over some seconds. */
-  bang(out, volume, seconds) {
+  /** Return a volume that starts now and fades to nothing. */
+  fading(out, volume, seconds) {
     const { context } = this;
     const now = context.currentTime;
     const gain = new GainNode(context, { gain: 0 });
     gain.gain.setValueAtTime(volume, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + seconds);
     gain.connect(out);
+    return gain;
+  }
+
+  /** One deep bang that fades over some seconds. */
+  bang(out, volume, seconds) {
+    const { context } = this;
+    const now = context.currentTime;
+    const gain = this.fading(out, volume, seconds);
     const boom = new OscillatorNode(context, { frequency: 110 });
     boom.frequency.exponentialRampToValueAtTime(35, now + 0.75 * seconds);
     const crunch = new AudioBufferSourceNode(context, { buffer: this.noise });
@@ -275,6 +283,15 @@ export class Soundscape {
   /** The player's car hits a wall at this speed. */
   thud(speed) {
     this.sounds.bang(this.carsOut, clamp(speed / 35, 0.2, 0.7), 0.4);
+  }
+
+  /** A short tone, such as a countdown's. */
+  beep(frequency) {
+    const { context } = this;
+    const tone = new OscillatorNode(context, { type: 'triangle', frequency });
+    tone.connect(this.sounds.fading(this.crowdOut, 0.5, 0.35));
+    tone.start();
+    tone.stop(context.currentTime + 0.35);
   }
 
   /** Fade out until the next update. */

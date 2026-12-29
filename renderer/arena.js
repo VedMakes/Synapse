@@ -1,20 +1,21 @@
 /* SYNAPSE Arena: lobby and live race view. The page only draws what it receives. */
 
 import * as THREE from 'three';
-import { LIVERIES, buildCar, fadeCar, inLane, overlapFade, poseCar } from './car.js';
+import { LIVERIES, abreast, buildCar, fadeCar, inLane, overlapFade, poseCar } from './car.js';
 import { Chase } from './chase.js';
 import { Gearbox } from './engine.js';
 import { inTunnel } from './hearing.js';
 import { cornersOff, rearSlide } from './physics.js';
+import { $, element, notify, swatch } from './page.js';
 import { Playback, isNight, lapTime } from './playback.js';
 import { buildTrackScene, createStage, disposeScene } from './scene.js';
 import { Speakers } from './sound.js';
 import { SURROUNDINGS } from './surroundings.js';
 
 const MODEL_FILES = ['manifest.json', 'model.onnx', 'training_contract.json'];
+const NOTICE_S = 6;
 const VOICE_STEP = 0.05; // Between the pitches of two cars' engines, to tell them apart.
 
-const $ = (id) => document.getElementById(id);
 const stage = createStage($('view'));
 const chase = new Chase(stage.camera, 6);
 const speakers = new Speakers();
@@ -25,27 +26,6 @@ let room = null;
 let race = null;
 
 // Lobby --------------------------------------------------------------------
-
-function element(tag, className, text) {
-  const node = document.createElement(tag);
-  node.className = className;
-  node.textContent = text;
-  return node;
-}
-
-function swatch(index) {
-  const node = element('span', 'swatch', '');
-  node.style.background = LIVERIES[index].glow;
-  return node;
-}
-
-let noticeTimer = 0;
-function notify(text) {
-  $('notice').textContent = text;
-  $('notice').hidden = false;
-  clearTimeout(noticeTimer);
-  noticeTimer = setTimeout(() => { $('notice').hidden = true; }, 6000);
-}
 
 const send = (message) => socket.send(JSON.stringify(message));
 
@@ -103,12 +83,12 @@ function connect(join) {
   socket.addEventListener('open', () => send({ type: 'join', ...join }));
   socket.addEventListener('message', ({ data }) => receive(data));
   socket.addEventListener('close', () => {
-    if (room !== null) notify('Disconnected from the arena.');
+    if (room !== null) notify('Disconnected from the arena.', NOTICE_S);
     socket = null;
     room = null;
     endRace();
   });
-  socket.addEventListener('error', () => notify('Could not reach the arena.'));
+  socket.addEventListener('error', () => notify('Could not reach the arena.', NOTICE_S));
 }
 
 function receive(raw) {
@@ -125,10 +105,10 @@ function receive(raw) {
     history.replaceState(null, '', `?room=${room.code}`);
     render();
   } else if (message.type === 'aborted') {
-    notify(message.message);
+    notify(message.message, NOTICE_S);
     endRace();
   } else if (message.type === 'error') {
-    notify(message.message);
+    notify(message.message, NOTICE_S);
     if (room === null) socket.close();
   }
 }
@@ -161,14 +141,14 @@ $('invite').addEventListener('click', async () => {
     $('invite').textContent = 'Copied';
     setTimeout(() => { $('invite').textContent = 'Copy invite link'; }, 1500);
   } catch {
-    notify(`Share this link: ${location.href}`); // The clipboard needs HTTPS or localhost.
+    notify(`Share this link: ${location.href}`, NOTICE_S); // The clipboard needs HTTPS or localhost.
   }
 });
 $('model-files').addEventListener('change', async ({ target }) => {
   try {
     send({ type: 'model', package: await readModel(target.files) });
   } catch (error) {
-    notify(error.message);
+    notify(error.message, NOTICE_S);
   }
   target.value = '';
 });
@@ -192,7 +172,7 @@ function beginRace(hello) {
     const button = document.createElement('button');
     const detail = element('span', 'detail', '');
     button.type = 'button';
-    button.append(swatch(index), element('span', 'name', entrant.label), detail);
+    button.append(swatch(LIVERIES[index]), element('span', 'name', entrant.label), detail);
     button.addEventListener('click', () => { race.followed = index; });
     const row = document.createElement('li');
     row.append(button);
@@ -226,7 +206,7 @@ function playRace(cars, seconds) {
     const speed = car.status === 'running' ? car.speed : 0;
     const pedal = car.status === 'running' ? car.throttle_brake ?? 0 : 0;
     const engine = gearbox.update(speed, pedal, seconds);
-    return { ...inLane(car, index, cars.length), speed, engine, voice: 1 + VOICE_STEP * (index - (cars.length - 1) / 2) };
+    return { ...inLane(car, abreast(index, cars.length)), speed, engine, voice: 1 + VOICE_STEP * abreast(index, cars.length) };
   });
   const [car] = heard.splice(race.followed, 1);
   const running = car.status === 'running';
@@ -245,7 +225,7 @@ function playRace(cars, seconds) {
 function drawRace(seconds) {
   const cars = race.playback.advance(seconds);
   if (cars === null) return;
-  const drawn = cars.map((car, index) => inLane(car, index, cars.length));
+  const drawn = cars.map((car, index) => inLane(car, abreast(index, cars.length)));
   cars.forEach((car, index) => {
     const { model, detail, button } = race.cars[index];
     const speed = car.status === 'running' ? car.speed : 0;

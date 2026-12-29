@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SYNAPSE Race</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="arena.css">
+</head>
+<body>
+  <canvas id="view" aria-label="Race view"></canvas>
+
+  <aside id="standings">
+    <p id="clock">0:00.00</p>
+    <ol id="standing-list"></ol>
+    <p class="help">R to restart, Esc to pause</p>
+  </aside>
+  <p id="countdown" hidden></p>
+  <p id="speed"></p>
+  <p id="notice" role="status" hidden></p>
+
+  <main id="panel" class="panel" hidden>
+    <h2 id="panel-title" role="status"></h2>
+    <p id="panel-text"></p>
+    <ol id="results"></ol>
+    <div class="choices">
+      <button id="resume" class="primary" type="button">Resume (Esc)</button>
+      <button id="restart" class="primary" type="button">Race again (R)</button>
+      <select id="track" aria-label="Track"></select>
+      <a class="button" href="./">Main menu</a>
+    </div>
+    <p class="help">Arrows or WASD to drive, Space to brake, N for day or night, T to hide the trees and buildings, M to mute.</p>
+  </main>
+
+  <script type="importmap">{"imports": {"three": "./vendor/three.module.min.js"}}</script>
+  <script type="module" src="solo.js"></script>
+</body>
+</html>
