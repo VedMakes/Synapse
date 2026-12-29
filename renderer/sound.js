@@ -220,7 +220,7 @@ class Rival {
   }
 
   update(listener, car) {
-    const heard = hear(listener, car, RIVAL_DOPPLER);
+    const heard = hear(listener, car, listener.speed > 0 ? RIVAL_DOPPLER : 1); // Beside the track, the real effect is strong.
     this.place.move(heard);
     this.engine.update(car.engine, car.voice * heard.pitch);
   }
@@ -259,22 +259,25 @@ export class Soundscape {
     const echo = new GainNode(context, { gain: 0.35 });
     this.echo = link(this.carsOut, echo);
     echo.connect(new ConvolverNode(context, { buffer: this.sounds.echoes })).connect(limiter);
-    this.car = new OwnCar(this.sounds, this.carsOut);
+    this.ownOut = new GainNode(context);
+    this.ownOut.connect(this.carsOut);
+    this.car = new OwnCar(this.sounds, this.ownOut);
     this.rivals = [];
     this.crowds = [];
   }
 
   /**
-   * Follow the race from the player's car. Cars have x, y, heading, speed, `engine` from their gearbox, and a `voice`
+   * Follow the race from the player's car, or without one from a `listener` beside the track. Cars have x, y, heading, speed, `engine` from their gearbox, and a `voice`
    * that scales their pitch. Stands have x and y.
    */
-  update({ car, rivals = [], stands, indoors }) {
+  update({ car = null, listener = car, rivals = [], stands, indoors }) {
     this.sounds.set(this.volume.gain, VOLUME / CEILING_RANGE);
     this.echo(indoors);
-    this.car.update(car);
+    this.sounds.set(this.ownOut.gain, car ? 1 : 0);
+    if (car) this.car.update(car);
     const place = (voices, sources, make) => {
       while (voices.length < sources.length) voices.push(make(voices.length));
-      voices.forEach((voice, i) => (i < sources.length ? voice.update(car, sources[i]) : voice.place.silence()));
+      voices.forEach((voice, i) => (i < sources.length ? voice.update(listener, sources[i]) : voice.place.silence()));
     };
     place(this.rivals, rivals, () => new Rival(this.sounds, this.carsOut));
     place(this.crowds, stands, (index) => new Crowd(this.sounds, this.crowdOut, index));

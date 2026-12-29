@@ -17,7 +17,7 @@ body {
   font: 16px/1.45 system-ui, sans-serif;
 }
 
-#view { position: fixed; inset: 0; width: 100%; height: 100%; }
+#view { position: fixed; z-index: -1; inset: 0; width: 100%; height: 100%; }
 
 .panel {
   position: fixed;
@@ -172,5 +172,15 @@ summary { cursor: pointer; }
 .dashboard .speed { font-size: 2.4rem; line-height: 1.1; text-align: right; }
 .dashboard .unit { color: var(--muted); font-size: 0.9rem; }
 .dashboard .warning { position: absolute; right: 0; bottom: calc(100% + 8px); padding: 4px 14px; background: #8f1d1d; transform: skewX(-10deg); }
+
+/* Cinematic mode: black bars above and below the picture, and only the running order on top. */
+#cinematic { margin: 10px 14px 0; }
+#cinematic[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+#standings { transition: transform 0.4s; }
+body::before, body::after { content: ''; position: fixed; left: 0; right: 0; height: 9vh; background: #000; pointer-events: none; transition: transform 0.4s; }
+body::before { top: 0; transform: translateY(-100%); }
+body::after { bottom: 0; transform: translateY(100%); }
+.cinematic::before, .cinematic::after { transform: none; }
+.cinematic #standings { transform: translateY(9vh); }
 
 @media (prefers-reduced-motion: reduce) { *, *::before { animation: none !important; transition: none !important; } }

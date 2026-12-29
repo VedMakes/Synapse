@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { LIVERIES, abreast, buildCar, fadeCar, inLane, overlapFade, poseCar } from './car.js';
 import { Chase } from './chase.js';
+import { Director } from './cinema.js';
 import { Gearbox } from './engine.js';
 import { Dashboard, StartLights, Tower, towerCells } from './hud.js';
 import { inTunnel } from './hearing.js';
@@ -30,6 +31,7 @@ let socket = null;
 let me = null;
 let room = null;
 let race = null;
+let cinematic = false;
 
 // Lobby --------------------------------------------------------------------
 
@@ -170,6 +172,7 @@ function beginRace(hello) {
   const group = new THREE.Group();
   const { track } = playback.hello;
   const scenery = buildTrackScene(track);
+  const tunnels = SURROUNDINGS[track.meta.id]?.tunnels ?? [];
   group.add(scenery);
   const cars = playback.hello.entrants.map((entrant, index) => {
     const model = buildCar(LIVERIES[index], index + 1);
@@ -178,7 +181,10 @@ function beginRace(hello) {
     const cells = towerCells(LIVERIES[index], entrant.label);
     button.type = 'button';
     button.append(...cells);
-    button.addEventListener('click', () => { race.followed = index; });
+    button.addEventListener('click', () => {
+      race.followed = index;
+      race.director.cut();
+    });
     const row = document.createElement('li');
     row.append(button);
     return { model, detail: cells.at(-1), row, gearbox: new Gearbox(), status: 'running' };
@@ -188,15 +194,18 @@ function beginRace(hello) {
   race = {
     playback, group, cars, followed: Math.max(followed, 0), leaderTimes: [],
     tower: new Tower($('standing-list'), cars.map(({ row }) => row), LEVEL_M),
-    stands: scenery.userData.stands, tunnels: SURROUNDINGS[track.meta.id]?.tunnels ?? [],
+    stands: scenery.userData.stands, tunnels,
+    director: new Director(stage.camera, track, playback.road, tunnels),
   };
   chase.reset();
-  dashboard.node.hidden = false;
+  showCinematic();
   render();
 }
 
 function endRace() {
   if (race !== null) {
+    race.director.leave();
+    document.body.classList.remove('cinematic');
     stage.scene.remove(race.group);
     disposeScene(race.group);
     race = null;
@@ -207,7 +216,20 @@ function endRace() {
   render();
 }
 
-/** Play the race as heard from the followed car. */
+function showCinematic() {
+  document.body.classList.toggle('cinematic', cinematic);
+  $('cinematic').setAttribute('aria-pressed', String(cinematic));
+  dashboard.node.hidden = cinematic;
+}
+
+function toggleCinematic() {
+  cinematic = !cinematic;
+  race.director.leave();
+  chase.reset();
+  showCinematic();
+}
+
+/** Play the race as heard from the followed car, or from a camera beside the track. */
 function playRace(cars, seconds) {
   const { car: size, track } = race.playback.hello;
   const heard = cars.map((car, index) => {
@@ -217,13 +239,17 @@ function playRace(cars, seconds) {
     const engine = gearbox.update(speed, pedal, seconds);
     return { ...inLane(car, abreast(index, cars.length)), speed, engine, voice: 1 + VOICE_STEP * abreast(index, cars.length) };
   });
-  const [car] = heard.splice(race.followed, 1);
+  const car = heard[race.followed];
   const running = car.status === 'running';
   const off = cornersOff(track, cars[race.followed], size);
   dashboard.update({ speed: car.speed, gear: race.cars[race.followed].gearbox.gear, rpm: car.engine.rpm, offTrack: off === 4 });
+  const { camera } = stage;
+  const facing = camera.getWorldDirection(new THREE.Vector3());
+  const ears = race.director.still
+    ? { rivals: heard, listener: { x: camera.position.x, y: -camera.position.z, heading: Math.atan2(-facing.z, facing.x), speed: 0 } }
+    : { rivals: heard.filter((other) => other !== car), car: { ...car, slide: running ? rearSlide(car, size) : 0, rough: off / 4 } };
   speakers.scape?.update({
-    car: { ...car, slide: running ? rearSlide(car, size) : 0, rough: off / 4 },
-    rivals: heard,
+    ...ears,
     stands: race.stands,
     indoors: inTunnel(race.tunnels, race.playback.road.at(car.x, car.y).s),
   });
@@ -274,16 +300,23 @@ function drawRace(seconds) {
   if (lit !== null) speakers.scape?.beep(lit > 0 ? 440 : 880);
 
   const target = race.cars[race.followed].model;
-  const behind = new THREE.Vector3(0, 4.2, -11).applyEuler(target.rotation).add(target.position);
-  chase.follow(behind, seconds);
-  stage.camera.lookAt(target.position.x, target.position.y + 1.2, target.position.z);
+  if (cinematic) race.director.film(target, cars[race.followed].speed, seconds);
+  else {
+    const behind = new THREE.Vector3(0, 4.2, -11).applyEuler(target.rotation).add(target.position);
+    chase.follow(behind, seconds);
+    stage.camera.lookAt(target.position.x, target.position.y + 1.2, target.position.z);
+  }
   stage.followSun(target.position);
   playRace(cars, seconds);
   if (race.playback.finished) endRace();
 }
 
+$('cinematic').addEventListener('click', toggleCinematic);
+
 addEventListener('keydown', ({ code, target }) => {
-  if (code === 'KeyM' && !target.matches('input, select')) notify(speakers.toggle() ? 'Sound off' : 'Sound on');
+  if (target.matches('input, select')) return;
+  if (code === 'KeyM') notify(speakers.toggle() ? 'Sound off' : 'Sound on');
+  if (code === 'KeyC' && race !== null) toggleCinematic();
 });
 
 stage.animate((seconds) => { if (race !== null) drawRace(seconds); });
