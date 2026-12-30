@@ -20,6 +20,7 @@ class ScriptedImitationTests(unittest.TestCase):
                 "track_dir": ROOT / "tracks/train",
                 "config": ROOT / "config/simulation.json",
                 "output_dir": output,
+                "model": ROOT / "participant_code/model.py",
                 "margin": 0.7,
                 "rounds": 2,
                 "epochs": 2,
@@ -30,6 +31,7 @@ class ScriptedImitationTests(unittest.TestCase):
             self.assertEqual(report["samples"], 2 * 2 * 4 * len(REFERENCE_TRACKS))  # Rounds, cars and steps on each track.
             self.assertTrue((output / "policy.pt").exists())
             self.assertTrue((output / "policy.json").exists())
+            self.assertTrue((output / "model_source.py").exists())
             contract, normalizer = TrainingContract.load(output / "training_contract.json")
         self.assertIsNone(normalizer)
         self.assertEqual(contract.track_ids, tuple(sorted(REFERENCE_TRACKS)))

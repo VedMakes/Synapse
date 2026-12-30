@@ -128,11 +128,10 @@ class TrackGeometryTests(unittest.TestCase):
         self.assertAlmostEqual(projection.distance, 0.0, places=6)
         self.assertAlmostEqual(projection.lateral_offset, 0.0, places=6)
 
-        left_ray = track.raycast(point, heading + np.pi / 2.0, 100.0)
-        right_ray = track.raycast(point, heading - np.pi / 2.0, 100.0)
+        left_ray, right_ray = track.raycast(point, heading + np.pi / 2.0 * np.array([1.0, -1.0]), 100.0)
         self.assertAlmostEqual(left_ray, track.half_width_left[0], delta=0.2)
         self.assertAlmostEqual(right_ray, track.half_width_right[0], delta=0.2)
-        self.assertEqual(track.raycast(point, heading, 0.0), 0.0)
+        self.assertEqual(track.raycast(point, [heading], 0.0), 0.0)
 
     def test_slope_points_up_the_road(self) -> None:
         track = TrackGeometry.from_file(FIXTURES[0])
@@ -190,16 +189,17 @@ class TrackGeometryTests(unittest.TestCase):
             track = TrackGeometry.from_file(path)
             positions = track.centerline[rng.integers(0, len(track.centerline), 40)] + rng.normal(0.0, 7.0, (40, 2))
             headings = rng.uniform(-4.0, 4.0, 40)
+            fan = np.array([-1.0, 0.0, 0.5])
             batches = (
                 track.project(positions),
                 track.edge_status(positions, headings, 4.8, 2.0),
-                (track.raycast(positions, headings, 100.0),),
+                (track.raycast(positions, headings[:, None] + fan, 100.0),),
             )
             for index, (position, heading) in enumerate(zip(positions, headings)):
                 singles = (
                     track.project(position),
                     track.edge_status(position, heading, 4.8, 2.0),
-                    (track.raycast(position, heading, 100.0),),
+                    (track.raycast(position, heading + fan, 100.0),),
                 )
                 for batch, single in zip(batches, singles):
                     for values, value in zip(batch, single, strict=True):

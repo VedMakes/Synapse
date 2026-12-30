@@ -10,8 +10,8 @@ import torch
 
 from tools.build_reference_tracks import REFERENCE_TRACKS
 from tools.build_training_manifest import build_manifest
-from racing_event.budget import RunBudget
 from racing_event.observation import TrainingContract
+from racing_event.reward import RewardConfig
 from tools import train_participant
 from tools.run_reference_baseline import DEFAULT_CONFIG, DEFAULT_REWARD, DEFAULT_TRACK_DIR, run
 from tools.train_participant import build_training_command
@@ -53,7 +53,7 @@ class ParticipantTrainingTests(unittest.TestCase):
         self.assertTrue(all(len(item["canonical_content_hash"]) == 64 for item in manifest["maps"]))
         self.assertTrue(all(len(item["delivered_file_sha256"]) == 64 for item in manifest["maps"]))
 
-    def test_reference_baseline_resumes_persistent_budget(self) -> None:
+    def test_reference_baseline_continues_a_saved_run(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             output_dir = Path(directory) / "run"
             args = Namespace(
@@ -76,7 +76,7 @@ class ParticipantTrainingTests(unittest.TestCase):
             self.assertTrue((output_dir / "training_contract.json").exists())
             self.assertEqual(len((output_dir / "training_metrics.jsonl").read_text().splitlines()), 2)
             contract, _ = TrainingContract.load(output_dir / "training_contract.json")
-            self.assertEqual(contract.reward_config_hash, "59dfca8e79e6b30d89dad5f3cc5a3f9883c97c649724b0dc5c3ac2bab28aa604")
+            self.assertEqual(contract.reward_config_hash, RewardConfig.from_file(DEFAULT_REWARD).content_hash)
             self.assertEqual(len(contract.reward_sha256 or ""), 64)
 
     def test_participant_launcher_canonicalizes_to_reference_trainer(self) -> None:
@@ -142,7 +142,7 @@ class ParticipantTrainingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "all public training maps"):
                 build_training_command(args)
 
-    def test_reference_checkpoint_refuses_inexact_recovery_after_policy_publish_failure(self) -> None:
+    def test_reference_checkpoint_continues_from_the_last_save_after_a_failed_one(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             output_dir = Path(directory) / "recover"
             args = Namespace(
@@ -173,12 +173,8 @@ class ParticipantTrainingTests(unittest.TestCase):
                 with self.assertRaisesRegex(OSError, "injected"):
                     run_reference_baseline.run(args)
             self.assertTrue((output_dir / "training_state.json").exists())
-            budget_bytes = (output_dir / "budget.json").read_bytes()
-            with self.assertRaisesRegex(ValueError, "spent steps retained, exact recovery refused"):
-                run_reference_baseline.run(args)
-            self.assertEqual((output_dir / "budget.json").read_bytes(), budget_bytes)
-            self.assertEqual(RunBudget.open(output_dir / "budget.json").status()["runs"][0]["used_steps"], 4)
-            self.assertEqual(len((output_dir / "training_metrics.jsonl").read_text().splitlines()), 0)
+            state = run_reference_baseline.run(args)
+            self.assertEqual((state["updates"], state["budget_used"]), (1, 4))
 
 
 if __name__ == "__main__":

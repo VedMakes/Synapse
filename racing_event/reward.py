@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 import hashlib
 import json
 from pathlib import Path
-from typing import Mapping, Protocol
+from typing import Any, Mapping, Protocol
 
 import numpy as np
 
@@ -172,11 +172,13 @@ class RewardConfig:
     def save(self, path: str | Path) -> None:
         Path(path).write_text(json.dumps(self.to_dict(), indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8")
 
-    def calculate(self, signals: Mapping[str, float]) -> float:
+    def calculate(self, signals: Mapping[str, Any]) -> Any:
+        """Weigh the signals of one transition, or of a batch given as arrays."""
+
         missing = set(SIGNAL_NAMES) - set(signals)
         if missing:
             raise ValueError(f"missing reward signals: {sorted(missing)}")
-        result = float(sum(self.weights[name] * float(signals[name]) for name in SIGNAL_NAMES))
-        if not np.isfinite(result):
+        result = sum(self.weights[name] * np.float64(signals[name]) for name in SIGNAL_NAMES)
+        if not np.all(np.isfinite(result)):
             raise ValueError("weighted reward must be finite")
         return result

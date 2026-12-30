@@ -686,10 +686,14 @@ class TrackGeometry:
         corners = np.stack(
             (point + forward + left, point + forward - left, point - forward + left, point - forward - left), axis=-2
         )
-        projection = self.project(corners)
-        left_width, right_width = self.width_at_s(projection.s)
-        excess = np.maximum(projection.lateral_offset - left_width, -projection.lateral_offset - right_width)
         outside = ~between("_boundary_segments", corners)
+        excess = np.zeros(outside.shape)
+        if outside.any():
+            projection = self.project(corners[outside])
+            left_width, right_width = self.width_at_s(projection.s)
+            excess[outside] = np.maximum(
+                projection.lateral_offset - left_width, -projection.lateral_offset - right_width
+            )
         return EdgeStatus(
             on_grass=outside.any(axis=-1),
             off_track=outside.all(axis=-1),
@@ -699,28 +703,43 @@ class TrackGeometry:
             boundary_excess=np.maximum(np.max(excess, axis=-1), 0.0),
         )
 
-    def raycast(self, origin: np.ndarray, angle: Any, max_range: float) -> Any:
-        """Distance to the track boundary along each ray, capped at ``max_range``.
+    def raycast(self, origin: np.ndarray, angles: Any, max_range: float) -> np.ndarray:
+        """Distance to the track boundary along several rays from each origin, capped at ``max_range``.
 
-        ``origin`` without its last axis broadcasts against ``angle``.
+        ``origin`` has shape (..., 2) and ``angles`` has shape (..., rays).
         """
 
         point = _positions(origin, "origin")
-        angle = _finite(angle, "angle")
+        angles = _finite(angles, "angles")
         if not 0.0 <= max_range < np.inf:
             raise ValueError("max_range must be finite and non-negative")
+        shape = angles.shape
+        point, angles = point.reshape(-1, 2), angles.reshape(-1, shape[-1])
+        direction = np.stack((np.cos(angles), np.sin(angles)), axis=-1)
         _, segments = self._segment_map("_boundary_segments", float(max_range)).near(point)
-        to_start_x = segments.start_x - point[..., 0, None]
-        to_start_y = segments.start_y - point[..., 1, None]
-        direction_x, direction_y = np.cos(angle)[..., None], np.sin(angle)[..., None]
+        to_start = np.stack((segments.start_x, segments.start_y), axis=1) - point[..., None]
+        along_segment = np.stack((segments.dx, segments.dy), axis=1)
+
+        # A ray can only meet a segment whose ends lie on either side of its
+        # line. That rules out nearly all of them with two matrix products.
+        across = np.stack((-direction[..., 1], direction[..., 0]), axis=-1)
+        start_side = across @ to_start
+        end_side = start_side + across @ along_segment
+        car, ray, segment = np.unravel_index(np.flatnonzero(start_side * end_side <= 1.0e-6), start_side.shape)
+
+        direction_x, direction_y = direction[car, ray].T
+        to_start_x, to_start_y = to_start[car, :, segment].T
+        dx, dy = along_segment[car, :, segment].T
         # Parallel segments divide by zero and fail the hit test; a ray along
         # an edge still meets the neighbouring segment at their shared vertex.
         with np.errstate(divide="ignore", invalid="ignore"):
-            scale = 1.0 / (direction_x * segments.dy - direction_y * segments.dx)
-            distance = (to_start_x * segments.dy - to_start_y * segments.dx) * scale
+            scale = 1.0 / (direction_x * dy - direction_y * dx)
+            distance = (to_start_x * dy - to_start_y * dx) * scale
             along = (to_start_x * direction_y - to_start_y * direction_x) * scale
             hit = (distance >= -_EPS) & (along >= -_EPS) & (along <= 1.0 + _EPS)
-        return np.clip(np.min(np.where(hit, distance, np.inf), axis=-1), 0.0, max_range)
+        nearest = np.full(angles.shape, float(max_range))
+        np.minimum.at(nearest, (car[hit], ray[hit]), distance[hit])
+        return np.maximum(nearest, 0.0).reshape(shape)
 
     def observation_heading_error(self, vehicle_heading: Any, projection: Projection) -> Any:
         return _wrap_angle(vehicle_heading - projection.heading)

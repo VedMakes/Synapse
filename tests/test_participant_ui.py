@@ -113,7 +113,7 @@ class ParticipantUiTests(unittest.TestCase):
     def test_page_contains_participant_contract_and_controls(self) -> None:
         for text in (
             "Start / resume participant training",
-            "Steps this run",
+            "Total steps",
             'id="processor"',
             "GPU · CUDA",
             "Add 1,000,000 steps to this model",

@@ -138,7 +138,7 @@ def observe(
     # the boundary even where the two sides have different widths.
     side_width = np.where(projection.lateral_offset > 0.0, left_width, right_width)
     rays = track.raycast(
-        position[..., None, :], heading[..., None] + np.deg2rad(sensors.ray_angles_deg), sensors.ray_max_range_m
+        position, heading[..., None] + np.deg2rad(sensors.ray_angles_deg), sensors.ray_max_range_m
     )
     curvature = track.curvature_at_s(np.asarray(projection.s)[..., None] + np.asarray(sensors.lookahead_distances_m))
     before = (

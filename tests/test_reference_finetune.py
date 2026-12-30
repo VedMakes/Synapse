@@ -117,10 +117,10 @@ class ReferenceFineTuneTests(unittest.TestCase):
             original = runner.PPOTrainer.update
             retained_hashes = {}
 
-            def worsen(trainer, batch):
+            def worsen(trainer, batch, **options):
                 retained_hashes.update({name: checkpoint.sha256(args.output_dir / "best" / name)
                                         for name in ("policy.pt", "policy.json", "training_contract.json")})
-                metrics = original(trainer, batch)
+                metrics = original(trainer, batch, **options)
                 with torch.no_grad():
                     for parameter in trainer.policy.parameters():
                         parameter.zero_()
@@ -189,7 +189,7 @@ class ReferenceFineTuneTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         runner.run(args)
                     setattr(args, name, original)
-                    self.assertFalse((args.output_dir / "budget.json").exists())
+                    self.assertFalse((args.output_dir / "training_state.json").exists())
             args.output_dir = source
             with self.assertRaisesRegex(ValueError, "new.*directory"):
                 runner.run(args)

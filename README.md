@@ -137,7 +137,7 @@ tools/run_reference_baseline.py
 ```
 
 This is intentional. It is the single place where SYNAPSE loads the
-environment, applies the ten UI reward weights, collects budgeted rollouts,
+environment, applies the ten UI reward weights, collects rollouts,
 updates PPO, and writes the checkpoint. The fixed starter actor and every
 custom actor use this same path. The compatibility wrapper
 `examples/participant_train.py` delegates to it, but you do not need to copy or
@@ -170,10 +170,11 @@ bypassed.
 | `--track-dir` | Directory containing the complete public `*.json` map set. | `tracks/train` |
 | `--config` | The simulation and sensor configuration file. | `config/simulation.json` |
 | `--output-dir` | Where your script must save the run. | `artifacts/runs/team-a` |
-| `--steps` | Maximum transitions requested in this invocation. | `256` |
-| `--budget-steps` | Persistent maximum allowed by this local run ledger. | `1000000` |
-| `--n-envs` | Number of parallel environment lanes requested. | `2` |
-| `--rollout-length` | Number of transitions collected per lane before an update. | `32` |
+| `--steps` | Maximum transitions requested in this invocation. | `2000000` |
+| `--budget-steps` | Total transitions this run may reach over all invocations. | `2000000` |
+| `--teacher-rounds` | Rounds a new run copies the scripted teacher first; `0` starts from nothing. | `5` |
+| `--n-envs` | Number of cars simulated at once. | `256` |
+| `--rollout-length` | Number of transitions collected per lane before an update. | `128` |
 | `--seed` | Reproducibility seed. | `17` |
 | `--device` | PPO processor (`cpu` or `cuda`); the simulator remains CPU-side. | `cpu` |
 | `--reward` | The ten reward weights used by every PPO rollout. | `examples/baseline_reward.json` |
@@ -181,7 +182,7 @@ bypassed.
 | `--hparams` | Optional JSON snapshot of PPO hyperparameters. | `examples/ppo_hparams.json` |
 
 The launcher supplies the complete public map set, the simulation contract,
-the persistent transition budget, the selected ten-weight reward file, and
+the step total, the selected ten-weight reward file, and
 the optional actor/hyperparameter files. `--trainer` remains only as a
 compatibility flag for the reference path; arbitrary Python trainers are
 rejected. The default PPO and reward behavior are therefore reproducible from
@@ -201,7 +202,7 @@ your-run/
 ```
 
 The reference trainer may also create checkpoint generations, metrics,
-`training_report.md`, `budget.json`, and `run_identity.json`. Keep the entire
+`training_report.md`, and `run_identity.json`. Keep the entire
 run directory; the extra files are useful evidence and resume state.
 
 For the safe declarative NumPy path, the artifact directory must contain
@@ -254,6 +255,7 @@ This command runs the reference PPO baseline with its default actor:
   --track-dir tracks/train \
   --config config/simulation.json \
   --output-dir artifacts/runs/first-check \
+  --teacher-rounds 0 \
   --steps 256 \
   --budget-steps 1000000 \
   --n-envs 2 \
@@ -270,7 +272,7 @@ Read the command from left to right:
 5. `--config ...` selects the sensor/physics configuration.
 6. `--output-dir ...` selects a new folder for this experiment.
 7. `--steps 256` makes this invocation short.
-8. `--budget-steps 1000000` creates the local transition ceiling.
+8. `--budget-steps 1000000` lets later commands continue the run up to that total.
 9. `--n-envs 2` asks for two parallel lanes.
 10. `--rollout-length 32` asks for 32 transitions per lane per update.
 11. `--seed 17` makes this attempt reproducible.
@@ -310,56 +312,52 @@ one map when you replay, evaluate, package, or race; do not choose one map for
 the training run. If you want to inspect Monaco alone, use the evaluator or
 replay command with `--track tracks/train/monaco.json` after training.
 
-### 4.3 Understand steps and budget
-
-These two numbers are different:
+### 4.3 Understand the two step counts
 
 - `--steps` is the amount requested **this time you start the command**.
-- `--budget-steps` is the persistent local ceiling for the run directory.
+- `--budget-steps` is the total the run directory may reach over all commands.
+  Pass a higher total to continue a finished run.
 
-For example, `--steps 256 --budget-steps 1000000` requests 256 transitions and
-allows future reference-starter resumes to spend up to 1,000,000 accepted
-transitions in that run ledger. `n_envs` lanes are charged individually. A
-vector call with two active lanes costs two transitions.
-
-The local onboarding budget is a prototype fairness mechanism, not a claim
-that the final event budget has been frozen. Do not edit `budget.json` to try to
-refund work. The reference baseline owns the training budget accounting for
-every actor architecture.
+One step is one car moving for one tick, so a tick with 256 cars counts 256 steps.
+There is no limit on how much you train.
 
 ### 4.4 Train a model further
 
 You can train as many models as you like. Each run has its own step limit, which is
 frozen once training starts. When a run needs more, pause it and choose **Add 1,000,000
 steps to this model**. Training continues from the same actor, optimizer, normalizer,
-environment state and random-number state, with the same PPO settings. If the run had
-already finished, it resumes from its last checkpoint.
+environment state and random-number state, with the same PPO settings.
 
-Use **Pause** and **Continue** to suspend and resume the live trainer process.
-Pause freezes the process in place, including its optimizer and active rollout;
-Continue resumes that same process state. Stop terminates immediately. If Stop
-interrupts an update after its environment steps were reserved, exact checkpoint
-resume may be refused to avoid silently reusing charged transitions; use
-Pause/Continue when you need an interruption-free hold.
+**Pause** freezes the trainer in place and **Continue** resumes it. **Stop** finishes the
+current update, saves and exits. The trainer also saves every 20 seconds, so a crash loses
+at most that much; starting the same run again continues from the last save.
+
+The simulation runs in several processes when there are enough cars to share out. Pass
+`--workers 1` to keep it in one, or another number to choose how many.
 
 ### 4.5 Research-based starting point for training
 
 SYNAPSE provides a compact, low-dimensional state vector with car telemetry,
 ray distances, and track lookahead, plus two bounded continuous controls. Start
-with a feed-forward MLP rather than a vision CNN or recurrent network. Two
-64-unit hidden layers are a sensible baseline; compare two 128-unit layers if
-validation shows underfitting. Stable-Baselines3 uses two 64-unit layers as a
-standard PPO MLP starting point for 1D observations. Racing studies use a range
-of policy and sensor designs; none establishes the best architecture for
-SYNAPSE.
+with a feed-forward MLP rather than a vision CNN or recurrent network. The
+starter in `participant_code/model.py` has six 64-unit layers for the actor and
+six for the critic. Racing studies use a range of policy and sensor designs;
+none establishes the best architecture for SYNAPSE.
 
-Use **1,000,000 environment transitions as an initial experiment ceiling**, not
+**A new run copies a teacher first.** For five rounds it learns what the scripted
+driver would do, which takes about a minute, and then PPO improves on that. Choose
+**From nothing** in the Workshop, or pass `--teacher-rounds 0`, to skip the teacher.
+
+Use **2,000,000 environment transitions as an initial experiment ceiling**, not
 a promise of convergence. Continuous-control performance varies substantially
-by environment and reward design. The reference trainer now uses shuffled
-64-transition PPO minibatches, 10 update epochs, and a `3e-4` learning rate;
-these are stronger starting settings, not tuned winners. The dashboard's
-default two environments and 32 steps per environment still collect 64
-transitions per update. Compare completion, distance, lap time, speed, crashes,
+by environment and reward design. The defaults simulate 256 cars for 128 steps
+each per update, then make 4 passes over those 32,768 transitions in minibatches
+of 4,096, with a 0.997 discount. `gae_lambda` is 0.99 so that a crash also counts
+against the late braking a few seconds before it. The learning rate starts at `1e-4`
+and adapts so that each update moves the policy by about `target_kl`. For the first
+`critic_warmup_updates` updates only the critic learns, because a new critic would
+mislead a driver that can already drive.
+Compare completion, distance, lap time, speed, crashes,
 and off-track time across several seeds. Training does not stop early when
 progress plateaus: it uses the requested transition count unless you pause or
 stop it. Plan the cap and check progress through the live map and metrics.
@@ -414,8 +412,7 @@ learns what the scripted driver would have done, including after mistakes.
 Teacher demonstrations used by the optional scripted/imitation helpers are
 local diagnostic data and are not event submissions. Participant environment
 transitions collected through `tools/train_participant.py` or the `synapse`
-SDK are the budgeted unit; the SDK reserves them before each active-lane step.
-Deleting `.synapse/` or re-cloning resets the local guard.
+SDK are what a run's step count measures.
 
 ## 5. Use the dashboard instead of typing commands
 
@@ -450,18 +447,16 @@ In the training panel:
    and Spa together. The training launcher rejects a directory without all of them.
 4. **Output directory:** type a new folder such as
    `artifacts/runs/dashboard-first`.
-5. **Steps:** enter `256` for the first smoke run.
-6. **Budget steps:** the default ceiling is `1000000`; training uses the full
-   requested transition count unless stopped or extended.
-7. **Parallel environments:** enter `1` or `2` while learning the workflow.
-8. **Rollout length:** enter `32` for a small test.
-9. **Seed:** enter `17`. Use a different seed only for a deliberately new
+5. **Total steps:** enter `256` for the first smoke run.
+6. **Parallel environments:** enter `1` or `2` while learning the workflow.
+7. **Rollout length:** enter `32` for a small test.
+8. **Seed:** enter `17`. Use a different seed only for a deliberately new
    experiment.
-10. **Reward function:** tune the ten weights; the reference baseline applies
+9. **Reward function:** tune the ten weights; the reference baseline applies
     them directly to each training transition.
-11. **Ray sensors:** leave the default nine angles in place until the baseline
+10. **Ray sensors:** leave the default nine angles in place until the baseline
     works.
-12. Press **Start / resume participant training** once.
+11. Press **Start / resume participant training** once.
 
 Before launching, the dashboard writes `run_config.json`, `reward_config.json`,
 and `run_identity.json` beside the run. The reward file records the selected
@@ -626,7 +621,7 @@ Copy the reward file, edit one number, and run a fresh directory:
 
 ```bash
 cp examples/baseline_reward.json participant_code/reward_off_track.json
-# Edit only "off_track": -1.5 to "off_track": -3.0
+# Edit only "off_track": -0.3 to "off_track": -0.6
 
 .venv/bin/python tools/train_participant.py \
   --reward participant_code/reward_off_track.json \
@@ -667,13 +662,13 @@ For the reference trainer, begin here:
 
 | Parameter | First smoke | Small experiment | Why |
 |---|---:|---:|---|
-| `steps` | 256 | 2,048 or more | Invocation work, not the lifetime ledger. |
-| `budget-steps` | 1,000,000 | 1,000,000 | Local per-run transition ceiling. |
-| `n-envs` | 1 | 2 or 4 | More lanes collect more data per update. |
-| `rollout-length` | 16 or 32 | 32 or 64 | Must multiply with `n-envs` to at most 8,192. |
+| `steps` | 256 | 2,048 or more | Work done by this command. |
+| `budget-steps` | 1,000,000 | 2,000,000 | Total for the run directory. |
+| `n-envs` | 1 | 256 | More cars at once train much faster. |
+| `rollout-length` | 16 or 32 | 128 | Must multiply with `n-envs` to at most 65,536. |
 | `seed` | 17 | 17, then 23 | Repeatability and variability checks. |
-| `learning-rate` | `0.0003` | `0.0003` | PPO actor and critic optimizer rate. |
-| `update-epochs` | `2` for a smoke | `10` default | Each epoch shuffles into 64-sample minibatches. |
+| `learning-rate` | `0.0001` | `0.0001` | Starting rate for actor and critic; it adapts during training. |
+| `update-epochs` | `2` for a smoke | `4` default | Each epoch shuffles into 4,096-sample minibatches. |
 
 Change one row at a time. A large `n-envs * rollout-length` product is not
 automatically better; it uses more memory and makes a short smoke run harder
@@ -1046,7 +1041,7 @@ The reference PPO has a checkpoint-aware command for experiments. This is the
 same training path used by the default and custom-architecture runs.
 
 To continue the same reference run, reuse the same output directory, reward,
-config, maps, ray order, seed, and budget identity. Change only the invocation
+config, maps, ray order, and seed. Change only the invocation
 limit when you understand the checkpoint rules:
 
 ```bash

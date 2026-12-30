@@ -12,7 +12,7 @@ Decisions for the remaining security questions, recorded 23 December 2026. Compa
 
 ## Trust model
 
-- **Python is authoritative.** Environment, physics, budget accounting and evaluation live in the trusted Python process; the submission is only ever a policy.
+- **Python is authoritative.** Environment, physics and evaluation live in the trusted Python process; the submission is only ever a policy.
 - **The organizer evaluator treats the submitted model as untrusted.** Validated ONNX runs in a model-only Docker worker: `--network=none`, `--read-only`, `--cap-drop=ALL`, `no-new-privileges`, uid `65534:65534`, bounded memory/pids/tmpfs and one read-only artifact mount (`racing_event/isolated_policy.py:31-44`). This is containment, not a claim that Docker is a perfect boundary; dedicated, patched organizer hardware is still required.
 - **Participant Python runs locally by design.** `model.py`, the trainer and reward callbacks execute in the participant's own process on their own machine. The organizer evaluator never imports them; it accepts only a validated ONNX artifact.
 - **The dashboard and live server bind loopback only;** the arena server does so by default (Decision E). `participant_ui.py` rejects any `--host` other than `127.0.0.1`/`localhost` (`tools/participant_ui.py:2052-2062`), checks the Host header against a loopback allowlist (`:1814-1815`), and `LiveStatePublisher` rejects non-loopback hosts (`racing_event/live_protocol.py:119-123`).

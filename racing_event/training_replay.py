@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from copy import deepcopy
 import json
+import multiprocessing
 import os
 from pathlib import Path
-import queue
-import threading
+import signal
 from typing import Any
 from uuid import uuid4
 
@@ -21,7 +21,11 @@ from .vector_env import VectorizedRacingEnv
 
 
 class BestTrainingReplay:
-    """Evaluate policy snapshots off-thread and retain one best replay per run."""
+    """Drive policy snapshots in a low-priority process and keep one best replay per run.
+
+    It is a process, not a thread: a thread shares the interpreter with the
+    trainer and slows every learning step while it drives.
+    """
 
     def __init__(self, output_dir: Path, track: TrackGeometry, config: Any):
         self.directory = Path(output_dir)
@@ -32,50 +36,54 @@ class BestTrainingReplay:
         self.path = self.directory / "best_replay.json"
         self.summary_path = self.directory / "best_replay_summary.json"
         self.track, self.config = track, config
-        self._queue: queue.Queue[Any] = queue.Queue(maxsize=1)
-        self._lock = threading.Lock()
-        self._best_rank: tuple[float, ...] | None = None
-        if self.summary_path.is_file():
-            try:
-                old = json.loads(self.summary_path.read_text(encoding="utf-8"))
-                if old.get("track_id") == track.track_id and self.path.is_file():
-                    self._best_rank = tuple(float(value) for value in old["rank"])
-            except (OSError, ValueError, TypeError, KeyError):
-                pass
-        self._thread = threading.Thread(target=self._run, name="synapse-best-replay", daemon=True)
-        self._thread.start()
+        # Forking hands over networks built from a participant's own file, which can't be pickled.
+        methods = multiprocessing.get_all_start_methods()
+        self._context = multiprocessing.get_context("fork" if "fork" in methods else None)
+        self._process: Any = None
 
-    def submit(self, policy: Any, normalizer: RunningObservationNormalizer | None, update: int) -> None:
+    def submit(
+        self, policy: Any, normalizer: RunningObservationNormalizer | None, update: int, *, wait: bool = False
+    ) -> None:
+        """Record this policy, unless an earlier one is still driving and ``wait`` is false."""
+
+        if self._process is not None and self._process.is_alive() and not wait:
+            return
+        self.close()
         snapshot = deepcopy(policy).to("cpu")
         snapshot.eval()
-        normalizer_snapshot = None if normalizer is None else RunningObservationNormalizer.from_state_dict(normalizer.state_dict())
-        item = (snapshot, normalizer_snapshot, int(update))
+        self._process = self._context.Process(target=self._run, args=(snapshot, normalizer, int(update)), daemon=True)
         try:
-            self._queue.put_nowait(item)
-        except queue.Full:
-            try:
-                self._queue.get_nowait()
-                self._queue.task_done()
-            except queue.Empty:
-                pass
-            self._queue.put_nowait(item)
+            self._process.start()
+        except Exception as exc:  # Replay capture is diagnostic; training continues.
+            self._process = None
+            self._write_status({"state": "error", "error": str(exc)})
 
     def close(self) -> None:
-        self._queue.join()
-        self._queue.put(None)
-        self._thread.join()
+        if self._process is not None:
+            self._process.join()
+            self._process = None
 
-    def _run(self) -> None:
-        while True:
-            item = self._queue.get()
-            try:
-                if item is None:
-                    return
-                self._evaluate(*item)
-            except Exception as exc:  # Replay capture is diagnostic; training continues.
-                self._write_status({"state": "error", "error": str(exc)})
-            finally:
-                self._queue.task_done()
+    def _run(self, policy: Any, normalizer: Any, update: int) -> None:
+        # The trainer decides when to stop, so its signal handlers must not run here.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        # PyTorch's thread pool does not survive a fork; using it here would wait forever.
+        torch.set_num_threads(1)
+        if hasattr(os, "nice"):
+            os.nice(10)
+        try:
+            self._evaluate(policy, normalizer, update)
+        except Exception as exc:
+            self._write_status({"state": "error", "error": str(exc)})
+
+    def _best_rank(self) -> tuple[float, ...] | None:
+        try:
+            old = json.loads(self.summary_path.read_text(encoding="utf-8"))
+            if old.get("track_id") == self.track.track_id and self.path.is_file():
+                return tuple(float(value) for value in old["rank"])
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+        return None
 
     def _evaluate(self, policy: Any, normalizer: Any, update: int) -> None:
         env = VectorizedRacingEnv(self.track, self.config, reward=None, n_envs=1)
@@ -91,16 +99,15 @@ class BestTrainingReplay:
                 float(result.status == "finished"), float(result.final_distance_m),
                 float(-result.off_track_steps), float(-(result.lap_time_s or 0.0)),
             )
-            with self._lock:
-                if self._best_rank is None or rank > self._best_rank:
-                    os.replace(candidate, self.path)
-                    self._best_rank = rank
-                    self._write_status({
-                        "state": "ready", "update": update, "track_id": result.track_id,
-                        "status": result.status, "final_distance_m": result.final_distance_m,
-                        "lap_time_s": result.lap_time_s, "off_track_steps": result.off_track_steps,
-                        "rank": list(rank), "replay": str(self.path),
-                    })
+            best = self._best_rank()
+            if best is None or rank > best:
+                os.replace(candidate, self.path)
+                self._write_status({
+                    "state": "ready", "update": update, "track_id": result.track_id,
+                    "status": result.status, "final_distance_m": result.final_distance_m,
+                    "lap_time_s": result.lap_time_s, "off_track_steps": result.off_track_steps,
+                    "rank": list(rank), "replay": str(self.path),
+                })
         finally:
             candidate.unlink(missing_ok=True)
 

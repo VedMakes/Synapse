@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 from pathlib import Path
+import sys
 from types import ModuleType
 from typing import Any
 
@@ -32,7 +33,13 @@ def load_model_module(path: str | Path) -> ModuleType:
     if spec is None or spec.loader is None:
         raise ValueError(f"could not import model file: {source}")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # Registered so that networks it builds can be sent to other processes.
+    sys.modules[module_name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        del sys.modules[module_name]
+        raise
     return module
 
 

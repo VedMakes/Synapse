@@ -7,12 +7,10 @@ import unittest
 
 import numpy as np
 
-from racing_event.budget import RunBudget, StepLimitExceeded
-from racing_event.budgeted_env import BudgetedEnv
 from racing_event.config import EpisodeConfig, SimulationConfig
 from racing_event.observation import RunningObservationNormalizer, TrainingContract
 from racing_event.ppo import FixedMLPActorCritic, PPOTrainer
-from racing_event.rollout import PPOHyperparameters, RolloutCollector
+from racing_event.rollout import MAX_BATCH_STEPS, PPOHyperparameters, RolloutCollector
 from racing_event.track import TrackGeometry
 from racing_event.vector_env import VectorizedRacingEnv
 
@@ -30,9 +28,6 @@ class ZeroPolicy:
 class RolloutCollectorTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
-        self.budget_path = Path(self.temp_dir.name) / "budget.json"
-        self.budget = RunBudget.create(self.budget_path, max_runs=1, max_steps_per_run=8)
-        self.run_id = self.budget.start_run()
 
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
@@ -43,25 +38,18 @@ class RolloutCollectorTests(unittest.TestCase):
         return RolloutCollector(
             env,
             ZeroPolicy(),
-            self.budget,
-            self.run_id,
             normalizer=normalizer,
             seed=7,
         )
 
-    def test_exact_transition_budget_and_partial_final_batch(self) -> None:
+    def test_exact_transition_count_and_partial_final_batch(self) -> None:
         collector = self.make_collector()
         result = collector.collect(5)
         self.assertEqual(result.batch.transitions, 5)
         self.assertEqual(result.batch.active_mask.tolist(), [[True, True, True], [True, True, False]])
         self.assertEqual(result.batch.observations.shape, (2, 3, collector.observation_size))
         self.assertEqual(result.batch.next_observations.shape, result.batch.observations.shape)
-        self.assertEqual(self.budget.status(self.run_id)["used_steps"], 5)
         self.assertEqual(result.metrics["env_steps"], 5)
-
-        with self.assertRaises(StepLimitExceeded):
-            collector.collect(4)
-        self.assertEqual(self.budget.status(self.run_id)["used_steps"], 5)
 
     def test_normalizer_updates_in_training_and_contract_can_be_saved_frozen(self) -> None:
         collector = self.make_collector(n_envs=2)
@@ -91,16 +79,15 @@ class RolloutCollectorTests(unittest.TestCase):
         self.assertEqual(second.metrics["episodes"], 2)
         self.assertTrue(np.all(collector.env.done))
 
-    def test_invalid_policy_output_is_rejected_before_budget_reservation(self) -> None:
+    def test_invalid_policy_output_is_rejected(self) -> None:
         env = VectorizedRacingEnv(TRACK, CONFIG, n_envs=2)
 
         def bad_policy(_: np.ndarray) -> np.ndarray:
             return np.asarray([[np.nan, 0.0], [0.0, 0.0]])
 
-        collector = RolloutCollector(env, bad_policy, self.budget, self.run_id, seed=1)
+        collector = RolloutCollector(env, bad_policy, seed=1)
         with self.assertRaises(ValueError):
             collector.collect(1)
-        self.assertEqual(self.budget.status(self.run_id)["used_steps"], 0)
 
     def test_participant_reward_runs_outside_environment(self) -> None:
         env = VectorizedRacingEnv(TRACK, CONFIG, reward=None, n_envs=2)
@@ -115,8 +102,6 @@ class RolloutCollectorTests(unittest.TestCase):
         collector = RolloutCollector(
             env,
             ZeroPolicy(),
-            self.budget,
-            self.run_id,
             reward_function=participant_reward,
             seed=7,
         )
@@ -142,8 +127,6 @@ class RolloutCollectorTests(unittest.TestCase):
         collector = RolloutCollector(
             env,
             policy,
-            self.budget,
-            self.run_id,
             reward_function=participant_reward,
             seed=7,
         )
@@ -159,7 +142,7 @@ class RolloutCollectorTests(unittest.TestCase):
         def saturating_policy(observations: np.ndarray) -> np.ndarray:
             return np.full((observations.shape[0], 2), 5.0, dtype=np.float64)
 
-        collector = RolloutCollector(env, saturating_policy, self.budget, self.run_id, seed=3)
+        collector = RolloutCollector(env, saturating_policy, seed=3)
         rollout = collector.collect(4)
         active = rollout.batch.active_mask
         np.testing.assert_array_equal(rollout.batch.actions[active], np.ones((4, 2)))
@@ -168,7 +151,7 @@ class RolloutCollectorTests(unittest.TestCase):
         metrics = PPOTrainer(policy, PPOHyperparameters(update_epochs=1)).update(rollout.batch)
         self.assertEqual(metrics.transitions, 4)
 
-    def test_reward_failure_consumes_transition_and_blocks_stale_retry(self) -> None:
+    def test_reward_failure_blocks_stale_retry(self) -> None:
         env = VectorizedRacingEnv(TRACK, CONFIG, reward=None, n_envs=1)
 
         def participant_reward(observation, action, signals, terminated, truncated):
@@ -178,35 +161,20 @@ class RolloutCollectorTests(unittest.TestCase):
         collector = RolloutCollector(
             env,
             ZeroPolicy(),
-            self.budget,
-            self.run_id,
             reward_function=participant_reward,
             seed=7,
         )
         with self.assertRaises(ValueError):
             collector.collect(1)
-        self.assertEqual(self.budget.status(self.run_id)["used_steps"], 1)
         with self.assertRaisesRegex(RuntimeError, "cannot be reused"):
             collector.collect(1)
 
     def test_collector_rejects_unbounded_batch_request(self) -> None:
         collector = self.make_collector()
         with self.assertRaisesRegex(ValueError, "max_batch_steps"):
-            collector.collect(8_193)
-        self.assertEqual(self.budget.status(self.run_id)["used_steps"], 0)
+            collector.collect(MAX_BATCH_STEPS + 1)
 
-    def test_budget_managed_env_must_own_the_collector_ledger(self) -> None:
-        env = BudgetedEnv(VectorizedRacingEnv(TRACK, CONFIG, n_envs=2), self.budget, self.run_id)
-        other = RunBudget.create(Path(self.temp_dir.name) / "other-budget.json", max_runs=1, max_steps_per_run=8)
-        other_run = other.start_run()
-        with self.assertRaisesRegex(ValueError, "ledger owned by the budget-managed environment"):
-            RolloutCollector(env, ZeroPolicy(), other, other_run)
-        collector = RolloutCollector(env, ZeroPolicy(), self.budget, self.run_id, seed=7)
-        result = collector.collect(2)
-        self.assertEqual(result.batch.transitions, 2)
-        self.assertEqual(self.budget.status(self.run_id)["used_steps"], 2)
-
-    def test_crash_reset_is_random_new_episode_and_budget_keeps_counting(self) -> None:
+    def test_crash_reset_is_random_new_episode(self) -> None:
         class CrashProbe(VectorizedRacingEnv):
             def __init__(self):
                 super().__init__(TRACK, CONFIG, n_envs=1)
@@ -226,13 +194,12 @@ class RolloutCollectorTests(unittest.TestCase):
             env.state.x[0], env.state.y[0] = barrier
             return np.zeros((1, 2))
 
-        collector = RolloutCollector(env, barrier_impact, self.budget, self.run_id, seed=17)
+        collector = RolloutCollector(env, barrier_impact, seed=17)
         result = collector.collect(2)
         self.assertEqual(len(env.spawns), 2)
         self.assertNotEqual(env.spawns[0], env.spawns[1])
         self.assertTrue(np.all(result.batch.terminated))
         np.testing.assert_array_equal(result.batch.signals["crash"], [[1.0], [1.0]])
-        self.assertEqual(self.budget.status(self.run_id)["used_steps"], 2)
         # The next episode starts with a new distance target, not free progress
         # from the old spawn; no reset itself is stored as a PPO transition.
         self.assertEqual(result.batch.transitions, 2)
@@ -251,7 +218,7 @@ class RolloutCollectorTests(unittest.TestCase):
                 return super().reset(*args, **kwargs)
 
         env = RunoffProbe()
-        collector = RolloutCollector(env, ZeroPolicy(), self.budget, self.run_id, seed=17)
+        collector = RolloutCollector(env, ZeroPolicy(), seed=17)
         result = collector.collect(2)
         self.assertEqual(env.reset_count, 1)
         self.assertFalse(np.any(result.batch.terminated))

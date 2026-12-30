@@ -9,13 +9,9 @@ from unittest.mock import patch
 
 import numpy as np
 
-from racing_event.budget import RunBudget
-from racing_event.budgeted_env import BudgetedEnv
 from racing_event.participant_model import build_policy_from_model
 from racing_event.observation import TrainingContract
-from racing_event.rollout import RolloutCollector
 from racing_event.reward import RewardConfig, SIGNAL_NAMES
-from racing_event.vector_env import VectorizedRacingEnv
 from tests.test_model_artifact import CONFIG, TRACK
 from tools.run_reference_baseline import run
 from tools.build_reference_tracks import REFERENCE_TRACKS
@@ -108,19 +104,6 @@ class BringYourOwnArchitectureTests(unittest.TestCase):
                 with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
                     evaluate_both(source, config, tracks, repeats)
 
-    def test_budgeted_env_and_collector_charge_each_lane_once(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            budget = RunBudget.create(Path(directory) / "budget.json", max_runs=1, max_steps_per_run=8)
-            run_id = budget.start_run()
-            raw = VectorizedRacingEnv(TRACK, CONFIG, reward=None, n_envs=2)
-            env = BudgetedEnv(raw, budget, run_id)
-            collector = RolloutCollector(
-                env, lambda observations: np.zeros((2, 2), dtype=np.float64), budget, run_id, seed=17,
-            )
-            result = collector.collect(3)
-            self.assertEqual(result.batch.transitions, 3)
-            self.assertEqual(budget.status(run_id)["used_steps"], 3)
-
     def test_sdk_save_accepts_the_output_directory_created_by_make_env(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -140,7 +123,6 @@ class BringYourOwnArchitectureTests(unittest.TestCase):
             with patch("racing_event.onnx_export.export_torch_policy", side_effect=fake_export):
                 submission = synapse.save(policy, args.output_dir, args)
             self.assertEqual(submission, output / "submission")
-            self.assertTrue((output / "budget.json").is_file())
             self.assertTrue((output / "training_report.md").is_file())
 
 

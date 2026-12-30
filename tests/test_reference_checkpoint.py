@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -14,7 +15,6 @@ import numpy as np
 import torch
 
 from racing_event import reference_checkpoint as checkpoint
-from racing_event.budget import RunBudget
 from tools import run_reference_baseline as runner
 
 
@@ -88,45 +88,44 @@ class ReferenceCheckpointTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
             self.assert_same_boundary(fresh, split)
             snapshot = checkpoint.read_json(current_directory(split) / "collector.json")
-            env_arrays = checkpoint._unpack(snapshot)["arrays"]
+            env_arrays = checkpoint._unpack(snapshot)["environments"][0]["arrays"]
             self.assertTrue(np.any(env_arrays["_done"]))
             self.assertTrue(np.all(env_arrays["steps"] <= 2))
             self.assertEqual(checkpoint.read_json(current_directory(split) / "training_state.json")["updates"], 3)
 
-    def test_budget_extension_resumes_same_checkpoint_and_optimizer(self) -> None:
+    def test_a_higher_step_total_continues_a_finished_run(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / "extended"
-            args = arguments(output, budget_steps=12, steps=12)
-            first = runner.run(args)
-            self.assertEqual(first["budget_used"], 12)
-            RunBudget.open(output / "budget.json").extend_run(first["run_id"], 12)
+            self.assertEqual(runner.run(arguments(output, budget_steps=12, steps=12))["budget_used"], 12)
             continued = runner.run(arguments(output, budget_steps=24, steps=12))
-            self.assertEqual(continued["budget_used"], 24)
-            self.assertEqual(continued["updates"], 4)
-            self.assertEqual(continued["run_id"], first["run_id"])
+            self.assertEqual((continued["budget_used"], continued["updates"]), (24, 4))
 
-    def test_live_budget_extension_adds_steps_to_the_current_invocation(self) -> None:
+    def test_stopping_saves_the_last_update_and_continues_exactly(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            output = Path(temporary) / "live-extended"
-            args = arguments(output, budget_steps=12, steps=12)
-            collect = runner.RolloutCollector.collect
-            extended = False
+            output, fresh = Path(temporary) / "stopped", Path(temporary) / "fresh"
+            stop = threading.Event()
+            update = runner.PPOTrainer.update
 
-            def collect_then_extend(collector, steps):
-                nonlocal extended
-                batch = collect(collector, steps)
-                if not extended:
-                    state = RunBudget.open(output / "budget.json").status()
-                    RunBudget.open(output / "budget.json").extend_run(state["runs"][0]["run_id"], 12)
-                    extended = True
-                return batch
+            def update_then_stop(trainer, batch, **options):
+                stop.set()
+                return update(trainer, batch, **options)
 
-            with patch.object(runner.RolloutCollector, "collect", collect_then_extend):
-                state = runner.run(args)
-            self.assertEqual(state["budget_used"], 24)
-            self.assertEqual(state["budget_steps"], 24)
+            with patch.object(runner.PPOTrainer, "update", update_then_stop):
+                stopped = runner.run(arguments(output, steps=24), stop)
+            self.assertEqual((stopped["budget_used"], stopped["updates"]), (6, 1))
+            runner.run(arguments(output, steps=18))
+            runner.run(arguments(fresh, steps=24))
+            self.assert_same_boundary(fresh, output)
 
-    def test_interruption_before_pointer_keeps_previous_generation_and_budget(self) -> None:
+    def test_several_processes_continue_exactly(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            output, fresh = Path(temporary) / "split", Path(temporary) / "fresh"
+            for steps in (6, 18):
+                runner.run(arguments(output, steps=steps, workers=2))
+            runner.run(arguments(fresh, steps=24, workers=2))
+            self.assert_same_boundary(fresh, output)
+
+    def test_interruption_before_pointer_keeps_previous_generation(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / "run"
             args = arguments(output)
@@ -147,11 +146,7 @@ class ReferenceCheckpointTests(unittest.TestCase):
             self.assertEqual((output / checkpoint.POINTER).read_bytes(), old_pointer)
             self.assertEqual((output / "policy.pt").read_bytes(), old_weights)
             self.assertEqual(checkpoint.read_json(current_directory(output) / "training_state.json")["updates"], 0)
-            budget_bytes = (output / "budget.json").read_bytes()
-            with self.assertRaisesRegex(ValueError, "spent steps retained"):
-                runner.run(args)
-            self.assertEqual((output / "budget.json").read_bytes(), budget_bytes)
-            self.assertEqual(RunBudget.open(output / "budget.json").status()["runs"][0]["used_steps"], 6)
+            self.assertEqual(runner.run(args)["updates"], 1)
 
     def test_interruption_after_pointer_repairs_mirrors_and_resumes_exactly(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -176,22 +171,20 @@ class ReferenceCheckpointTests(unittest.TestCase):
             self.assertEqual((output / "policy.pt").resolve().parent, current_directory(output))
             self.assertEqual(committed_hashes, {name: checkpoint.sha256(committed / name) for name in checkpoint.FILES})
 
-    def test_failed_optimizer_update_never_refunds_spent_budget(self) -> None:
+    def test_failed_optimizer_update_is_not_saved(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / "run"
             original = runner.PPOTrainer.update
 
-            def failed_update(trainer, batch):
-                original(trainer, batch)
+            def failed_update(trainer, batch, **options):
+                original(trainer, batch, **options)
                 raise RuntimeError("optimizer interrupted after mutation")
 
             with patch.object(runner.PPOTrainer, "update", failed_update):
                 with self.assertRaisesRegex(RuntimeError, "after mutation"):
                     runner.run(arguments(output))
-            self.assertEqual(RunBudget.open(output / "budget.json").status()["runs"][0]["used_steps"], 6)
             self.assertEqual(checkpoint.read_json(current_directory(output) / "training_state.json")["updates"], 0)
-            with self.assertRaisesRegex(ValueError, "exact recovery refused"):
-                runner.run(arguments(output))
+            self.assertEqual(runner.run(arguments(output))["updates"], 1)
 
     def test_same_output_writer_rejected_in_another_process(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -200,7 +193,7 @@ class ReferenceCheckpointTests(unittest.TestCase):
                 result = self.cli(arguments(output))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("another reference writer", result.stderr)
-                self.assertFalse((output / "budget.json").exists())
+                self.assertFalse((output / checkpoint.POINTER).exists())
             runner.run(arguments(output))
 
     def test_corrupt_generation_and_invalid_pointer_fail_closed_without_fallback(self) -> None:
@@ -209,7 +202,6 @@ class ReferenceCheckpointTests(unittest.TestCase):
                 output = Path(temporary) / "run"
                 runner.run(arguments(output))
                 directory = current_directory(output)
-                budget_bytes = (output / "budget.json").read_bytes()
                 if mode == "missing":
                     (directory / "local_state.pt").unlink()
                 elif mode == "corrupt":
@@ -220,17 +212,16 @@ class ReferenceCheckpointTests(unittest.TestCase):
                     checkpoint.atomic_json(output / checkpoint.POINTER, {"version": 1, "generation": "../escape", "manifest_sha256": "0" * 64})
                 with self.assertRaisesRegex(ValueError, "generation|manifest"):
                     runner.run(arguments(output))
-                self.assertEqual((output / "budget.json").read_bytes(), budget_bytes)
 
-    def test_seed_or_hyperparameter_mismatch_does_not_charge_budget(self) -> None:
+    def test_seed_or_hyperparameter_mismatch_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / "run"
             runner.run(arguments(output))
-            before = (output / "budget.json").read_bytes()
+            before = (output / checkpoint.POINTER).read_bytes()
             for overrides in ({"seed": 18}, {"update_epochs": 1}, {"n_envs": 1}):
                 with self.subTest(overrides=overrides), self.assertRaisesRegex(ValueError, "identity"):
                     runner.run(arguments(output, **overrides))
-            self.assertEqual((output / "budget.json").read_bytes(), before)
+            self.assertEqual((output / checkpoint.POINTER).read_bytes(), before)
 
     def test_resume_with_or_without_explicit_hparams_keeps_identity(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -279,10 +270,8 @@ class ReferenceCheckpointTests(unittest.TestCase):
             pointer = checkpoint.read_json(output / checkpoint.POINTER)
             pointer["manifest_sha256"] = checkpoint.sha256(current / "manifest.json")
             checkpoint.atomic_json(output / checkpoint.POINTER, pointer)
-            budget_bytes = (output / "budget.json").read_bytes()
             with self.assertRaisesRegex(ValueError, "optimizer step count"):
                 runner.run(arguments(output))
-            self.assertEqual((output / "budget.json").read_bytes(), budget_bytes)
 
     def test_local_torch_restore_rejects_pickle_objects_with_weights_only(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -299,7 +288,7 @@ class ReferenceCheckpointTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "legacy/non-exact.*--warm-start"):
                 runner.run(arguments(output))
             self.assertEqual((output / "policy.pt").read_bytes(), b"legacy")
-            self.assertFalse((output / "budget.json").exists())
+            self.assertFalse((output / checkpoint.POINTER).exists())
 
 
 if __name__ == "__main__":

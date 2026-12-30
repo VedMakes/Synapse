@@ -1,15 +1,15 @@
 {
   "schema_version": 1,
   "weights": {
-    "progress": 12.0,
-    "speed": 0.5,
-    "curvature_matched_speed": 0.25,
-    "off_track": -1.5,
-    "crash": -10.0,
-    "stuck": -8.0,
-    "lap_complete": 20.0,
-    "checkpoint": 1.0,
-    "time": -0.15,
-    "steer_smoothness": -0.05
+    "progress": 100.0,
+    "speed": 0.0,
+    "curvature_matched_speed": 0.0,
+    "off_track": -0.3,
+    "crash": -2.0,
+    "stuck": -2.0,
+    "lap_complete": 10.0,
+    "checkpoint": 0.0,
+    "time": 0.0,
+    "steer_smoothness": -0.02
   }
 }

@@ -116,7 +116,6 @@ class RolloutMetricsTests(unittest.TestCase):
         self.assertEqual(snapshot["mean_episode_return"], 5.0)
         self.assertAlmostEqual(snapshot["mean_abs_action_delta"], 3.2 / 6.0)
         self.assertEqual(metrics._episode_returns[0], 7.0)
-        self.assertEqual(metrics._episode_lengths[0], 1)
 
     def test_masked_lanes_do_not_count_or_reset(self) -> None:
         metrics = RolloutMetrics(2, 0.1, {})
@@ -157,7 +156,6 @@ class RolloutMetricsTests(unittest.TestCase):
         self.assertEqual(snapshot["positive_off_track_progress_m"], 106.0)
         self.assertEqual(set(snapshot["per_track"]), {"used", "ignored"})
         self.assertEqual(metrics._episode_returns[1], 0.0)
-        self.assertEqual(metrics._episode_lengths[1], 0)
 
         metrics.update(
             rewards=np.asarray([3.0, 7.0]),

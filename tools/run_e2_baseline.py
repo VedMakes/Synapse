@@ -9,11 +9,9 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-import tempfile
 
 import torch
 
-from racing_event.budget import RunBudget
 from racing_event.config import SimulationConfig
 from racing_event.observation import RunningObservationNormalizer
 from racing_event.ppo import FixedMLPActorCritic, PPOTrainer
@@ -62,56 +60,47 @@ def run(args: argparse.Namespace) -> str:
     transitions_per_update = args.rollout_length * args.n_envs
 
     rows: list[dict[str, float | int | None]] = []
-    with tempfile.TemporaryDirectory(prefix="racing-e2-") as directory:
-        budget = RunBudget.create(
-            Path(directory) / "budget.json",
-            max_runs=1,
-            max_steps_per_run=args.updates * transitions_per_update,
+    normalizer = RunningObservationNormalizer(env.observation_size)
+    collector = RolloutCollector(
+        env,
+        policy.as_policy(),
+        normalizer=normalizer,
+        seed=args.seed,
+    )
+    for update in range(1, args.updates + 1):
+        rollout = collector.collect(transitions_per_update)
+        ppo_metrics = trainer.update(rollout.batch)
+        rows.append(
+            {
+                "update": update,
+                "steps": update * transitions_per_update,
+                "lap_completion_rate": rollout.metrics["lap_completion_rate"],
+                "mean_speed_mps": rollout.metrics["mean_speed_mps"],
+                "crash_rate": rollout.metrics["crash_rate"],
+                "off_track_rate": rollout.metrics["off_track_rate"],
+                "mean_episode_return": rollout.metrics["mean_episode_return"],
+                "policy_loss": ppo_metrics.policy_loss,
+                "value_loss": ppo_metrics.value_loss,
+                "approx_kl": ppo_metrics.approx_kl,
+                "clip_fraction": ppo_metrics.clip_fraction,
+                "explained_variance": ppo_metrics.explained_variance,
+                "environment_steps_per_second": rollout.metrics["env_steps_per_second"],
+                "update_steps_per_second": ppo_metrics.update_transitions_per_second,
+            }
         )
-        run_id = budget.start_run()
-        normalizer = RunningObservationNormalizer(env.observation_size)
-        collector = RolloutCollector(
-            env,
-            policy.as_policy(),
-            budget,
-            run_id,
-            normalizer=normalizer,
-            seed=args.seed,
-        )
-        for update in range(1, args.updates + 1):
-            rollout = collector.collect(transitions_per_update)
-            ppo_metrics = trainer.update(rollout.batch)
-            rows.append(
-                {
-                    "update": update,
-                    "steps": update * transitions_per_update,
-                    "lap_completion_rate": rollout.metrics["lap_completion_rate"],
-                    "mean_speed_mps": rollout.metrics["mean_speed_mps"],
-                    "crash_rate": rollout.metrics["crash_rate"],
-                    "off_track_rate": rollout.metrics["off_track_rate"],
-                    "mean_episode_return": rollout.metrics["mean_episode_return"],
-                    "policy_loss": ppo_metrics.policy_loss,
-                    "value_loss": ppo_metrics.value_loss,
-                    "approx_kl": ppo_metrics.approx_kl,
-                    "clip_fraction": ppo_metrics.clip_fraction,
-                    "explained_variance": ppo_metrics.explained_variance,
-                    "environment_steps_per_second": rollout.metrics["env_steps_per_second"],
-                    "update_steps_per_second": ppo_metrics.update_transitions_per_second,
-                }
-            )
 
-        if args.artifact_dir is not None:
-            args.artifact_dir.mkdir(parents=True, exist_ok=True)
-            normalizer.freeze()
-            policy.save_artifact(
-                args.artifact_dir / "policy.pt",
-                args.artifact_dir / "policy.json",
-                hyperparameters=hyperparameters,
-            )
-            env.training_contract.save(
-                args.artifact_dir / "training_contract.json",
-                normalizer=normalizer,
-            )
+    if args.artifact_dir is not None:
+        args.artifact_dir.mkdir(parents=True, exist_ok=True)
+        normalizer.freeze()
+        policy.save_artifact(
+            args.artifact_dir / "policy.pt",
+            args.artifact_dir / "policy.json",
+            hyperparameters=hyperparameters,
+        )
+        env.training_contract.save(
+            args.artifact_dir / "training_contract.json",
+            normalizer=normalizer,
+        )
 
     lines = [
         "# E2 baseline convergence",

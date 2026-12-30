@@ -15,10 +15,14 @@ from __future__ import annotations
 import argparse
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import random
 import shutil
+import signal
 import sys
+import threading
+import time
 from typing import Any
 
 if __package__ in (None, ""):
@@ -27,23 +31,25 @@ if __package__ in (None, ""):
 import numpy as np
 import torch
 
-from racing_event.budget import RunBudget, RunBudgetError
 from racing_event.config import SimulationConfig
 from racing_event.evaluation import evaluate_policy, validate_evaluation_contract
 from racing_event.observation import RunningObservationNormalizer, TrainingContract
 from racing_event.ppo import FixedMLPActorCritic, PPOTrainer
+from racing_event.parallel_env import ParallelRacingEnv
 from racing_event.participant_model import build_policy_from_model, load_policy_state, sha256_file
 from racing_event import reference_checkpoint as checkpoint
 from racing_event.reward import RewardConfig
-from racing_event.rollout import PPOHyperparameters, RolloutCollector
+from racing_event.rollout import MAX_BATCH_STEPS, PPOHyperparameters, RolloutCollector
 from racing_event.track import TrackGeometry
-from racing_event.training_replay import BestTrainingReplay
 from racing_event.vector_env import VectorizedRacingEnv
+from racing_event.training_replay import BestTrainingReplay
+from tools import train_scripted_imitation as imitation
 
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_TRACK_DIR = ROOT / "tracks" / "train"
 DEFAULT_CONFIG = ROOT / "config" / "simulation.json"
+SAVE_INTERVAL_S = 20.0
 DEFAULT_REWARD = ROOT / "examples" / "baseline_reward.json"
 SELECTION_RULE = (
     "reference-only public-development selection v1; not event scoring: "
@@ -68,24 +74,31 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--tracks", type=Path, nargs="+", default=None)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--output-dir", type=Path, default=Path("participant_run"))
-    parser.add_argument("--budget-steps", type=int, default=1_000_000)
+    parser.add_argument("--budget-steps", type=int, default=1_000_000, help="total training transitions for this run; raise it to continue a finished run")
     parser.add_argument("--steps", type=int, default=1_000_000, help="maximum training transitions in this invocation")
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu", help="PPO training processor")
-    parser.add_argument("--n-envs", type=int, default=4)
-    parser.add_argument("--rollout-length", type=int, default=64)
+    parser.add_argument("--n-envs", type=int, default=256)
+    parser.add_argument("--workers", type=int, default=0, help="simulation processes; 0 chooses from the car and processor counts")
+    parser.add_argument("--rollout-length", type=int, default=32)
     parser.add_argument("--seed", type=int, default=17)
     parser.add_argument("--warm-start", type=Path, help="imitation/reference artifact directory; new optimizer, NOT exact source resume")
+    parser.add_argument("--teacher-rounds", type=int, default=0, help="let a new run first copy the scripted teacher for this many rounds")
     parser.add_argument("--init-from", type=Path, help="fork a run/artifact with a fresh optimizer and current reward")
     parser.add_argument("--model", type=Path, help="participant model.py exposing build_actor(obs_size) and optional build_critic")
     parser.add_argument("--hparams", type=Path, help="JSON object overriding PPO hyperparameters")
     parser.add_argument("--fine-tune", action="store_true", help="bounded optional reference fine-tuning with public-track best selection")
     parser.add_argument("--max-updates", type=int, help="updates per invocation; fine-tuning default 4, maximum 32")
     parser.add_argument("--learning-rate", type=float, default=3.0e-4)
-    parser.add_argument("--update-epochs", type=int, default=10)
+    parser.add_argument("--update-epochs", type=int, default=6)
     parser.add_argument("--eval-every", type=int, default=None, help="optional fine-tuning evaluation cadence; 0 chooses automatically")
     parser.add_argument("--eval-max-steps", type=int, default=None, help="per-public-track validation cap for optional fine-tuning")
     parser.add_argument("--eval-track-dir", type=Path, default=DEFAULT_TRACK_DIR, help="public development tracks only (no private evaluator)")
     return parser.parse_args(argv)
+
+
+def simulation_workers(n_envs: int) -> int:
+    """Give each process enough cars to be worth it, and leave cores for everything else."""
+    return max(1, min(n_envs // 32, (os.cpu_count() or 1) // 2))
 
 
 def _load_hparams(path: Path | None) -> dict[str, Any]:
@@ -97,7 +110,7 @@ def _load_hparams(path: Path | None) -> dict[str, Any]:
         raise ValueError(f"cannot read hparams JSON: {path}") from exc
     if not isinstance(value, dict):
         raise ValueError("hparams must contain a JSON object")
-    allowed = {"rollout_length", "gamma", "gae_lambda", "clip_range", "update_epochs", "minibatch_size", "learning_rate", "entropy_coefficient", "value_loss_coefficient", "hidden_sizes", "max_grad_norm"}
+    allowed = {"rollout_length", "gamma", "gae_lambda", "clip_range", "update_epochs", "minibatch_size", "learning_rate", "entropy_coefficient", "value_loss_coefficient", "hidden_sizes", "max_grad_norm", "target_kl", "critic_warmup_updates"}
     unknown = set(value) - allowed
     if unknown:
         raise ValueError(f"hparams contains unknown fields: {sorted(unknown)}")
@@ -122,19 +135,6 @@ def _normalized_identity(identity: dict[str, Any]) -> dict[str, Any]:
     if legacy is not None and legacy != normalized.get("ppo"):
         normalized["hparams"] = legacy
     return normalized
-
-
-def _open_budget(path: Path, budget_steps: int) -> tuple[RunBudget, str]:
-    if budget_steps <= 0:
-        raise ValueError("--budget-steps must be positive")
-    if path.exists():
-        budget = RunBudget.open(path, max_runs=1, max_steps_per_run=budget_steps)
-        status = budget.status()
-        if status["runs"]:
-            return budget, status["runs"][0]["run_id"]
-    else:
-        budget = RunBudget.create(path, max_runs=1, max_steps_per_run=budget_steps)
-    return budget, budget.start_run()
 
 
 def load_warm_start(source: Path, env: VectorizedRacingEnv) -> tuple[Any, Any, dict[str, Any]]:
@@ -198,7 +198,7 @@ def select_candidate(previous: Any, candidate: dict[str, Any], generation: str,
         "best_manifest_sha256": None if improved else previous["best_manifest_sha256"],
         "best_report": candidate if improved else previous["best_report"],
         "best_artifact_directory": "best",
-        "evaluation_budget": "separate bounded diagnostics; no training RunBudget reservations",
+        "evaluation_budget": "separate bounded diagnostics; not counted as training steps",
     }
 
 
@@ -216,7 +216,7 @@ def _write_report(output: Path, state: dict[str, Any]) -> None:
     text = (
         "# Optional reference baseline\n\nParticipants own their models and training algorithms.\n\n"
         f"- Updates: {state['updates']}\n"
-        f"- Training budget: {state['budget_used']} / {state['budget_steps']}\n"
+        f"- Training steps: {state['budget_used']} / {state['budget_steps']}\n"
         f"- Resume: {state['resume_note']}\n"
         f"- Authoritative checkpoint: `{checkpoint.POINTER}`\n"
         "- Root policy files: latest committed dashboard mirrors, not necessarily best.\n"
@@ -261,11 +261,12 @@ def _public_validation_payload(selection: dict[str, Any] | None, dt: float) -> d
     }
 
 
-def run(args: argparse.Namespace) -> dict[str, Any]:
-    if args.steps <= 0 or args.n_envs <= 0 or args.rollout_length <= 0:
-        raise ValueError("--steps, --n-envs, and --rollout-length must be positive")
-    if args.n_envs * args.rollout_length > 8_192:
-        raise ValueError("n_envs * rollout_length must be at most 8192 for the bounded reference trainer")
+def run(args: argparse.Namespace, stop: threading.Event | None = None) -> dict[str, Any]:
+    """Train until the step target, or until ``stop`` is set; progress is saved either way."""
+    if args.steps <= 0 or args.budget_steps <= 0 or args.n_envs <= 0 or args.rollout_length <= 0:
+        raise ValueError("--steps, --budget-steps, --n-envs, and --rollout-length must be positive")
+    if args.n_envs * args.rollout_length > MAX_BATCH_STEPS:
+        raise ValueError(f"n_envs * rollout_length must be at most {MAX_BATCH_STEPS}")
     requested_device = getattr(args, "device", "cpu")
     if requested_device == "cuda":
         if torch.version.cuda is None:
@@ -284,10 +285,23 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("--device must be cpu or cuda")
     output = args.output_dir.resolve()
     with checkpoint.writer_lock(output):
-        return _run_locked(args, output)
+        return _run_locked(args, output, stop or threading.Event())
 
 
-def _run_locked(args: argparse.Namespace, output: Path) -> dict[str, Any]:
+def _learn_from_teacher(args: argparse.Namespace, output: Path, stop: threading.Event) -> Path:
+    """Teach a new driver to copy the scripted teacher, and return where it was saved."""
+
+    lesson = [
+        "--track-dir", str(args.track_dir), "--config", str(args.config), "--output-dir", str(output),
+        "--rounds", str(args.teacher_rounds), "--seed", str(args.seed),
+    ]
+    if getattr(args, "model", None) is not None:
+        lesson += ["--model", str(args.model)]
+    imitation.train(imitation.parse_args(lesson), stop)
+    return output
+
+
+def _run_locked(args: argparse.Namespace, output: Path, stop: threading.Event) -> dict[str, Any]:
     # The reference model has no need for a large CPU thread pool; fixing this
     # keeps its host-side simulator and data processing consistent on either device.
     torch.set_num_threads(1)
@@ -295,13 +309,19 @@ def _run_locked(args: argparse.Namespace, output: Path) -> dict[str, Any]:
     current = checkpoint.load_current(output)
     saved_manifest = None if current is None else current[1]
     saved_identity = None if current is None else saved_manifest["identity"]
+    saved_state = None if current is None else checkpoint.read_json(current[0] / "training_state.json")
     requested_warm_start = getattr(args, "warm_start", None) or getattr(args, "init_from", None)
+    teacher_rounds = getattr(args, "teacher_rounds", 0)
+    if current is None and requested_warm_start is None and teacher_rounds > 0:
+        requested_warm_start = args.init_from = _learn_from_teacher(args, output / "teacher", stop)
     model_path = getattr(args, "model", None)
     if model_path is None and saved_identity is not None and saved_identity.get("model", {}).get("model_sha256"):
         candidate = output / "model_source.py"
         if candidate.is_file():
             model_path = candidate
-    fine_tune = bool(getattr(args, "fine_tune", False) or requested_warm_start)
+    elif model_path is None and requested_warm_start is not None and (requested_warm_start / "model_source.py").is_file():
+        model_path = requested_warm_start / "model_source.py"
+    fine_tune = bool(getattr(args, "fine_tune", False))
     if saved_identity is not None and saved_identity["selection"] is not None:
         fine_tune = True  # Preserve legacy fine-tune checkpoint behavior.
     selection_enabled = fine_tune
@@ -313,16 +333,16 @@ def _run_locked(args: argparse.Namespace, output: Path) -> dict[str, Any]:
     hparams = _load_hparams(getattr(args, "hparams", None))
     hparams.setdefault("rollout_length", args.rollout_length)
     hparams.setdefault("learning_rate", getattr(args, "learning_rate", 3.0e-4))
-    hparams.setdefault("update_epochs", getattr(args, "update_epochs", 10))
-    hparams.setdefault("minibatch_size", 64)
+    hparams.setdefault("update_epochs", getattr(args, "update_epochs", 6))
+    hparams.setdefault("minibatch_size", 1024)
     hp = PPOHyperparameters(**hparams)
     if hp.update_epochs > 16 or hp.learning_rate > 0.01:
         raise ValueError("reference updates require at most 16 epochs and learning-rate <= 0.01")
     config = SimulationConfig.from_file(args.config)
     reward = RewardConfig.from_file(args.reward)
     tracks = tuple(TrackGeometry.from_file(path) for path in _resolve_tracks(args.track_dir, args.tracks))
-    env = VectorizedRacingEnv(tracks, config, reward, n_envs=args.n_envs)
-    env.rng = np.random.default_rng(args.seed)
+    workers = getattr(args, "workers", 0) or simulation_workers(args.n_envs)
+    env = ParallelRacingEnv(tracks, config, reward, n_envs=args.n_envs, workers=workers)
     contract = replace(
         env.training_contract, action_distribution="tanh_normal",
         reward_config_hash=reward.content_hash, reward_sha256=checkpoint.sha256(args.reward),
@@ -365,10 +385,8 @@ def _run_locked(args: argparse.Namespace, output: Path) -> dict[str, Any]:
             "rule": SELECTION_RULE, "every": eval_every, "max_steps": eval_max_steps,
             "tracks": [[track.track_id, track.content_hash] for track in evaluation_tracks],
         }
-        # Keep the saved validation cadence stable when a participant spends a
-        # new allocation to extend the same exact-resume checkpoint.
-        if (current is not None and saved_identity is not None
-                and args.budget_steps > int(saved_identity["budget_steps"])):
+        # Keep the saved validation cadence stable when a finished run is extended.
+        if saved_state is not None and args.budget_steps > saved_state["budget_steps"]:
             selection_settings = saved_identity["selection"]
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
@@ -376,8 +394,6 @@ def _run_locked(args: argparse.Namespace, output: Path) -> dict[str, Any]:
     warm_start = requested_warm_start
     origin = None if saved_identity is None else saved_identity["warm_start"]
     if warm_start is not None:
-        if model_path is not None and (warm_start / "model_source.py").is_file() and getattr(args, "model", None) is None:
-            model_path = warm_start / "model_source.py"
         if model_path is None:
             policy, normalizer, requested_origin = load_warm_start(warm_start, env)
         else:
@@ -421,25 +437,16 @@ def _run_locked(args: argparse.Namespace, output: Path) -> dict[str, Any]:
     identity = {
         "runtime": checkpoint.runtime_identity(str(device)), "contract": contract.to_dict(),
         "ppo": hp.to_dict(), "n_envs": args.n_envs, "seed": args.seed,
-        "budget_steps": args.budget_steps, "warm_start": origin,
+        "workers": workers, "warm_start": origin,
         "preprocessing": "running_reference_normalizer" if origin is None else origin["preprocessing"],
         "selection": selection_settings,
     }
     if model_identity is not None:
         identity["model"] = model_identity
-    extended_budget = bool(
-        current is not None and saved_identity is not None
-        and args.budget_steps > int(saved_identity["budget_steps"])
-    )
     if current is not None:
-        comparable_identity = dict(identity)
-        if extended_budget:
-            comparable_identity["budget_steps"] = saved_identity["budget_steps"]
-        if _normalized_identity(comparable_identity) != _normalized_identity(saved_identity):
-            raise ValueError("saved reference checkpoint identity does not match this invocation (config, tracks, seed, PPO, budget, preprocessing, selection or runtime)")
+        if _normalized_identity(identity) != _normalized_identity(saved_identity):
+            raise ValueError("saved reference checkpoint identity does not match this invocation (config, tracks, seed, PPO, preprocessing, selection or runtime)")
         directory, manifest = current
-        if not (output / "budget.json").exists():
-            raise ValueError("external budget missing; exact recovery refused")
         if model_path is None:
             policy, metadata = FixedMLPActorCritic.load_artifact(directory / "policy.pt", directory / "policy.json", expected_observation_size=env.observation_size)
         else:
@@ -456,54 +463,27 @@ def _run_locked(args: argparse.Namespace, output: Path) -> dict[str, Any]:
             raise ValueError("checkpoint preprocessing mismatch")
         if normalizer is not None and np.any(normalizer.m2 < 0):
             raise ValueError("invalid checkpoint normalizer variance")
-        state = checkpoint.read_json(directory / "training_state.json")
+        state = saved_state
         metrics = [json.loads(line) for line in (directory / "training_metrics.jsonl").read_text().splitlines()]
         selection = checkpoint.read_json(directory / "selection_report.json")
-        if not isinstance(state, dict) or not {"updates", "run_id", "budget_used", "budget_remaining", "budget_steps", "fine_tune"}.issubset(state):
+        if not isinstance(state, dict) or not {"updates", "budget_used", "budget_steps", "fine_tune"}.issubset(state):
             raise ValueError("incomplete checkpoint training state")
         if type(state["updates"]) is not int or state["updates"] < 0 or len(metrics) != state["updates"]:
             raise ValueError("checkpoint update/metrics mismatch")
-        if (type(state["budget_used"]) is not int or state["budget_used"] < 0
-                or state["budget_steps"] > args.budget_steps
-                or state["budget_remaining"] != state["budget_steps"] - state["budget_used"]
-                or (state["budget_steps"] != args.budget_steps and not extended_budget)
-                or state["fine_tune"] != fine_tune):
-            raise ValueError("checkpoint training state/budget mismatch")
-        budget = RunBudget.open(output / "budget.json", max_runs=1, max_steps_per_run=args.budget_steps)
-        runs = budget.status()["runs"]
-        if len(runs) != 1:
-            raise ValueError("external budget has no matching run; exact recovery refused")
-        run_id = runs[0]["run_id"]
-    else:
-        budget, run_id = _open_budget(output / "budget.json", args.budget_steps)
-    status = budget.status(run_id)
-    head = budget.status()["head_hash"]
-    if current is not None:
-        budget_extension_is_authorized = False
-        if extended_budget and head != manifest["budget_head"]:
-            records = checkpoint.read_json(output / "budget.json")["records"]
-            pointer = next((index for index, row in enumerate(records) if row.get("hash") == manifest["budget_head"]), None)
-            tail = [] if pointer is None else records[pointer + 1:]
-            budget_extension_is_authorized = (
-                pointer is not None and bool(tail)
-                and all(row.get("type") == "budget_extended" for row in tail)
-                and sum(row.get("steps", 0) for row in tail) == args.budget_steps - state["budget_steps"]
-            )
-        if (state["run_id"] != run_id or status["used_steps"] != state["budget_used"]
-                or (head != manifest["budget_head"] and not budget_extension_is_authorized)):
-            raise ValueError("external budget differs from committed boundary; spent steps retained, exact recovery refused (interrupted update)")
-    elif status["used_steps"]:
-        raise ValueError("external budget already spent without an authoritative checkpoint; exact recovery refused")
+        if type(state["budget_used"]) is not int or state["budget_used"] < 0 or state["fine_tune"] != fine_tune:
+            raise ValueError("checkpoint training state mismatch")
     policy.to(device)
     if device.type == "cuda":
         torch.cuda.manual_seed_all(args.seed)
     trainer = PPOTrainer(policy, hp)
-    collector = RolloutCollector(env, policy.as_policy(), budget, run_id, normalizer=normalizer, seed=args.seed)
+    collector = RolloutCollector(env, policy.as_policy(), normalizer=normalizer, seed=args.seed)
     if current is not None:
         checkpoint.restore_local_state(directory / "local_state.pt", trainer)
-        optimizer_steps = sum(int(row.get("optimizer_steps", hp.update_epochs)) for row in metrics)
+        steps = [int(row.get("optimizer_steps", hp.update_epochs)) for row in metrics]
+        # The critic learns in every update, the actor only after the critic's warm-up.
+        expected = {float(sum(steps)), float(sum(steps[hp.critic_warmup_updates:]))} - {0.0}
         values = trainer.optimizer.state_dict()["state"]
-        if bool(values) != bool(optimizer_steps) or any(float(item["step"]) != optimizer_steps for item in values.values()):
+        if {float(item["step"]) for item in values.values()} != expected:
             raise ValueError("optimizer step count does not match completed updates")
         checkpoint.restore_collector(collector, checkpoint.read_json(directory / "collector.json"))
         if selection_enabled != (selection is not None):
@@ -512,19 +492,22 @@ def _run_locked(args: argparse.Namespace, output: Path) -> dict[str, Any]:
         selection = _selection_with_best_hash(output, selection)
     else:
         state = {
-            "release_id": "synapse-local-reference-v1", "run_id": run_id,
-            "budget_steps": args.budget_steps, "budget_used": 0,
-            "budget_remaining": status["remaining_steps"], "updates": 0,
+            "release_id": "synapse-local-reference-v1", "budget_used": 0, "updates": 0,
             "track_ids": [track.track_id for track in tracks], "track_hashes": [track.content_hash for track in tracks],
             "config_hash": contract.config_hash, "reward_sha256": contract.reward_sha256,
             "reward_config_hash": reward.content_hash, "ray_angles_deg": list(config.sensors.ray_angles_deg),
             "observation_size": env.observation_size, "hidden_sizes": [64, 64],
             "n_envs": args.n_envs, "rollout_length": args.rollout_length, "seed": args.seed,
             "fine_tune": fine_tune, "preprocessing": identity["preprocessing"],
-            "resume_note": "exact completed-rollout CPU state via atomic generation pointer; external budget never rolled back",
+            "resume_note": "continues exactly from the last saved update",
             "warm_start": origin,
         }
         metrics, selection = [], None
+
+    def count_steps(used: int) -> None:
+        state.update(budget_used=used, budget_steps=args.budget_steps, budget_remaining=max(0, args.budget_steps - used))
+
+    count_steps(state["budget_used"])
 
     if model_path is not None:
         model_source = output / "model_source.py"
@@ -545,42 +528,28 @@ def _run_locked(args: argparse.Namespace, output: Path) -> dict[str, Any]:
         checkpoint.publish(
             output, generation, policy=policy, contract=contract, normalizer=normalizer,
             trainer=trainer, collector=collector, state=state, metrics=metrics,
-            selection=selection, identity=identity, budget_head=budget.status()["head_hash"],
+            selection=selection, identity=identity,
         )
         selection = _selection_with_best_hash(output, selection)
         _write_report(output, state)
 
-    if extended_budget:
-        state["budget_steps"] = args.budget_steps
-        state["budget_remaining"] = status["remaining_steps"]
-        save(evaluate=False)
-
     if current is None:
         save(evaluate=selection_enabled)
     print(f"training processor: {device}" + (f" ({torch.cuda.get_device_name(device)})" if device.type == "cuda" else ""), flush=True)
-    target = min(args.steps, status["remaining_steps"])
+    target = min(args.steps, state["budget_remaining"])
     invocation_updates = 0
     replay_worker = BestTrainingReplay(output, tracks[0], config)
-    replay_worker.submit(policy, normalizer, state["updates"])
+    saved_at = time.monotonic()
     try:
-        while target > 0 and invocation_updates < max_updates:
+        while target > 0 and invocation_updates < max_updates and not stop.is_set():
             batch_steps = min(args.n_envs * args.rollout_length, target)
             rollout = collector.collect(batch_steps)
-            ppo_metrics = trainer.update(rollout.batch)
-            replay_worker.submit(policy, normalizer, state["updates"] + 1)
-            status = budget.status(run_id)
-            live_budget = budget.status()
-            if live_budget["max_steps_per_run"] > state["budget_steps"]:
-                extension = live_budget["max_steps_per_run"] - state["budget_steps"]
-                target += extension
-                state["budget_steps"] = live_budget["max_steps_per_run"]
-                identity["budget_steps"] = live_budget["max_steps_per_run"]
-                args.budget_steps = live_budget["max_steps_per_run"]
+            ppo_metrics = trainer.update(rollout.batch, critic_only=state["updates"] < hp.critic_warmup_updates)
             state["updates"] += 1
-            state["budget_used"], state["budget_remaining"] = status["used_steps"], status["remaining_steps"]
+            count_steps(state["budget_used"] + batch_steps)
             metrics.append({
-                "update": state["updates"], "budget_used": status["used_steps"],
-                "budget_remaining": status["remaining_steps"],
+                "update": state["updates"], "budget_used": state["budget_used"],
+                "budget_remaining": state["budget_remaining"],
                 **{name: rollout.metrics[name] for name in ("mean_episode_return", "lap_completion_rate", "mean_speed_mps", "crash_rate", "off_track_rate")},
                 "mean_sector_coverage_during_update": rollout.metrics.get("mean_sector_coverage_during_update"),
                 "signal_contributions": rollout.metrics.get("signal_contributions", {}),
@@ -590,7 +559,13 @@ def _run_locked(args: argparse.Namespace, output: Path) -> dict[str, Any]:
             invocation_updates += 1
             target -= batch_steps
             evaluate = selection_enabled and state["updates"] % selection_settings["every"] == 0
-            save(evaluate=evaluate)
+            finished = target <= 0 or invocation_updates >= max_updates or stop.is_set()
+            if evaluate or finished or time.monotonic() - saved_at >= SAVE_INTERVAL_S:
+                save(evaluate=evaluate)
+                # A lap costs as much as many training steps, so record one per save.
+                if not stop.is_set():
+                    replay_worker.submit(policy, normalizer, state["updates"], wait=finished)
+                saved_at = time.monotonic()
             row = metrics[-1]
             def display(name: str) -> str:
                 value = row[name]
@@ -610,7 +585,9 @@ def _run_locked(args: argparse.Namespace, output: Path) -> dict[str, Any]:
                 sort_keys=True, separators=(",", ":"), allow_nan=False,
             ), flush=True)
     finally:
-        replay_worker.close()
+        if not stop.is_set():
+            replay_worker.close()
+        env.close()
     print(f"best training replay: {output / 'best_replay.json'}", flush=True)
     _write_report(output, state)
     return state
@@ -618,11 +595,14 @@ def _run_locked(args: argparse.Namespace, output: Path) -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> None:
     args = _parse_args(argv)
+    stop = threading.Event()
+    for name in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(name, lambda *_: stop.set())
     try:
-        state = run(args)
-    except (OSError, ValueError, FloatingPointError, RunBudgetError) as exc:
+        state = run(args, stop)
+    except (OSError, ValueError, FloatingPointError) as exc:
         raise SystemExit(f"reference baseline could not continue: {exc}") from exc
-    print(f"saved reference run in {args.output_dir}; budget remaining: {state['budget_remaining']}")
+    print(f"saved reference run in {args.output_dir}; steps remaining: {state['budget_remaining']}")
 
 
 if __name__ == "__main__":

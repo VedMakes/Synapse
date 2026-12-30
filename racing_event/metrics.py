@@ -36,61 +36,67 @@ class _Summary:
         self.action_delta_sum = 0.0
         self.signal_sums = {name: 0.0 for name in SIGNAL_NAMES}
 
-    def add_step(
+    def add_steps(
         self,
+        lanes: np.ndarray,
         *,
-        reward: float,
-        signals: Mapping[str, float],
-        speed: float,
-        off_track: bool,
-        crash: bool,
-        lap_complete: bool,
-        action_saturated: int,
-        action_delta: float,
-        boundary_excess_m: float,
-        off_track_progress_m: float,
-        sector_coverage_count: int | None,
+        rewards: np.ndarray,
+        signals: Mapping[str, np.ndarray],
+        speed: np.ndarray,
+        off_track: np.ndarray,
+        crash: np.ndarray,
+        lap_complete: np.ndarray,
+        action_saturated: np.ndarray,
+        action_delta: np.ndarray,
+        boundary_excess_m: np.ndarray,
+        off_track_progress_m: np.ndarray,
+        sector_coverage: np.ndarray | None,
     ) -> None:
-        self.env_steps += 1
-        self.reward_sum += reward
-        self.off_track_steps += int(off_track)
-        self.off_track_progress_m += off_track_progress_m
-        if sector_coverage_count is not None:
-            self.sector_coverage_step_sum += sector_coverage_count
-            self.sector_coverage_steps += 1
-        self.boundary_excess_m_sum += boundary_excess_m
-        self.boundary_excess_steps += int(boundary_excess_m > 0.0)
-        self.speed_sum += speed
-        self.action_saturation_components += action_saturated
-        self.action_components += 2
-        self.action_delta_sum += action_delta
-        self.crashes += int(crash)
-        self.lap_completions += int(lap_complete and not crash)
+        """Add one step of every lane selected by the ``lanes`` mask."""
+        count = int(np.count_nonzero(lanes))
+        self.env_steps += count
+        self.reward_sum += float(rewards[lanes].sum())
+        self.off_track_steps += int(off_track[lanes].sum())
+        self.off_track_progress_m += float(off_track_progress_m[lanes].sum())
+        if sector_coverage is not None:
+            self.sector_coverage_step_sum += int(sector_coverage[lanes].sum())
+            self.sector_coverage_steps += count
+        self.boundary_excess_m_sum += float(boundary_excess_m[lanes].sum())
+        self.boundary_excess_steps += int(np.count_nonzero(boundary_excess_m[lanes] > 0.0))
+        self.speed_sum += float(speed[lanes].sum())
+        self.action_saturation_components += int(action_saturated[lanes].sum())
+        self.action_components += 2 * count
+        self.action_delta_sum += float(action_delta[lanes].sum())
+        self.crashes += int(crash[lanes].sum())
+        self.lap_completions += int(np.count_nonzero(lap_complete[lanes] & ~crash[lanes]))
         for name in SIGNAL_NAMES:
-            self.signal_sums[name] += signals[name]
+            self.signal_sums[name] += float(signals[name][lanes].sum())
 
-    def add_episode(
+    def add_episodes(
         self,
+        lanes: np.ndarray,
         *,
-        episode_return: float,
-        terminated: bool,
-        truncated: bool,
-        sector_coverage_count: int | None,
+        returns: np.ndarray,
+        terminated: np.ndarray,
+        truncated: np.ndarray,
+        sector_coverage: np.ndarray | None,
     ) -> None:
-        self.episodes += 1
-        self.completed_return_sum += episode_return
-        self.terminated_episodes += int(terminated)
-        self.truncated_episodes += int(truncated)
-        if sector_coverage_count is not None:
-            self.sector_coverage_sum += sector_coverage_count
-            self.sector_coverage_episodes += 1
+        """Add the finished episode of every lane selected by the ``lanes`` mask."""
+        count = int(np.count_nonzero(lanes))
+        self.episodes += count
+        self.completed_return_sum += float(returns[lanes].sum())
+        self.terminated_episodes += int(terminated[lanes].sum())
+        self.truncated_episodes += int(truncated[lanes].sum())
+        if sector_coverage is not None:
+            self.sector_coverage_sum += int(sector_coverage[lanes].sum())
+            self.sector_coverage_episodes += count
 
 
 class RolloutMetrics:
     """Accumulate trainer-facing metrics from full vector-environment batches.
 
     The environment owns lane resets.  Consequently, a lane's unfinished
-    return, length, and previous applied action stay here between calls and
+    return and previous applied action stay here between calls and
     are cleared only after that lane reports ``terminated`` or ``truncated``.
     """
 
@@ -127,8 +133,6 @@ class RolloutMetrics:
         self._summary = _Summary()
         self._per_track: dict[str, _Summary] = {}
         self._episode_returns = np.zeros(self.n_envs, dtype=np.float64)
-        self._episode_lengths = np.zeros(self.n_envs, dtype=np.int64)
-        self._episode_sector_coverage_available = np.zeros(self.n_envs, dtype=bool)
         self._last_applied_actions = np.zeros((self.n_envs, 2), dtype=np.float64)
 
     @staticmethod
@@ -304,63 +308,42 @@ class RolloutMetrics:
         )
 
         applied_actions = np.clip(action_values, -1.0, 1.0)
-        active_indices = np.flatnonzero(active_values)
-        for index in active_indices:
-            lane = int(index)
-            track_summary = self._per_track.setdefault(track_ids[lane], _Summary())
-            previous_action = self._last_applied_actions[lane]
-            action_delta = float(np.abs(applied_actions[lane] - previous_action).sum())
-            action_saturated = int(np.count_nonzero(np.abs(action_values[lane]) >= 1.0))
-            row_signals = {name: float(signal_values[name][lane]) for name in SIGNAL_NAMES}
-            step_args = {
-                "reward": float(reward_values[lane]),
-                "signals": row_signals,
-                "speed": float(speed_values[lane]),
-                "off_track": bool(off_track_values[lane]),
-                "crash": bool(crash_values[lane]),
-                "lap_complete": bool(lap_values[lane]),
-                "action_saturated": action_saturated,
-                "action_delta": action_delta,
-                "boundary_excess_m": float(boundary_excess_values[lane]),
-                "off_track_progress_m": float(off_track_progress_values[lane]),
-                "sector_coverage_count": int(coverage_values[lane]) if coverage_present else None,
-            }
-            self._summary.add_step(**step_args)
-            track_summary.add_step(**step_args)
-            if coverage_present:
-                self._episode_sector_coverage_available[lane] = True
-
-            episode_return = float(self._episode_returns[lane] + reward_values[lane])
-            self._episode_returns[lane] = episode_return
-            self._episode_lengths[lane] += 1
-            done = bool(terminated_values[lane] or truncated_values[lane])
-            if done:
-                episode_args = {
-                    "episode_return": episode_return,
-                    "terminated": bool(terminated_values[lane]),
-                    "truncated": bool(truncated_values[lane]),
-                    "sector_coverage_count": (
-                        int(coverage_values[lane])
-                        if self._episode_sector_coverage_available[lane]
-                        else None
-                    ),
-                }
-                self._summary.add_episode(**episode_args)
-                track_summary.add_episode(**episode_args)
-                self._episode_returns[lane] = 0.0
-                self._episode_lengths[lane] = 0
-                self._episode_sector_coverage_available[lane] = False
-                self._last_applied_actions[lane] = 0.0
-            else:
-                self._last_applied_actions[lane] = applied_actions[lane]
+        ended = terminated_values | truncated_values
+        coverage = coverage_values if coverage_present else None
+        self._episode_returns[active_values] += reward_values[active_values]
+        steps = {
+            "rewards": reward_values,
+            "signals": signal_values,
+            "speed": speed_values,
+            "off_track": off_track_values,
+            "crash": crash_values,
+            "lap_complete": lap_values,
+            "action_saturated": np.count_nonzero(np.abs(action_values) >= 1.0, axis=1),
+            "action_delta": np.abs(applied_actions - self._last_applied_actions).sum(axis=1),
+            "boundary_excess_m": boundary_excess_values,
+            "off_track_progress_m": off_track_progress_values,
+            "sector_coverage": coverage,
+        }
+        episodes = {
+            "returns": self._episode_returns,
+            "terminated": terminated_values,
+            "truncated": truncated_values,
+            "sector_coverage": coverage,
+        }
+        lane_tracks = np.asarray(track_ids)
+        groups = [(self._summary, active_values)] + [
+            (self._per_track.setdefault(str(track_id), _Summary()), active_values & (lane_tracks == track_id))
+            for track_id in np.unique(lane_tracks[active_values])
+        ]
+        for summary, lanes in groups:
+            summary.add_steps(lanes, **steps)
+            summary.add_episodes(lanes & ended, **episodes)
 
         # A collector may report an ended lane while masking it out of the
         # counters.  Its reset still must not inherit the old episode/action.
-        masked_done = (~active_values) & (terminated_values | truncated_values)
-        self._episode_returns[masked_done] = 0.0
-        self._episode_lengths[masked_done] = 0
-        self._episode_sector_coverage_available[masked_done] = False
-        self._last_applied_actions[masked_done] = 0.0
+        self._last_applied_actions[active_values] = applied_actions[active_values]
+        self._last_applied_actions[ended] = 0.0
+        self._episode_returns[ended] = 0.0
 
     def _summary_dict(self, summary: _Summary) -> dict[str, Any]:
         steps = summary.env_steps

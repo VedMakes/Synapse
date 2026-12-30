@@ -3,7 +3,6 @@
 import importlib.util
 
 from .config import SimulationConfig
-from .budgeted_env import BudgetedEnv
 from .env import RacingEnv
 from .evaluation import EvaluationResult, evaluate_policy, validate_evaluation_contract
 from .evaluation import evaluate_participant_artifact
@@ -27,7 +26,6 @@ _PPO_EXPORTS = {"ActorCritic", "FixedMLPActorCritic", "PPOTrainer", "PPOUpdateMe
 __all__ = [
     "ObservationSchema",
     "RacingEnv",
-    "BudgetedEnv",
     "RacingVectorEnv",
     "RewardConfig",
     "RewardFunction",

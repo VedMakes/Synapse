@@ -539,6 +539,9 @@ class PPOUpdateMetrics:
         }
 
 
+MIN_LEARNING_RATE, MAX_LEARNING_RATE = 1.0e-6, 1.0e-2
+
+
 class PPOTrainer:
     """Full-batch clipped PPO updates for the fixed actor-critic model."""
 
@@ -557,8 +560,22 @@ class PPOTrainer:
             eps=1.0e-5,
         )
 
-    def update(self, batch: RolloutBatch) -> PPOUpdateMetrics:
-        """Run one rollout update and return JSON-safe PPO diagnostics."""
+    def _adapt_learning_rate(self, moved: float) -> None:
+        """Slow down once this update has moved the policy past the target, and speed up well below it."""
+
+        target = self.hyperparameters.target_kl
+        if target <= 0.0:
+            return
+        factor = 1.0 / 1.5 if moved > 2.0 * target else 1.5 if moved < 0.5 * target else 1.0
+        for group in self.optimizer.param_groups:
+            group["lr"] = min(max(group["lr"] * factor, MIN_LEARNING_RATE), MAX_LEARNING_RATE)
+
+    def update(self, batch: RolloutBatch, *, critic_only: bool = False) -> PPOUpdateMetrics:
+        """Run one rollout update and return JSON-safe PPO diagnostics.
+
+        ``critic_only`` teaches the critic to predict the rewards and leaves an actor
+        that shares no layers with it alone.
+        """
 
         started = time.perf_counter()
         observations, next_observations, actions, active = self._validate_batch(batch)
@@ -622,9 +639,6 @@ class PPOTrainer:
         advantage_tensor = torch.as_tensor(active_advantages, dtype=torch.float32, device=device)
         return_tensor = torch.as_tensor(active_returns, dtype=torch.float32, device=device)
 
-        last_policy_loss = 0.0
-        last_value_loss = 0.0
-        last_entropy = 0.0
         optimizer_steps = 0
         minibatch_size = min(self.hyperparameters.minibatch_size, transitions)
         for _ in range(self.hyperparameters.update_epochs):
@@ -646,23 +660,21 @@ class PPOTrainer:
                 unweighted_value_loss = torch.square(value - return_tensor[indices]).mean()
                 value_loss = self.hyperparameters.value_loss_coefficient * unweighted_value_loss
                 entropy_mean = entropy.mean()
-                loss = policy_loss + value_loss - self.hyperparameters.entropy_coefficient * entropy_mean
+                actor_loss = policy_loss - self.hyperparameters.entropy_coefficient * entropy_mean
+                # Leaving the actor out, not zeroing it, keeps the optimizer's step sizes right when it starts.
+                loss = value_loss if critic_only else value_loss + actor_loss
                 if not torch.isfinite(loss):
                     raise FloatingPointError("PPO loss became non-finite")
 
                 self.optimizer.zero_grad(set_to_none=True)
                 loss.backward()
-                torch.nn.utils.clip_grad_norm_(self.policy.parameters(), self.hyperparameters.max_grad_norm)
-                if any(
-                    parameter.grad is not None and not torch.isfinite(parameter.grad).all()
-                    for parameter in self.policy.parameters()
-                ):
+                if not critic_only:
+                    self._adapt_learning_rate(float((ratio - 1.0 - log_ratio).detach().mean()))
+                gradient_norm = torch.nn.utils.clip_grad_norm_(self.policy.parameters(), self.hyperparameters.max_grad_norm)
+                if not torch.isfinite(gradient_norm):
                     raise FloatingPointError("PPO gradient became non-finite")
                 self.optimizer.step()
                 optimizer_steps += 1
-                last_policy_loss = float(policy_loss.detach().cpu())
-                last_value_loss = float(value_loss.detach().cpu())
-                last_entropy = float(entropy_mean.detach().cpu())
 
         with torch.no_grad():
             final_log_probability, _, final_value = self.policy.evaluate_actions(
@@ -684,9 +696,9 @@ class PPOTrainer:
         wall_time_s = time.perf_counter() - started
         update_rate = float(transitions * optimizer_steps / wall_time_s) if wall_time_s > 0.0 else None
         return PPOUpdateMetrics(
-            policy_loss=last_policy_loss,
-            value_loss=last_value_loss,
-            entropy=last_entropy,
+            policy_loss=float(policy_loss),
+            value_loss=float(value_loss),
+            entropy=float(entropy_mean),
             approx_kl=float(np.mean((ratio_array - 1.0) - log_ratio_array)),
             clip_fraction=float(
                 np.mean(np.abs(ratio_array - 1.0) > self.hyperparameters.clip_range)

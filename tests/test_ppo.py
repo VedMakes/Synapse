@@ -9,6 +9,7 @@ import numpy as np
 import torch
 
 from racing_event.ppo import (
+    ActorCritic,
     FixedMLPActorCritic,
     PPOTrainer,
     compute_masked_gae,
@@ -134,6 +135,29 @@ class PpoTests(unittest.TestCase):
         self.assertTrue(np.isfinite(result.policy_loss))
         self.assertTrue(np.isfinite(result.value_loss))
         self.assertTrue(np.isfinite(result.approx_kl))
+
+    def test_learning_rate_adapts_to_how_far_the_policy_moves(self) -> None:
+        policy = FixedMLPActorCritic(4)
+        rates = {}
+        for target in (0.0, 1.0e-9, 1.0e9):
+            torch.manual_seed(3)
+            trainer = PPOTrainer(policy, PPOHyperparameters(update_epochs=8, target_kl=target))
+            trainer.update(make_batch(policy))
+            rates[target] = trainer.optimizer.param_groups[0]["lr"]
+        self.assertEqual(rates[0.0], PPOHyperparameters().learning_rate)
+        self.assertLess(rates[1.0e-9], rates[0.0])
+        self.assertGreater(rates[1.0e9], rates[0.0])
+
+    def test_critic_warmup_leaves_the_driving_alone(self) -> None:
+        policy = ActorCritic(torch.nn.Linear(4, 2), 4)
+        observations = torch.ones((1, 4))
+        with torch.no_grad():
+            action, value = policy(observations)
+        PPOTrainer(policy, PPOHyperparameters(update_epochs=2)).update(make_batch(policy), critic_only=True)
+        with torch.no_grad():
+            new_action, new_value = policy(observations)
+        torch.testing.assert_close(new_action, action, rtol=0.0, atol=0.0)
+        self.assertFalse(torch.equal(new_value, value))
 
     def test_inactive_transition_does_not_reach_update(self) -> None:
         torch.manual_seed(11)

@@ -15,4 +15,4 @@ for _ in range(max(1, args.steps // max(1, args.rollout_length))):
 
 # Convert NumPy layers to the declarative artifact with racing_event.save_layers
 # for a non-Torch submission; the SDK save facade is intended for Torch actors.
-print("random-search template collected budgeted transitions")
+print("random-search template finished")

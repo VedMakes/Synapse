@@ -29,7 +29,6 @@ from uuid import uuid4
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from racing_event.budget import RunBudget
 from racing_event.config import SimulationConfig
 from racing_event.observation import TrainingContract
 from racing_event.reward import RewardConfig
@@ -45,6 +44,8 @@ from tools.train_participant import (
 
 ROOT = Path(__file__).resolve().parents[1]
 EXTENSION_STEPS = 1_000_000
+# A stopped trainer finishes its current update and saves before it exits.
+STOP_TIMEOUT_S = 30.0
 SUBMISSION_FILES = ("manifest.json", "model.onnx", "training_contract.json")
 UPDATE_PATTERN = re.compile(
     r"update\s+(?P<update>\d+):\s+steps\s+(?P<used>\d+)/(?P<budget>\d+)\s+"
@@ -342,7 +343,6 @@ def _model_identity(model: Path, python: Path, observation_size: int) -> dict[st
 def _reject_incompatible_existing_run(output_dir: Path, identity: dict[str, object]) -> None:
     identity_path = output_dir / "run_identity.json"
     markers = (
-        "budget.json",
         "training_state.json",
         "policy.pt",
         "policy.json",
@@ -536,14 +536,14 @@ def build_training_command(form: dict[str, object]) -> list[str]:
         raise ValueError(f"output_dir must be a directory path: {output_dir}")
     if output_dir.parent.exists() and not output_dir.parent.is_dir():
         raise ValueError(f"output_dir parent must be a directory: {output_dir.parent}")
-    steps = positive_int("steps", 1000000)
+    steps = positive_int("steps", 2000000)
     processor = str(form.get("processor", "cpu")).strip().lower()
     if processor not in ("cpu", "gpu"):
         raise ValueError("processor must be CPU or GPU")
-    budget_steps = positive_int("budget_steps", 1_000_000)
-    n_envs = positive_int("n_envs", 2)
-    rollout_length = positive_int("rollout_length", 32)
+    n_envs = positive_int("n_envs", 256)
+    rollout_length = positive_int("rollout_length", 128)
     seed = positive_int("seed", 17)
+    teacher_rounds = 0 if str(form.get("teacher_rounds")).strip() == "0" else positive_int("teacher_rounds", 5)
     model_value = form.get("model")
     model = None if model_value is None or (isinstance(model_value, str) and not model_value.strip()) else _workspace_path(text("model", ""), label="model")
     if model is not None and not model.is_file():
@@ -575,11 +575,12 @@ def build_training_command(form: dict[str, object]) -> list[str]:
         "--track-dir", str(track_dir),
         "--output-dir", str(output_dir),
         "--steps", str(steps),
-        "--budget-steps", str(budget_steps),
+        "--budget-steps", str(steps),
         "--device", "cuda" if processor == "gpu" else "cpu",
         "--n-envs", str(n_envs),
         "--rollout-length", str(rollout_length),
         "--seed", str(seed),
+        "--teacher-rounds", str(teacher_rounds),
     ]
     if effective_reward is not None:
         command[2:2] = ["--reward", str(effective_reward)]
@@ -889,7 +890,7 @@ class TrainingProcess:
     @staticmethod
     def _escalate_stop(process: subprocess.Popen[str]) -> None:
         try:
-            process.wait(timeout=2.0)
+            process.wait(timeout=STOP_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(os.getpgid(process.pid), signal.SIGKILL)
@@ -983,7 +984,7 @@ class TrainingProcess:
                 self._status["resources"] = snapshot
 
 
-def _stop_and_wait(process: TrainingProcess, timeout: float = 5.0) -> None:
+def _stop_and_wait(process: TrainingProcess, timeout: float = STOP_TIMEOUT_S + 1.0) -> None:
     """Stop a process and wait for it (and its escalation) to finish."""
     process.stop()
     deadline = time.monotonic() + timeout
@@ -1359,7 +1360,7 @@ PAGE = r'''<!doctype html>
           <div class="form-grid">
              <label class="full">Reference training script<input id="trainer" value="tools/run_reference_baseline.py" spellcheck="false" readonly aria-describedby="trainer-hint"></label>
              <p id="trainer-hint" class="hint full">All training uses this reference PPO path. Change <code>--model</code> for architecture; edit <code>tools/run_reference_baseline.py</code> for PPO behavior.</p>
-             <label>Optional actor model.py<input id="model" value="" placeholder="participant_code/model.py" spellcheck="false" aria-describedby="run-error"></label>
+             <label>Optional actor model.py<input id="model" value="participant_code/model.py" placeholder="participant_code/model.py" spellcheck="false" aria-describedby="run-error"></label>
              <label>Optional PPO hparams JSON<input id="hparams" value="examples/ppo_hparams.json" spellcheck="false" aria-describedby="run-error"></label>
              <div class="actions"><button id="check-model" type="button">Check actor / ONNX parity</button><span id="model-check-result" class="watch-result" role="status" aria-live="polite">No actor checked yet.</span></div>
              <div class="subpanel"><h3>Reward function · signal weights</h3><p class="subcopy">Tune the ten published transition signals. Positive rewards attract behavior; negative weights penalize it. Zero disables a signal. A checkpoint bonus is awarded once when the car first reaches each of 16 zones in an episode. Limits: -100 to +100.</p><p id="reward-warnings" class="validation" data-kind="warn" role="status" aria-live="polite"></p><div class="weight-grid">
@@ -1410,9 +1411,10 @@ PAGE = r'''<!doctype html>
              <label>Training maps (all public)<input id="track-dir" value="tracks/train" readonly spellcheck="false"></label>
               <label>Output directory<input id="output-dir" value="artifacts/runs/run-001" spellcheck="false"></label>
              <label>Processor<select id="processor"><option value="cpu" selected>CPU</option><option value="gpu">GPU · CUDA</option></select></label>
-             <label>Steps this run<input id="steps" type="number" min="1" max="1000000" step="1" value="1000000"></label>
-             <label>Parallel envs<input id="n-envs" type="number" min="1" step="1" value="2"></label>
-             <label>Rollout length<input id="rollout-length" type="number" min="1" step="1" value="32"></label>
+             <label>Start<select id="teacher-rounds"><option value="5" selected>Copy a teacher first</option><option value="0">From nothing</option></select></label>
+             <label>Total steps<input id="steps" type="number" min="1" step="1" value="2000000"></label>
+             <label>Parallel envs<input id="n-envs" type="number" min="1" step="1" value="256"></label>
+             <label>Rollout length<input id="rollout-length" type="number" min="1" step="1" value="128"></label>
             <label>Seed<input id="seed" type="number" min="1" step="1" value="17"></label>
           </div>
            <div class="actions"><button id="start" class="primary" aria-describedby="run-error">Start / resume participant training</button><button id="pause" disabled>Pause</button><button id="continue" disabled>Continue</button><button id="stop" disabled>Stop now (force after 2s)</button><button id="extend" disabled>Add 1,000,000 steps to this model</button><button id="setup">Set up / repair Python</button></div>
@@ -1514,7 +1516,7 @@ PAGE = r'''<!doctype html>
   <script>
      const $ = id => document.getElementById(id);
         const signalNames = ["progress", "speed", "curvature_matched_speed", "off_track", "crash", "stuck", "lap_complete", "checkpoint", "time", "steer_smoothness"];
-        const fields = ["trainer", "model", "hparams", "track-dir", "output-dir", "processor", "steps", "n-envs", "rollout-length", "seed", "ray-count", "ray-angles", ...signalNames.map(name => `reward-${name}`)];
+        const fields = ["trainer", "model", "hparams", "track-dir", "output-dir", "processor", "steps", "n-envs", "rollout-length", "seed", "teacher-rounds", "ray-count", "ray-angles", ...signalNames.map(name => `reward-${name}`)];
         const packageFields = ["package-source", "package-config", "package-output", "package-participant"];
         const raceFields = ["participant-a", "participant-b", "artifact-a", "artifact-b", "race-track", "race-config", "race-output", "race-port", "renderer-port", "race-budget-ms", "race-max-steps", "race-late-policy", "race-isolate"];
      const defaultRayAngles = [0, -15, 15, -30, 30, -60, 60, -90, 90];
@@ -1524,7 +1526,7 @@ PAGE = r'''<!doctype html>
       let latestTrainingPosition = null;
       let trainingEventFlash = "", trainingEventFlashUntil = 0;
         let pending = null, latestStatus = {}, latestRace = {}, actionVersion = 0;
-       function formData() { return { trainer: $("trainer").value, model: $("model").value, hparams: $("hparams").value, track_dir: $("track-dir").value, output_dir: $("output-dir").value, processor: $("processor").value || "cpu", steps: $("steps").value, budget_steps: latestStatus.metrics && latestStatus.metrics.budget_steps || "1000000", n_envs: $("n-envs").value, rollout_length: $("rollout-length").value, seed: $("seed").value, ray_count: $("ray-count").value, ray_angles_deg: $("ray-angles").value, reward_weights: Object.fromEntries(signalNames.map(name => [name, $("reward-" + name).value])) }; }
+       function formData() { return { trainer: $("trainer").value, model: $("model").value, hparams: $("hparams").value, track_dir: $("track-dir").value, output_dir: $("output-dir").value, processor: $("processor").value || "cpu", steps: $("steps").value, n_envs: $("n-envs").value, rollout_length: $("rollout-length").value, seed: $("seed").value, teacher_rounds: $("teacher-rounds").value, ray_count: $("ray-count").value, ray_angles_deg: $("ray-angles").value, reward_weights: Object.fromEntries(signalNames.map(name => [name, $("reward-" + name).value])) }; }
        function raceFormData() { return { participant_a: $("participant-a").value, participant_b: $("participant-b").value, artifact_a: $("artifact-a").value, artifact_b: $("artifact-b").value, race_track: $("race-track").value, race_config: $("race-config").value, race_output: $("race-output").value, race_port: $("race-port").value, renderer_port: $("renderer-port").value, race_budget_ms: $("race-budget-ms").value, race_max_steps: $("race-max-steps").value, race_late_policy: $("race-late-policy").value, race_isolate: $("race-isolate").checked }; }
      function formatAngle(value) { const rounded = Number(Number(value).toFixed(2)); return `${rounded > 0 ? "+" : ""}${rounded}°`; }
        function rewardWarnings() {
@@ -1713,7 +1715,6 @@ PAGE = r'''<!doctype html>
        for (const id of ["steps", "n-envs", "rollout-length", "seed"]) {
          const value = Number($(id).value);
           if (!/^\d+$/.test($(id).value.trim()) || !Number.isSafeInteger(value) || value <= 0) return `${id} must be a positive integer.`;
-          if (id === "steps" && value > 1000000) return "Steps this run cannot exceed 1,000,000 transitions.";
        }
        for (const name of signalNames) {
          const raw = $("reward-" + name).value, value = Number(raw);
@@ -1795,7 +1796,7 @@ PAGE = r'''<!doctype html>
        $("stop").addEventListener("click", () => action("stop"));
        $("pause").addEventListener("click", () => action("pause"));
        $("continue").addEventListener("click", () => action("continue"));
-       $("extend").addEventListener("click", () => action("extend", { ...formData(), steps: "1000000" }));
+       $("extend").addEventListener("click", () => action("extend", formData()));
        $("setup").addEventListener("click", () => action("setup"));
          $("race-model").addEventListener("click", raceModel);
          $("package").addEventListener("click", () => action("package", { package_source: $("package-source").value, package_config: $("package-config").value, package_output: $("package-output").value, package_participant: $("package-participant").value }));
@@ -2020,17 +2021,14 @@ class Handler(BaseHTTPRequestHandler):
                         raise RuntimeError("cannot identify the paused training output directory") from exc
                     if running_output != output_dir:
                         raise RuntimeError("the selected output directory differs from the paused model run")
-                budget_path = output_dir / "budget.json"
-                if not budget_path.is_file():
-                    raise ValueError("the selected output directory has no resumable training budget")
-                budget = RunBudget.open(budget_path)
-                budget_state = budget.status()
-                if budget_state["runs_started"] != 1:
-                    raise ValueError("the selected output directory does not contain one resumable model run")
-                new_cap = budget.extend_run(budget_state["runs"][0]["run_id"], EXTENSION_STEPS)
-                form["budget_steps"] = str(new_cap)
-                form["steps"] = str(EXTENSION_STEPS)
-                result = PROCESS.resume() if paused else PROCESS.start(form)
+                    # The trainer saves when stopped, and continues from there.
+                    _stop_and_wait(PROCESS)
+                state_path = output_dir / "training_state.json"
+                if not state_path.is_file():
+                    raise ValueError("the selected output directory has no saved training run")
+                new_cap = int(json.loads(state_path.read_text(encoding="utf-8"))["budget_steps"]) + EXTENSION_STEPS
+                form["steps"] = str(new_cap)
+                result = PROCESS.start(form)
                 result["extension"] = {
                     "added_steps": EXTENSION_STEPS,
                     "budget_steps": new_cap,

@@ -9,10 +9,14 @@ actor artifact can be evaluated with the same deterministic evaluator.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import json
-import math
+import shutil
 import sys
+import threading
+from typing import Any
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -21,36 +25,38 @@ import numpy as np
 import torch
 
 from racing_event.config import SimulationConfig
-from racing_event.observation import TrainingContract
+from racing_event.observation import TrainingContract, build_observation_schema
+from racing_event.parallel_env import ParallelRacingEnv
+from racing_event.participant_model import build_policy_from_model
 from racing_event.ppo import FixedMLPActorCritic, PPOHyperparameters
 from racing_event.track import TrackGeometry
-from racing_event.vector_env import VectorizedRacingEnv
 from tools.run_scripted import scripted_action
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--track-dir", type=Path, default=ROOT / "tracks/train")
     parser.add_argument("--config", type=Path, default=ROOT / "config/simulation.json")
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--rounds", type=int, default=14, help="the teacher drives the first round, the student the rest")
+    parser.add_argument("--model", type=Path, help="participant model.py exposing build_actor(obs_size); the reference network when omitted")
+    parser.add_argument("--rounds", type=int, default=5, help="the teacher drives the first round, the student the rest")
     parser.add_argument("--epochs", type=int, default=10, help="passes over all samples after each round")
     parser.add_argument("--n-envs", type=int, default=32, help="cars driving each track at once")
     parser.add_argument("--steps", type=int, default=250, help="steps each car drives in every round")
-    parser.add_argument("--margin", type=float, default=0.6, help="share of the car's grip the teacher uses; higher is faster")
+    parser.add_argument("--margin", type=float, default=0.7, help="share of the car's grip the teacher uses; higher is faster")
     parser.add_argument("--seed", type=int, default=17)
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
 def collect_labels(
-    env: VectorizedRacingEnv, observations: np.ndarray, steps: int, margin: float, driver=None
+    env: Any, observations: np.ndarray, steps: int, margin: float, student=None
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Drive on from ``observations``, recording what the teacher would do in every state.
 
-    The teacher drives when no driver is given. Letting the student drive is
+    The teacher drives when no student is given. Letting the student drive is
     what teaches it to recover from its own mistakes. Also returns the
     observations to continue from.
     """
@@ -61,14 +67,16 @@ def collect_labels(
         label = scripted_action(track, env.config.car, env.state, margin).astype(np.float32)
         seen.append(observations)
         labels.append(label)
-        observations, _, terminated, truncated, _ = env.step(label if driver is None else driver(observations))
+        observations, _, terminated, truncated, _ = env.step(label if student is None else student.act(observations, deterministic=True))
         ended = np.flatnonzero(terminated | truncated)
         if ended.size:
             observations, _ = env.reset(indices=ended)
     return np.concatenate(seen), np.concatenate(labels), observations
 
 
-def train(args: argparse.Namespace) -> dict[str, object]:
+def train(args: argparse.Namespace, stop: threading.Event | None = None) -> dict[str, object]:
+    """Teach a new student and save it; ``stop`` ends the lessons after the current round."""
+
     if min(args.rounds, args.epochs, args.n_envs, args.steps, args.margin) <= 0:
         raise ValueError("rounds, epochs, n-envs, steps and margin must be positive")
     torch.manual_seed(args.seed)
@@ -78,10 +86,15 @@ def train(args: argparse.Namespace) -> dict[str, object]:
     if not track_paths:
         raise ValueError("no training tracks found")
     tracks = tuple(TrackGeometry.from_file(path) for path in track_paths)
-    envs = [VectorizedRacingEnv(track, config, n_envs=args.n_envs) for track in tracks]
+    observation_size = build_observation_schema(config).size
+    if args.model is None:
+        policy = FixedMLPActorCritic(observation_size)
+    else:
+        policy, _ = build_policy_from_model(args.model, observation_size)
+    # Each track drives in its own process, forked after the network's code is loaded.
+    envs = [ParallelRacingEnv((track,), config, None, n_envs=args.n_envs, workers=1) for track in tracks]
     current = [env.reset(seed=args.seed)[0] for env in envs]
-    policy = FixedMLPActorCritic(envs[0].observation_size)
-    optimizer = torch.optim.Adam(policy.parameters(), lr=1.0e-3)
+    optimizer = torch.optim.Adam(policy.parameters(), lr=2.0e-3)
     # Settle down over the run, so the final weights are not one noisy step among many.
     schedule = torch.optim.lr_scheduler.LinearLR(optimizer, 1.0, 0.02, total_iters=args.rounds * args.epochs)
     observations: list[np.ndarray] = []
@@ -89,28 +102,42 @@ def train(args: argparse.Namespace) -> dict[str, object]:
     history: list[dict[str, float | int]] = []
     generator = torch.Generator().manual_seed(args.seed)
     for round_number in range(1, args.rounds + 1):
-        driver = None if round_number == 1 else lambda observation: policy.act(observation, deterministic=True)
-        for index, env in enumerate(envs):
-            seen, labels, current[index] = collect_labels(env, current[index], args.steps, args.margin, driver)
-            observations.append(seen)
-            actions.append(labels)
+        student = None if round_number == 1 else policy
+
+        def drive(env, start):
+            return env.each(collect_labels, {0: (start, args.steps, args.margin, student)})[0]
+
+        with ThreadPoolExecutor(len(envs)) as drives:
+            seen, labels, current = zip(*drives.map(drive, envs, current))
+        observations.extend(seen)
+        actions.extend(labels)
         inputs = torch.as_tensor(np.concatenate(observations))
         target = torch.as_tensor(np.concatenate(actions))
         for epoch in range(1, args.epochs + 1):
-            losses: list[float] = []
-            for indices in torch.randperm(len(inputs), generator=generator).split(256):
+            losses: list[np.ndarray] = []
+            for indices in torch.randperm(len(inputs), generator=generator).split(1024):
                 means, _ = policy(inputs[indices])
-                loss = torch.nn.functional.mse_loss(torch.tanh(means), target[indices])
+                errors = (torch.tanh(means) - target[indices]).square().mean(dim=0)
                 optimizer.zero_grad(set_to_none=True)
-                loss.backward()
+                errors.mean().backward()
                 torch.nn.utils.clip_grad_norm_(policy.parameters(), 1.0)
                 optimizer.step()
-                losses.append(float(loss.detach()))
+                losses.append(errors.detach().numpy())
             schedule.step()
             history.append({"round": round_number, "epoch": epoch, "loss": float(np.mean(losses))})
+        print(f"teacher round {round_number}/{args.rounds}: error={history[-1]['loss']:.4f}", file=sys.stderr, flush=True)
+        if stop is not None and stop.is_set():
+            break
+    for env in envs:
+        env.close()
+    # Later training explores around the teacher's driving only as far as the student strays from it.
+    with torch.no_grad():
+        policy.log_std.copy_(torch.as_tensor(0.5 * np.log(np.mean(losses, axis=0))))
 
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
+    if args.model is not None:
+        shutil.copyfile(args.model, output_dir / "model_source.py")
     contract = TrainingContract.for_config(
         config,
         track_ids=(track.track_id for track in tracks),
@@ -120,7 +147,7 @@ def train(args: argparse.Namespace) -> dict[str, object]:
     policy.save_artifact(output_dir / "policy.pt", output_dir / "policy.json", hyperparameters=hyperparameters)
     contract.save(output_dir / "training_contract.json")
     report = {
-        "architecture": "fixed_mlp_actor_critic",
+        "architecture": policy.artifact_metadata()["format"],
         "teacher": "tools.run_scripted.scripted_action",
         "tracks": [track.track_id for track in tracks],
         "samples": len(inputs),

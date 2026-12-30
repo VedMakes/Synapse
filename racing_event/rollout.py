@@ -1,10 +1,9 @@
-"""Budgeted rollout collection for the SYNAPSE environment boundary.
+"""Rollout collection for the SYNAPSE environment boundary.
 
 This module owns environment transitions and metrics.  The optional reference
 PPO optimizer lives in :mod:`racing_event.ppo`, which consumes the immutable
 batch produced here; participant algorithms remain outside this package.
-The separation keeps budget accounting independent from model updates:
-policy observations, exact environment-step accounting, selective lane
+It covers policy observations, exact environment-step accounting, selective lane
 stepping/resetting, saved observation normalization, and training metrics.
 """
 
@@ -18,11 +17,13 @@ from typing import Any
 
 import numpy as np
 
-from .budget import RunBudget, StepLimitExceeded
 from .metrics import RolloutMetrics
 from .observation import RunningObservationNormalizer
+from .parallel_env import ParallelRacingEnv
 from .reward import RewardFunction, SIGNAL_NAMES, evaluate_reward_function
 from .vector_env import VectorizedRacingEnv
+
+MAX_BATCH_STEPS = 65_536  # Keeps one batch within a few tens of megabytes.
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,10 @@ class PPOHyperparameters:
     value_loss_coefficient: float = 0.5
     hidden_sizes: tuple[int, ...] = (64, 64)
     max_grad_norm: float = 0.5
+    # How far one update may move the policy: the learning rate adapts to stay near it. 0 keeps the rate fixed.
+    target_kl: float = 0.01
+    # A new critic misjudges every action, so it first learns alone for this many updates.
+    critic_warmup_updates: int = 0
 
     def __post_init__(self) -> None:
         if isinstance(self.rollout_length, bool) or not isinstance(self.rollout_length, Integral) or self.rollout_length <= 0:
@@ -52,6 +57,8 @@ class PPOHyperparameters:
             raise ValueError("update_epochs must be a positive integer")
         if isinstance(self.minibatch_size, bool) or not isinstance(self.minibatch_size, Integral) or self.minibatch_size <= 0:
             raise ValueError("minibatch_size must be a positive integer")
+        if isinstance(self.critic_warmup_updates, bool) or not isinstance(self.critic_warmup_updates, Integral) or self.critic_warmup_updates < 0:
+            raise ValueError("critic_warmup_updates must be a non-negative integer")
         if not self.hidden_sizes or any(
             isinstance(size, bool) or not isinstance(size, Integral) or size <= 0
             for size in self.hidden_sizes
@@ -65,6 +72,7 @@ class PPOHyperparameters:
             "entropy_coefficient",
             "value_loss_coefficient",
             "max_grad_norm",
+            "target_kl",
         ):
             value = float(getattr(self, name))
             if not np.isfinite(value) or value < 0.0:
@@ -87,6 +95,8 @@ class PPOHyperparameters:
             "value_loss_coefficient": float(self.value_loss_coefficient),
             "hidden_sizes": [int(size) for size in self.hidden_sizes],
             "max_grad_norm": float(self.max_grad_norm),
+            "target_kl": float(self.target_kl),
+            "critic_warmup_updates": int(self.critic_warmup_updates),
         }
 
 
@@ -98,7 +108,7 @@ class RolloutBatch:
     dimension is the fixed environment batch.  Consumers must filter by
     ``active_mask`` before constructing PPO minibatches.  Keeping inactive
     lanes in the arrays preserves lane alignment and makes partial final
-    budget reservations auditable.
+    batch exact.
 
     ``actions`` stores the bounded command that the environment actually
     applied (the policy output clipped to ``[-1, 1]``), so an optimizer can
@@ -145,47 +155,38 @@ class RolloutCollector:
     returned batch stores that applied action. A participant reward callback
     receives the clipped action that was actually applied.
 
-    A ``RunBudget`` reservation is made immediately before every environment
-    step.  The reservation counts active lanes, not calls to ``step``.  If the
+    Transitions count active lanes, not calls to ``step``.  If the
     requested collection ends in the middle of a vector step, only the needed
     lanes are active and the remaining lanes are not advanced.
 
     ``max_batch_steps`` bounds the retained batch memory. A failed participant
-    reward callback consumes the already-reserved transition and permanently
+    reward callback permanently
     invalidates this collector; create a fresh collector rather than retrying
     with potentially stale state.
     """
 
     def __init__(
         self,
-        env: VectorizedRacingEnv,
+        env: VectorizedRacingEnv | ParallelRacingEnv,
         policy: Policy,
-        budget: RunBudget,
-        run_id: str,
         *,
         normalizer: RunningObservationNormalizer | None = None,
         reward_function: RewardFunction | None = None,
         reward_weights: Mapping[str, float] | None = None,
-        max_batch_steps: int = 8_192,
+        max_batch_steps: int = MAX_BATCH_STEPS,
         training: bool = True,
         seed: int | None = None,
     ) -> None:
-        if not isinstance(env, VectorizedRacingEnv) and not getattr(env, "budget_managed", False):
-            raise TypeError("env must be a VectorizedRacingEnv")
+        if not isinstance(env, (VectorizedRacingEnv, ParallelRacingEnv)):
+            raise TypeError("env must be a VectorizedRacingEnv or a ParallelRacingEnv")
         if not callable(policy):
             raise TypeError("policy must be callable")
-        if not isinstance(budget, RunBudget):
-            raise TypeError("budget must be a RunBudget")
-        if not isinstance(run_id, str):
-            raise TypeError("run_id must be a string")
         if normalizer is not None and normalizer.size != env.observation_size:
             raise ValueError("normalizer size does not match environment observations")
         if isinstance(max_batch_steps, (bool, np.bool_)) or not isinstance(max_batch_steps, (int, np.integer)) or int(max_batch_steps) <= 0:
             raise ValueError("max_batch_steps must be a positive integer")
         self.env = env
         self.policy = policy
-        self.budget = budget
-        self.run_id = run_id
         self.normalizer = normalizer
         self.reward_function = reward_function
         if reward_weights is None and env.reward_config is not None:
@@ -196,14 +197,6 @@ class RolloutCollector:
         self.max_batch_steps = int(max_batch_steps)
         self.training = bool(training)
         self.seed = seed
-        self._budget_managed = bool(getattr(env, "budget_managed", False))
-        if self._budget_managed:
-            managed_budget = getattr(env, "budget", None)
-            managed_run_id = getattr(env, "run_id", None)
-            if managed_budget is not budget or managed_run_id != run_id:
-                raise ValueError(
-                    "budget and run_id must be the ledger owned by the budget-managed environment"
-                )
         self._raw_observation: np.ndarray | None = None
         self._invalid_reason: str | None = None
 
@@ -241,6 +234,37 @@ class RolloutCollector:
         ready_mask = ~self.env.done
         return self._normalize(self._raw_observation, ready_mask)
 
+    def _positions(self, info: dict[str, Any], terminated: np.ndarray, truncated: np.ndarray) -> list[dict[str, Any]]:
+        """Describe where the latest step left every car."""
+        state = info["state"]
+        lengths = {track.track_id: track.length for track in self.env.tracks}
+        cars = []
+        for lane in range(self.env.n_envs):
+            reason = None
+            if terminated[lane]:
+                if info["crash"][lane]:
+                    reason = "barrier contact"
+                elif info["lap_complete"][lane]:
+                    reason = "lap completed"
+                else:
+                    reason = "backward limit"
+            elif truncated[lane]:
+                reason = "stuck" if info["signals"]["stuck"][lane] else "episode time limit"
+            cars.append({
+                "lane": lane,
+                "track_id": info["track_id"][lane],
+                "x": float(state["x"][lane]),
+                "y": float(state["y"][lane]),
+                "heading": float(state["heading"][lane]),
+                "progress_fraction": float(info["distance_since_spawn"][lane] / lengths[info["track_id"][lane]]),
+                "zones_reached": int(info["sector_coverage_count"][lane]),
+                "speed_mps": float(state["speed"][lane]),
+                "episode_time_s": float(info["step"][lane]) * self.env.config.dt,
+                "off_track": bool(info["off_track"][lane]),
+                "end_reason": reason,
+            })
+        return cars
+
     def _empty_result(self, wall_time_s: float) -> RolloutResult:
         batch = RolloutBatch(
             observations=np.empty((0, self.env.n_envs, self.observation_size), dtype=np.float32),
@@ -260,7 +284,7 @@ class RolloutCollector:
 
         ``steps`` is a count of individual environment transitions.  It may
         be smaller than ``n_envs``; the final call then uses a partial active
-        mask.  The budget is not changed if ``steps`` exceeds its remainder.
+        mask.
         """
         if isinstance(steps, (bool, np.bool_)) or not isinstance(steps, (int, np.integer)) or int(steps) <= 0:
             raise ValueError("steps must be a positive integer")
@@ -274,11 +298,6 @@ class RolloutCollector:
             raise ValueError(
                 f"steps exceeds max_batch_steps={self.max_batch_steps}; "
                 "collect smaller bounded batches to keep memory predictable"
-            )
-        remaining = self.budget.remaining(self.run_id)
-        if steps > remaining:
-            raise StepLimitExceeded(
-                f"requested {steps} transitions exceeds {remaining} remaining steps for {self.run_id}"
             )
         if metrics is None:
             metrics = RolloutMetrics(self.env.n_envs, self.env.config.dt, self.reward_weights)
@@ -297,7 +316,6 @@ class RolloutCollector:
             name: [] for name in SIGNAL_NAMES
         }
         track_history: list[tuple[str, ...]] = []
-        latest_positions: dict[int, dict[str, Any]] = {}
         collected = 0
         started = time.perf_counter()
 
@@ -315,8 +333,6 @@ class RolloutCollector:
             raw_observation = self._raw_observation.copy() if self._raw_observation is not None else observation.copy()
             raw_action = self._validate_policy_action(self.policy(observation.copy()))
             applied_action = np.clip(raw_action, -1.0, 1.0)
-            if not self._budget_managed:
-                self.budget.consume(self.run_id, count)
             if self.reward_function is None:
                 next_raw, reward, term, trunc, info = self.env.step(raw_action, active_mask=active_mask)
             else:
@@ -332,8 +348,7 @@ class RolloutCollector:
                         active_mask,
                     )
                 except Exception as exc:
-                    # The reservation and environment transition are already
-                    # committed. Do not allow a caller to retry with a stale
+                    # The environment transition is already committed. Do not allow a caller to retry with a stale
                     # observation after participant code failed.
                     self._raw_observation = next_raw
                     self._invalid_reason = str(exc)
@@ -347,34 +362,6 @@ class RolloutCollector:
                 actions=raw_action,
                 active_mask=active_mask,
             )
-
-            state = info["state"]
-            for lane in active_indices:
-                lane = int(lane)
-                track = self.env.tracks[int(self.env.track_indices[lane])]
-                reason = None
-                if term[lane]:
-                    if info["crash"][lane]:
-                        reason = "barrier contact"
-                    elif info["lap_complete"][lane]:
-                        reason = "lap completed"
-                    else:
-                        reason = "backward limit"
-                elif trunc[lane]:
-                    reason = "stuck" if info["signals"]["stuck"][lane] else "episode time limit"
-                latest_positions[lane] = {
-                    "lane": lane,
-                    "track_id": info["track_id"][lane],
-                    "x": float(state["x"][lane]),
-                    "y": float(state["y"][lane]),
-                    "heading": float(state["heading"][lane]),
-                    "progress_fraction": float(info["distance_since_spawn"][lane] / track.length),
-                    "zones_reached": int(info["sector_coverage_count"][lane]),
-                    "speed_mps": float(state["speed"][lane]),
-                    "episode_time_s": float(info["step"][lane]) * self.env.config.dt,
-                    "off_track": bool(info["off_track"][lane]),
-                    "end_reason": reason,
-                }
 
             observations.append(observation.copy())
             next_observations.append(next_observation.copy())
@@ -413,7 +400,7 @@ class RolloutCollector:
         return RolloutResult(
             batch=batch, metrics=metrics.snapshot(wall_time_s=wall_time_s),
             wall_time_s=wall_time_s,
-            training_position=[latest_positions[lane] for lane in sorted(latest_positions)],
+            training_position=self._positions(info, term, trunc),
         )
 
 

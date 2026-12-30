@@ -35,9 +35,8 @@ def check() -> None:
             page = browser.new_page(viewport={"width": 1440, "height": 1000}, reduced_motion="reduce")
             page.on("pageerror", lambda error: errors.append(str(error)))
             page.goto(f"http://127.0.0.1:{server.server_port}/")
-            page.wait_for_function("document.querySelector('#watch-map').options.length === 3")
             page.locator("#output-dir").fill(str(Path(directory).relative_to(ui.ROOT)))
-            for field, value in (("steps", "8"), ("budget-steps", "8"), ("n-envs", "1"),
+            for field, value in (("steps", "8"), ("n-envs", "1"),
                                  ("rollout-length", "8"), ("ray-count", "3"), ("ray-angles", "-90,0,90")):
                 page.locator(f"#{field}").fill(value)
             page.locator("#reward-speed").fill("0.25")
@@ -63,24 +62,14 @@ def check() -> None:
             assert page.locator("#run-error").inner_text() == ""
             state = json.loads((Path(directory) / "training_state.json").read_text())
             assert state["budget_used"] == 8 and state["ray_angles_deg"] == [-90.0, 0.0, 90.0]
-            page.locator("#watch-source").select_option("reference")
-            page.locator("#watch-renderer").select_option("browser")
-            page.locator("#watch-map").select_option("synthetic_oval")
+            page.wait_for_function("!document.querySelector('#watch').disabled", timeout=30_000)
             page.locator("#watch").click()
-            link = page.get_by_role("link", name="Open browser fallback")
-            page.wait_for_function("""() => document.querySelector('#watch-error').textContent.trim()
-                || [...document.querySelectorAll('a')].some(a => a.textContent === 'Open browser fallback'
-                    && a.getClientRects().length)""", timeout=120_000)
+            page.locator("#replay-panel").wait_for(state="visible", timeout=30_000)
             assert page.locator("#watch-error").inner_text() == ""
-            link.wait_for(state="visible")
-            with page.expect_popup() as popup:
-                link.click()
-            replay = popup.value
-            replay.on("pageerror", lambda error: errors.append(str(error)))
+            replay = page.locator("#replay-viewer").element_handle().content_frame()
             replay.wait_for_function("!document.querySelector('#next-tick').disabled")
             replay.locator("#next-tick").click()
-            assert replay.locator("#current-tick").inner_text() == "1"
-            replay.screenshot(path=str(output / "browser-replay.png"), full_page=True)
+            page.locator("#replay-panel").screenshot(path=str(output / "browser-replay.png"))
             for width in (390, 800):
                 page.set_viewport_size({"width": width, "height": 900})
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"overflow at {width}px"

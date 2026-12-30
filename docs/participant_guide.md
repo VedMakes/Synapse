@@ -19,7 +19,7 @@ replay/evaluation uses `tanh(mean)`.
   --reward examples/baseline_reward.json \
   --track-dir tracks/train --config config/simulation.json \
   --output-dir artifacts/runs/custom-001 --steps 256 \
-  --budget-steps 10000 --n-envs 2 --rollout-length 32 --seed 17
+  --teacher-rounds 0 --budget-steps 10000 --n-envs 2 --rollout-length 32 --seed 17
 ```
 
 The model file hash and parameter count are stored in the run identity. Changing

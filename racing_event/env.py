@@ -202,11 +202,10 @@ class RacingEnv:
             events.append("checkpoint")
         curvature_ahead = float(self.track.curvature_at_s(current_s + max(self.config.sensors.lookahead_distances_m[0], self.state.speed * 0.75)))
         signals = compute_signals(
-            track=self.track,
+            track_length=self.track.length,
             car=self.config.car,
             dt=self.config.dt,
-            previous_s=previous_s,
-            current_s=current_s,
+            delta_s=delta_s,
             speed=self.state.speed,
             previous_steering_command=previous_steering,
             steering_command=float(action_array[0]),
@@ -217,7 +216,8 @@ class RacingEnv:
             lap_complete=lap_complete,
             checkpoint=checkpoint,
         )
-        reward = 0.0 if self.reward_config is None else self.reward_config.calculate(signals)
+        signals = {name: float(value) for name, value in signals.items()}
+        reward = 0.0 if self.reward_config is None else float(self.reward_config.calculate(signals))
         observation = self._observation(projection)
         info = {
             "track_id": self.track.track_id,

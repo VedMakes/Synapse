@@ -12,7 +12,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import subprocess
+import os
 import sys
 
 if __package__ in (None, ""):
@@ -131,10 +131,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--model", type=Path, default=None, help="optional participant model.py exposing build_actor(obs_size)")
     parser.add_argument("--hparams", type=Path, default=None, help="optional JSON PPO hyperparameter snapshot")
     parser.add_argument("--init-from", type=Path, default=None, help="optional run/artifact to warm-start in a new output directory")
-    parser.add_argument("--steps", type=lambda value: _positive(value, "--steps"), default=1_000_000)
-    parser.add_argument("--budget-steps", type=lambda value: _positive(value, "--budget-steps"), default=1_000_000)
-    parser.add_argument("--n-envs", type=lambda value: _positive(value, "--n-envs"), default=2)
-    parser.add_argument("--rollout-length", type=lambda value: _positive(value, "--rollout-length"), default=32)
+    parser.add_argument("--teacher-rounds", type=int, default=5, help="rounds a new run copies the scripted teacher before learning by itself; 0 starts from nothing")
+    parser.add_argument("--steps", type=lambda value: _positive(value, "--steps"), default=2_000_000)
+    parser.add_argument("--budget-steps", type=lambda value: _positive(value, "--budget-steps"), default=2_000_000)
+    parser.add_argument("--n-envs", type=lambda value: _positive(value, "--n-envs"), default=256)
+    parser.add_argument("--rollout-length", type=lambda value: _positive(value, "--rollout-length"), default=128)
     parser.add_argument("--seed", type=lambda value: _positive(value, "--seed"), default=17)
     return parser.parse_args()
 
@@ -174,6 +175,7 @@ def build_training_command(args: argparse.Namespace) -> list[str]:
         "--n-envs", str(n_envs),
         "--rollout-length", str(rollout_length),
         "--seed", str(seed),
+        "--teacher-rounds", str(getattr(args, "teacher_rounds", 0)),
     ]
     if reward is not None:
         command[2:2] = ["--reward", str(reward)]
@@ -188,7 +190,9 @@ def main() -> None:
         command = build_training_command(parse_args())
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
-    raise SystemExit(subprocess.run(command, cwd=ROOT, check=False).returncode)
+    # Become the trainer, so a stop request reaches it and callers wait for its save.
+    os.chdir(ROOT)
+    os.execv(command[0], command)
 
 
 if __name__ == "__main__":

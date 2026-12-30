@@ -3,8 +3,8 @@
 POSIX/local-filesystem only. Each generation is written once, fsynced, renamed,
 then committed by one atomic JSON pointer. Root artifacts are compatibility
 symlinks switched *after* that commit; recovery never reads those mirrors.
-The external RunBudget is never copied or restored. A budget ahead of the
-committed boundary is an interrupted update and exact continuation is refused.
+An interrupted run continues from its last committed generation. Only the
+current, previous and selected best generations are kept.
 
 Private collector/env fields are deliberately isolated here. Source/runtime
 identities fail closed if those implementation details change. No pickle-based
@@ -108,7 +108,7 @@ def writer_lock(output: Path) -> Iterator[None]:
 def runtime_identity(device: str = "cpu") -> dict[str, Any]:
     root = Path(__file__).resolve().parents[1]
     names = (
-        "racing_event/ppo.py", "racing_event/rollout.py", "racing_event/metrics.py",
+        "racing_event/ppo.py", "racing_event/rollout.py", "racing_event/parallel_env.py", "racing_event/metrics.py",
         "racing_event/reference_checkpoint.py", "racing_event/evaluation.py",
         "racing_event/evaluation_audit.py", "tools/run_reference_baseline.py",
     )
@@ -169,16 +169,42 @@ def _unpack(value: Any) -> Any:
     return value
 
 
-def snapshot_collector(collector: Any) -> dict[str, Any]:
-    if collector._invalid_reason is not None:
-        raise ValueError("cannot checkpoint an invalid collector")
-    env = collector.env
-    return _pack({
-        "version": VERSION,
+def _snapshot_env(env: Any) -> dict[str, Any]:
+    return {
         "arrays": {name: getattr(env, name).copy() for name in ENV_ARRAYS},
         "car": {field.name: getattr(env.state, field.name).copy() for field in fields(CarStateBatch)},
         "env_rng": env.rng.bit_generator.state,
         "last_info": env.last_info,
+    }
+
+
+def _restore_env(env: Any, data: dict[str, Any]) -> None:
+    if set(data) != {"arrays", "car", "env_rng", "last_info"}:
+        raise ValueError("unsupported environment snapshot")
+    if set(data["arrays"]) != set(ENV_ARRAYS):
+        raise ValueError("incomplete environment snapshot")
+    for name in ENV_ARRAYS:
+        saved, live = data["arrays"][name], getattr(env, name)
+        if saved.shape != live.shape or saved.dtype != live.dtype:
+            raise ValueError(f"invalid environment array {name}")
+        setattr(env, name, saved.copy())
+    if np.any(env.track_indices < 0) or np.any(env.track_indices >= len(env.tracks)):
+        raise ValueError("invalid track indices")
+    if set(data["car"]) != {field.name for field in fields(CarStateBatch)}:
+        raise ValueError("incomplete car snapshot")
+    if any(saved.shape != (env.n_envs,) or saved.dtype != np.dtype("float64") for saved in data["car"].values()):
+        raise ValueError("invalid car state")
+    env.state = CarStateBatch(**data["car"])
+    env.rng.bit_generator.state = data["env_rng"]
+    env.last_info = data["last_info"]
+
+
+def snapshot_collector(collector: Any) -> dict[str, Any]:
+    if collector._invalid_reason is not None:
+        raise ValueError("cannot checkpoint an invalid collector")
+    return _pack({
+        "version": VERSION,
+        "environments": collector.env.each(_snapshot_env),
         "raw_observation": collector._raw_observation,
         "numpy_rng": np.random.get_state(), "python_rng": random.getstate(),
     })
@@ -187,31 +213,16 @@ def snapshot_collector(collector: Any) -> dict[str, Any]:
 def restore_collector(collector: Any, payload: Any) -> None:
     try:
         data = _unpack(payload)
-        if set(data) != {"version", "arrays", "car", "env_rng", "last_info", "raw_observation", "numpy_rng", "python_rng"} or data["version"] != VERSION:
+        if set(data) != {"version", "environments", "raw_observation", "numpy_rng", "python_rng"} or data["version"] != VERSION:
             raise ValueError("unsupported collector snapshot")
         env = collector.env
-        if set(data["arrays"]) != set(ENV_ARRAYS):
-            raise ValueError("incomplete environment snapshot")
-        for name in ENV_ARRAYS:
-            saved, live = data["arrays"][name], getattr(env, name)
-            if saved.shape != live.shape or saved.dtype != live.dtype:
-                raise ValueError(f"invalid environment array {name}")
-            setattr(env, name, saved.copy())
-        if np.any(env.track_indices < 0) or np.any(env.track_indices >= len(env.tracks)):
-            raise ValueError("invalid track indices")
-        car_names = {field.name for field in fields(CarStateBatch)}
-        if set(data["car"]) != car_names:
-            raise ValueError("incomplete car snapshot")
-        for name in car_names:
-            saved = data["car"][name]
-            if saved.shape != (env.n_envs,) or saved.dtype != np.dtype("float64"):
-                raise ValueError("invalid car state")
-        env.state = CarStateBatch(**data["car"])
-        env.rng.bit_generator.state = data["env_rng"]
-        env.last_info = data["last_info"]
         raw = data["raw_observation"]
         if raw is not None and (raw.shape != (env.n_envs, env.observation_size) or raw.dtype != np.dtype("float32")):
             raise ValueError("invalid collector observation")
+        env.each(_restore_env, {worker: (saved,) for worker, saved in enumerate(data["environments"])})
+        env._done = np.concatenate([saved["arrays"]["_done"] for saved in data["environments"]])
+        if raw is not None:
+            env._observation = raw.copy()
         collector._raw_observation = raw
         np.random.set_state(data["numpy_rng"])
         random.setstate(data["python_rng"])
@@ -240,11 +251,15 @@ def restore_local_state(path: Path, trainer: Any) -> None:
         live = trainer.optimizer.state_dict()
         if set(optimizer) != set(live) or len(optimizer["param_groups"]) != 1:
             raise ValueError("invalid optimizer groups")
-        if optimizer["param_groups"] != live["param_groups"]:
+        # The learning rate adapts during training, so only its range is fixed.
+        rate = optimizer["param_groups"][0].get("lr")
+        if type(rate) is not float or not 0.0 < rate <= 1.0:
+            raise ValueError("invalid learning rate")
+        if optimizer["param_groups"] != [{**live["param_groups"][0], "lr": rate}]:
             raise ValueError("optimizer configuration mismatch")
         params = list(trainer.policy.parameters())
-        if optimizer["state"] and set(optimizer["state"]) != set(range(len(params))):
-            raise ValueError("incomplete optimizer state")
+        if not set(optimizer["state"]) <= set(range(len(params))):
+            raise ValueError("unknown optimizer state")
         for index, item in optimizer["state"].items():
             if set(item) != {"step", "exp_avg", "exp_avg_sq"}:
                 raise ValueError("invalid Adam state")
@@ -277,8 +292,7 @@ def publication_hook(stage: str, generation: str) -> None:
 
 def publish(output: Path, generation: str, *, policy: Any, contract: Any,
             normalizer: Any, trainer: Any, collector: Any, state: dict[str, Any],
-            metrics: list[dict[str, Any]], selection: Any, identity: Any,
-            budget_head: str) -> Path:
+            metrics: list[dict[str, Any]], selection: Any, identity: Any) -> Path:
     if GENERATION_RE.fullmatch(generation) is None:
         raise ValueError("invalid generation name")
     parent = output / GENERATIONS
@@ -299,10 +313,10 @@ def publish(output: Path, generation: str, *, policy: Any, contract: Any,
         save_local_state(temporary / "local_state.pt", trainer)
         atomic_json(temporary / "manifest.json", {
             "version": VERSION, "generation": generation, "identity": identity,
-            "budget_head": budget_head,
             "files": {name: sha256(temporary / name) for name in sorted(FILES)},
         })
         fsync_dir(temporary)
+        previous = read_json(output / POINTER)["generation"] if (output / POINTER).exists() else None
         os.rename(temporary, destination)
         fsync_dir(parent)
         fsync_dir(output)
@@ -313,6 +327,10 @@ def publish(output: Path, generation: str, *, policy: Any, contract: Any,
         })
         publication_hook("after_pointer", generation)
         repair_mirrors(output, destination, selection)
+        kept = {generation, previous, None if selection is None else selection["best_generation"]}
+        for stale in parent.iterdir():
+            if GENERATION_RE.fullmatch(stale.name) and stale.name not in kept:
+                shutil.rmtree(stale)
         return destination
     finally:
         if temporary.exists():
@@ -329,7 +347,7 @@ def validate_generation(output: Path, generation: str, manifest_hash: str | None
         if manifest_hash is not None and sha256(directory / "manifest.json") != manifest_hash:
             raise ValueError("reference manifest hash mismatch")
         manifest = read_json(directory / "manifest.json")
-        if not isinstance(manifest, dict) or set(manifest) != {"version", "generation", "identity", "budget_head", "files"} or manifest["version"] != VERSION or manifest["generation"] != generation:
+        if not isinstance(manifest, dict) or set(manifest) != {"version", "generation", "identity", "files"} or manifest["version"] != VERSION or manifest["generation"] != generation:
             raise ValueError("reference generation manifest mismatch")
         if not isinstance(manifest["identity"], dict):
             raise ValueError("invalid reference generation identity")
