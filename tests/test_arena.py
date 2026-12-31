@@ -20,7 +20,7 @@ import urllib.request
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
-from racing_event.arena import ARENA_PATH, LAPS_PATH, Arena, serve_arena
+from racing_event.arena import ARENA_PATH, LAPS_PATH, MESSAGE_BURST, Allowance, Arena, serve_arena
 from racing_event.config import SimulationConfig
 from racing_event.driven_laps import save_lap
 from racing_event.observation import TrainingContract
@@ -157,7 +157,7 @@ class ArenaTests(unittest.TestCase):
         self.assertTrue(room["racing"])
 
         car = [1.5, -2, 0.1, 30, 0]
-        leader.send(json.dumps({"type": "car", "car": car}))
+        leader.send(json.dumps({"type": "cars", "cars": [car]}))
         self.assertEqual(self.until(guest, lambda m: m.get("type") == "cars"), {"type": "cars", "cars": {ann: [car]}})
         late.send(json.dumps({"type": "finish", "time": 1.0}))
         leader.send(json.dumps({"type": "track", "track": "oval"}))
@@ -178,12 +178,12 @@ class ArenaTests(unittest.TestCase):
             ann, ben, cat = (entrant["id"] for entrant in entrants)
             for tick in range(3):
                 for driver, socket in enumerate(sockets[:2]):
-                    socket.send(json.dumps({"type": "car", "car": [tick, driver, 0, 0, 0]}))
+                    socket.send(json.dumps({"type": "cars", "cars": [[tick, driver, 0, 0, 0]]}))
             sent = {key: [[tick, driver, 0, 0, 0] for tick in range(3)] for driver, key in enumerate((ann, ben))}
             self.assertEqual(self.until(sockets[2], lambda m: m.get("type") == "cars")["cars"], sent)
             self.assertEqual(self.until(sockets[0], lambda m: m.get("type") == "cars")["cars"], {ben: sent[ben]})
             # What a driver sent before finishing arrives before the news of the finish.
-            sockets[0].send(json.dumps({"type": "car", "car": [3, 0, 0, 0, 0]}))
+            sockets[0].send(json.dumps({"type": "cars", "cars": [[3, 0, 0, 0, 0]]}))
             sockets[0].send(json.dumps({"type": "finish", "time": 70}))
             news = [self.until(sockets[2], lambda m: m.get("type") in ("cars", "finished"))["type"] for _ in range(2)]
             self.assertEqual(news, ["cars", "finished"])
@@ -232,9 +232,89 @@ class ArenaTests(unittest.TestCase):
         for car in (None, [1, 2, 3], [1, 2, 3, 4, "5"], [1, 2, 3, 4, float("nan")], [1, 2, 3, 4, 1e9], [True, 2, 3, 4, 5]):
             with self.subTest(car=car):
                 leader, _ = self.player("Ann", mode="private")
-                leader.send(json.dumps({"type": "car", "car": car}))
+                leader.send(json.dumps({"type": "cars", "cars": [car]}))
                 with self.assertRaises(ConnectionClosed):
                     self.until(leader, lambda m: False)
+
+    def start_race(self, *names: str) -> tuple[list, list[str], dict]:
+        """Return the players' sockets, the messages that welcomed them and the start of their race."""
+
+        sockets, welcomes = [], []
+        for name in names:
+            sockets.append(self.client(type="join", name=name, mode="quick"))
+            welcomes.append(self.until(sockets[-1], lambda m: m.get("type") == "welcome"))
+        sockets[0].send(json.dumps({"type": "start"}))
+        return sockets, welcomes, [self.until(socket, lambda m: m.get("type") == "drive") for socket in sockets][0]
+
+    def test_a_dropped_player_returns_to_the_same_race(self) -> None:
+        (ann, ben), (_, welcome), race = self.start_race("Ann", "Ben")
+        ann_id, ben_id = (entrant["id"] for entrant in race["entrants"])
+        cars = [[tick, 0, 0, 0, 0] for tick in range(4)]
+        ben.send(json.dumps({"type": "cars", "cars": cars[:3]}))
+        ann.send(json.dumps({"type": "cars", "cars": cars[:2]}))
+        self.until(ben, lambda m: m.get("type") == "cars")
+        ben.close(code=4000)
+        self.until(ann, lambda m: m.get("type") == "room" and m["players"][1]["away"])
+        ann.send(json.dumps({"type": "cars", "cars": cars[2:]}))
+
+        # A page that knows the race gets only what it missed.
+        again = self.client(type="return", key=welcome["key"], run_id=race["run_id"], cars={ann_id: 2})
+        self.assertEqual(json.loads(again.recv(timeout=10)), {"type": "returned", "run_id": race["run_id"], "states": 3})
+        self.assertEqual(self.until(again, lambda m: m.get("type") == "cars")["cars"], {ann_id: cars[2:]})
+        self.until(ann, lambda m: m.get("type") == "room" and not m["players"][1]["away"])
+
+        # One that does not is told everything, even while the old connection still seems alive.
+        ann.send(json.dumps({"type": "finish", "time": 70}))
+        self.until(again, lambda m: m.get("type") == "finished")
+        newest = self.client(type="return", key=welcome["key"], run_id=None, cars={})
+        self.assertEqual(self.until(newest, lambda m: m.get("type") == "drive")["entrants"], race["entrants"])
+        self.assertEqual(self.until(newest, lambda m: m.get("type") == "cars")["cars"], {ann_id: cars})
+        self.assertEqual(self.until(newest, lambda m: m.get("type") == "finished")["id"], ann_id)
+        again.close()
+        newest.send(json.dumps({"type": "finish", "time": 71}))
+        room = self.until(ann, lambda m: m.get("type") == "room" and m["results"])
+        self.assertEqual([(r["id"], r["lap_time_s"]) for r in room["results"]], [(ann_id, 70), (ben_id, 71)])
+
+    def test_a_dropped_players_seat_is_kept_only_for_a_while(self) -> None:
+        with mock.patch("racing_event.arena.RETURN_S", 0.2):
+            (ann, ben), (_, welcome), _ = self.start_race("Ann", "Ben")
+            ben.close(code=4000)
+            self.assertIsNone(self.until(ann, lambda m: m.get("type") == "finished")["time"])
+            self.assertEqual(len(self.until(ann, lambda m: m.get("type") == "room" and len(m["players"]) == 1)["players"]), 1)
+        for key in (welcome["key"], None, "guess"):
+            with self.subTest(key=key), self.assertRaises(ConnectionClosed):
+                self.until(self.client(type="return", key=key, run_id=None, cars={}), lambda m: False)
+
+    def test_time_without_a_connection_does_not_count_against_a_lap(self) -> None:
+        with mock.patch.multiple("racing_event.arena", DRIVE_START_S=0.0, DRIVE_SLACK_S=0.0):
+            (ann,), (welcome,), race = self.start_race("Ann")
+            ann.close(code=4000)
+            time.sleep(0.3)
+            again = self.client(type="return", key=welcome["key"], run_id=race["run_id"], cars={})
+            again.send(json.dumps({"type": "finish", "time": 0.25}))
+            room = self.until(again, lambda m: m.get("type") == "room" and m["results"])
+        self.assertEqual(room["results"][0]["lap_time_s"], 0.25)
+
+    def test_a_flood_of_messages_ends_the_connection(self) -> None:
+        flooder, _ = self.player("Ann", mode="private")
+        with self.assertRaises(ConnectionClosed) as caught:
+            for _ in range(1000):
+                flooder.send(json.dumps({"type": "driver", "automatic": False}))
+            self.until(flooder, lambda m: False)
+        self.assertEqual(caught.exception.rcvd.reason, "too many messages")
+
+    def test_an_allowance_refills_but_never_beyond_its_burst(self) -> None:
+        allowance = Allowance(0.0)
+        self.assertEqual(sum(allowance.take(100.0) for _ in range(2 * MESSAGE_BURST)), MESSAGE_BURST)
+        self.assertTrue(allowance.take(200.0))
+
+    def test_no_car_has_more_states_than_a_race_can_last(self) -> None:
+        with mock.patch("racing_event.arena.MAX_STATES", 3):
+            (ann,), _, _ = self.start_race("Ann")
+            for _ in range(2):
+                ann.send(json.dumps({"type": "cars", "cars": [[0, 0, 0, 0, 0]] * 2}))
+            with self.assertRaises(ConnectionClosed):
+                self.until(ann, lambda m: False)
 
     def test_points_count_only_cars_that_were_beaten(self) -> None:
         names = ("Ann", "Ben", "Cat", "Dee")

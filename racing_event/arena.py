@@ -46,6 +46,12 @@ MAX_CAR_VALUE = 1e6
 CARS_WAIT_S = 1 / 30  # How long a car's state waits for the others', to travel in one message.
 LAP_WAIT_S = 10.0  # How long the next part of a lap may take to arrive.
 MAX_MESSAGE_BYTES = 4096
+MESSAGES_PER_S = 40  # More than twice what a race needs...
+MESSAGE_BURST = 120  # ...and room for what piles up on an uneven connection.
+MAX_STATES = 10_000  # Of one car in one race, which is more than its time limit allows.
+RETURN_S = 30.0  # How long the seat of a player whose connection dropped stays free.
+CLOSE_S = 1.0  # How long a connection that we close may take to agree; a flooding one never does.
+PING_S = 10.0  # How often, and for how long, a silent connection is checked.
 
 
 class ArenaError(ValueError):
@@ -66,6 +72,18 @@ class Peer:
         broadcast([self.socket], json.dumps(message, separators=(",", ":")))
 
 
+class Allowance:
+    """How many messages a connection may still send. It refills with time."""
+
+    def __init__(self, now: float):
+        self.left, self.at = float(MESSAGE_BURST), now
+
+    def take(self, now: float) -> bool:
+        self.left = min(MESSAGE_BURST, self.left + (now - self.at) * MESSAGES_PER_S) - 1
+        self.at = now
+        return self.left >= 0
+
+
 @dataclass(eq=False)
 class Player:
     peer: Peer
@@ -75,12 +93,23 @@ class Player:
     """Whether a model drives this player's car, in the player's own browser."""
 
     points: int = 0
+    key: str = field(default_factory=lambda: secrets.token_urlsafe(16))
+    """The player's secret, to return with after the connection dropped."""
+
+    heard_at: float = 0.0
+    away_s: float = 0.0
+    """Time without a connection in this race: a finish may be reported that much later."""
+
+    removal: asyncio.TimerHandle | None = None
+    """Set while the player's connection is lost."""
 
 
 @dataclass(eq=False)
 class Drive:
     """A race in progress."""
 
+    run_id: str
+    track_id: str
     names: dict[str, str]
     starts_at: float
     timer: asyncio.TimerHandle
@@ -88,7 +117,12 @@ class Drive:
     """Lap times of those who are done; None for a driver who gave up."""
 
     cars: dict[str, list[list[float]]] = field(default_factory=dict)
-    """States of the cars that the other drivers have not been sent yet."""
+    """Every state of each car so far."""
+
+    seen: dict[str, dict[str, int]] = field(default_factory=dict)
+    """How many of each car's states a driver has been sent."""
+
+    sending: bool = False
 
 
 @dataclass(eq=False)
@@ -127,27 +161,42 @@ class Arena:
 
         peer = Peer(socket)
         member: Player | None = None
+        dropped = False
+        clock = asyncio.get_running_loop().time
+        allowance = Allowance(clock())
         try:
             async for raw in socket:
+                if member is not None and member.peer is not peer:
+                    return  # The player is back on a newer connection.
+                if not allowance.take(clock()):
+                    await socket.close(code=1008, reason="too many messages")
+                    return
                 try:
                     message = json.loads(raw)
                     if not isinstance(message, dict):
                         raise ArenaError("Messages must be JSON objects")
                     if member is not None:
+                        member.heard_at = clock()
                         self.player_message(member, message)
                     elif message.get("type") == "join":
                         member = self.join(peer, message)
+                    elif message.get("type") == "return":
+                        member = self.come_back(peer, message)
                     else:
                         raise ArenaError("Join a room first")
                 except ArenaError as exc:
                     peer.send({"type": "error", "message": str(exc)})
                 except (ValueError, TypeError, LookupError, RecursionError):
                     await socket.close(code=1008, reason="invalid message")
+                    return
         except ConnectionClosed:
-            pass  # A dropped connection leaves the same way as a closed one.
+            dropped = True  # Closing the page ends the loop without an error.
         finally:
-            if member is not None:
-                self.leave(member)
+            if member is not None and member.peer is peer:
+                if dropped:
+                    self.keep_seat(member)
+                else:
+                    self.leave(member)
 
     # Players ---------------------------------------------------------------
 
@@ -170,11 +219,13 @@ class Arena:
             room = room or self.open_room(public=mode == "quick")
         else:
             raise ArenaError("Unknown way to join")
-        player = Player(peer, str(next(self.ids)), name)
+        player = Player(peer, str(next(self.ids)), name, heard_at=asyncio.get_running_loop().time())
         room.players.append(player)
         peer.send({
             "type": "welcome",
             "player_id": player.player_id,
+            "key": player.key,
+            "return_s": RETURN_S,
             "tracks": {key: track["meta"].get("display_name", key) for key, track in self.tracks.items()},
         })
         self.announce(room)
@@ -193,6 +244,8 @@ class Arena:
 
     def leave(self, player: Player) -> None:
         room = self.room_of(player)
+        if player.removal is not None:
+            player.removal.cancel()
         room.players.remove(player)
         if room.players:
             self.finish_driver(room, player, None)
@@ -202,10 +255,51 @@ class Arena:
             room.drive.timer.cancel()
         del self.rooms[room.code]
 
+    def keep_seat(self, player: Player) -> None:
+        """Give a player whose connection dropped some time to return."""
+
+        player.removal = asyncio.get_running_loop().call_later(RETURN_S, self.leave, player)
+        self.announce(self.room_of(player))
+
+    def come_back(self, peer: Peer, message: dict[str, Any]) -> Player:
+        """Give a player's seat to a new connection, and tell it what it missed.
+
+        The message has the ``run_id`` of the race it knows, and how many states it has of each car.
+        """
+
+        player = next((p for room in self.rooms.values() for p in room.players if p.key == message.get("key")), None)
+        if player is None:
+            raise ValueError("no such player")
+        had = message.get("cars")
+        if not isinstance(had, dict) or not all(type(n) is int and n >= 0 for n in had.values()):
+            raise ValueError("invalid count of states")
+        now = asyncio.get_running_loop().time()
+        if player.removal is not None:
+            player.removal.cancel()
+        player.away_s += now - player.heard_at
+        player.peer, player.removal, player.heard_at = peer, None, now
+        room = self.room_of(player)
+        drive = room.drive if room.drive is not None and player.player_id in room.drive.names else None
+        peer.send({
+            "type": "returned",
+            "run_id": drive and drive.run_id,
+            "states": len(drive.cars.get(player.player_id, ())) if drive else 0,
+        })
+        if drive is not None:
+            known = message.get("run_id") == drive.run_id
+            if not known:
+                self.send_drive(drive, player)
+            drive.seen[player.player_id] = had if known else {}
+            self.send_new_cars(drive, player)
+            for key, seconds in drive.times.items():
+                peer.send({"type": "finished", "id": key, "time": seconds})
+        self.announce(room)
+        return player
+
     def player_message(self, player: Player, message: dict[str, Any]) -> None:
         room, kind = self.room_of(player), message.get("type")
-        if kind == "car":
-            self.relay_car(room, player, message.get("car"))
+        if kind == "cars":
+            self.relay_cars(room, player, message.get("cars"))
             return
         if kind == "finish":
             self.finish_driver(room, player, message.get("time"))
@@ -230,41 +324,67 @@ class Arena:
     def start_drive(self, room: Room) -> None:
         loop = asyncio.get_running_loop()
         room.results = []
-        room.drive = Drive(
+        room.drive = drive = Drive(
+            run_id=secrets.token_hex(8),
+            track_id=room.track_id,
             names={p.player_id: f"{p.name} (model)" if p.automatic else p.name for p in room.players},
             starts_at=loop.time() + DRIVE_START_S,
             timer=loop.call_later(DRIVE_START_S + DRIVE_LIMIT_S, self.end_drive, room),
         )
-        message = {
-            "type": "drive", "run_id": secrets.token_hex(8), "track": room.track_id, "starts_in_s": DRIVE_START_S,
-            "entrants": [{"id": key, "name": name} for key, name in room.drive.names.items()],
-        }
         for player in room.players:
-            player.peer.send(message)
+            player.away_s = 0.0
+            self.send_drive(drive, player)
 
-    def relay_car(self, room: Room, player: Player, car: Any) -> None:
-        """Take a car's next state, for everybody else in the race."""
+    def send_drive(self, drive: Drive, player: Player) -> None:
+        """Tell a driver about the race. For one who returns, it may have started already."""
 
-        if not isinstance(car, list) or len(car) != CAR_FIELDS or not all(
-            type(value) in (int, float) and -MAX_CAR_VALUE <= value <= MAX_CAR_VALUE for value in car
+        player.peer.send({
+            "type": "drive", "run_id": drive.run_id, "track": drive.track_id,
+            "starts_in_s": round(drive.starts_at - asyncio.get_running_loop().time(), 3),
+            "entrants": [{"id": key, "name": name} for key, name in drive.names.items()],
+        })
+
+    def relay_cars(self, room: Room, player: Player, states: Any) -> None:
+        """Take the next states of a player's car, for everybody else in the race."""
+
+        if not isinstance(states, list) or not all(
+            isinstance(car, list) and len(car) == CAR_FIELDS
+            and all(type(value) in (int, float) and -MAX_CAR_VALUE <= value <= MAX_CAR_VALUE for value in car)
+            for car in states
         ):
-            raise ValueError("invalid car state")
-        if room.drive is None or player.player_id not in room.drive.names or player.player_id in room.drive.times:
-            return  # It was on its way when the race ended.
-        if not room.drive.cars:
+            raise ValueError("invalid car states")
+        drive = room.drive
+        if drive is None or player.player_id not in drive.names or player.player_id in drive.times:
+            return  # They were on their way when the race ended.
+        known = drive.cars.setdefault(player.player_id, [])
+        if len(known) + len(states) > MAX_STATES:
+            raise ValueError("too many car states")
+        known.extend(states)
+        if not drive.sending:
+            drive.sending = True
             asyncio.get_running_loop().call_later(CARS_WAIT_S, self.send_cars, room)
-        room.drive.cars.setdefault(player.player_id, []).append(car)
 
     def send_cars(self, room: Room) -> None:
-        """Send every driver the new states of the others, in order: each one stands for a moment of the race."""
+        """Send every driver the new states of the others."""
 
         if room.drive is None:
             return
-        cars, room.drive.cars = room.drive.cars, {}
+        room.drive.sending = False
         for player in room.players:
-            others = {key: states for key, states in cars.items() if key != player.player_id}
-            if others and player.player_id in room.drive.names:
-                player.peer.send({"type": "cars", "cars": others})
+            if player.player_id in room.drive.names:
+                self.send_new_cars(room.drive, player)
+
+    def send_new_cars(self, drive: Drive, player: Player) -> None:
+        """Send a driver the others' states it has not had, in order: each one stands for a moment of the race."""
+
+        seen = drive.seen.setdefault(player.player_id, {})
+        cars = {
+            key: states[seen.get(key, 0):] for key, states in drive.cars.items()
+            if key != player.player_id and len(states) > seen.get(key, 0)
+        }
+        if cars:
+            player.peer.send({"type": "cars", "cars": cars})
+            seen.update({key: len(drive.cars[key]) for key in cars})
 
     def finish_driver(self, room: Room, player: Player, seconds: Any) -> None:
         """Record a driver's lap time, or None for giving up."""
@@ -276,7 +396,7 @@ class Arena:
             return
         loop = asyncio.get_running_loop()
         if seconds is not None:
-            seconds = max(seconds, loop.time() - drive.starts_at - DRIVE_SLACK_S)
+            seconds = max(seconds, loop.time() - drive.starts_at - player.away_s - DRIVE_SLACK_S)
             if not any(time is not None for time in drive.times.values()):
                 drive.timer.cancel()
                 drive.timer = loop.call_later(DRIVE_GRACE_S, self.end_drive, room)
@@ -313,7 +433,10 @@ class Arena:
             "racing": room.drive is not None,
             "seats": MAX_ENTRANTS,
             "players": [
-                {"id": p.player_id, "name": p.name, "automatic": p.automatic, "points": p.points}
+                {
+                    "id": p.player_id, "name": p.name, "automatic": p.automatic, "points": p.points,
+                    "away": p.removal is not None,
+                }
                 for p in room.players
             ],
             "results": room.results,
@@ -440,6 +563,9 @@ async def serve_arena(
         process_request=static_responder(web_root, index, {"game.json": lambda _query: game, "rules.json": rules}, private),
         max_size=MAX_MESSAGE_BYTES,
         max_queue=4,
+        ping_interval=PING_S,
+        ping_timeout=PING_S,
+        close_timeout=CLOSE_S,
         server_header="synapse-arena",
     ) as server:
         if ready is not None:

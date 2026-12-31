@@ -10,21 +10,27 @@ import { Road } from './road.js';
 
 const NOTICE_S = 6;
 const TICKS_PER_STATE = 2; // The others are sent every second state of the player's car.
+const STATES_PER_MESSAGE = 50; // The server takes messages of up to 4 KB.
+const RETRY_MS = 1000;
+const REFUSED = 1008; // The server's reason to close a connection for good.
+const DROPPED = 4000; // Any code that does not mean that the player left.
 
 const game = await (await fetch('game.json')).json();
 const player = new Player(game.config, {
-  tick: (state) => { if (drive.contest.racing) sendCar(drive.contest.record(state)); },
+  tick: (state) => { if (drive.contest.racing) drive.contest.record(state); },
   lap: (seconds) => { if (drive.contest.racing) finishDrive(seconds); },
 });
 
 let socket = null;
 let me = null;
+let seat = null; // How to return to it, and until when once the connection is lost.
 let room = null;
 let drive = null;
 
 // Lobby --------------------------------------------------------------------
 
-const send = (message) => socket.send(JSON.stringify(message));
+const connected = () => socket?.readyState === WebSocket.OPEN;
+const send = (message) => { if (connected()) socket.send(JSON.stringify(message)); };
 
 /** Show the panel that matches the current state. */
 function render() {
@@ -40,9 +46,10 @@ function render() {
   $('room-code').textContent = room.code;
   $('players').replaceChildren(...room.players.map((player) => {
     const item = document.createElement('li');
+    const about = `${player.automatic ? 'model, ' : ''}${player.points} pts`;
     item.append(
       element('span', 'name', player.id === me ? `${player.name} (you)` : player.name),
-      element('span', 'detail', `${player.automatic ? 'model, ' : ''}${player.points} pts`),
+      element('span', 'detail', player.away ? 'reconnecting…' : about),
     );
     return item;
   }));
@@ -64,27 +71,63 @@ function render() {
   else $('start').textContent = `Waiting for ${room.players[0].name} to start`;
 }
 
-function connect(join) {
+/** Open a connection that begins with the message that `greet` returns. */
+function connect(greet) {
   const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
-  socket = new WebSocket(`${scheme}://${location.host}/arena/v1`);
-  socket.addEventListener('open', () => send({ type: 'join', ...join }));
-  socket.addEventListener('message', ({ data }) => receive(data));
-  socket.addEventListener('close', () => {
-    if (room !== null) notify('Disconnected from the arena.', NOTICE_S);
-    socket = null;
-    room = null;
-    endDrive();
-    render();
-  });
-  socket.addEventListener('error', () => notify('Could not reach the arena.', NOTICE_S));
+  const opened = new WebSocket(`${scheme}://${location.host}/arena/v1`);
+  socket = opened;
+  opened.addEventListener('open', () => send(greet()));
+  opened.addEventListener('message', ({ data }) => { if (socket === opened) receive(data); });
+  opened.addEventListener('close', ({ code }) => { if (socket === opened) loseConnection(code); });
+  opened.addEventListener('error', () => { if (seat === null) notify('Could not reach the arena.', NOTICE_S); });
+}
+
+/** Try to return to the player's seat while it is kept. The car drives on meanwhile, as it is simulated here. */
+function loseConnection(code) {
+  socket = null;
+  if (seat !== null && code !== REFUSED) {
+    if (seat.until === null) {
+      seat.until = performance.now() + seat.seconds * 1000;
+      notify('Connection lost. Reconnecting…', seat.seconds);
+    }
+    if (performance.now() < seat.until) {
+      setTimeout(() => connect(askForSeat), RETRY_MS);
+      return;
+    }
+  }
+  if (seat !== null) notify('Disconnected from the arena.', NOTICE_S);
+  seat = null;
+  room = null;
+  endDrive();
+  render();
+}
+
+function askForSeat() {
+  const cars = Object.fromEntries([...drive?.laps ?? []].map(([id, lap]) => [id, lap.frames.length]));
+  return { type: 'return', key: seat.key, run_id: drive?.runId ?? null, cars };
+}
+
+/** The player has the seat back. Send what the server missed of this race. */
+function resume({ run_id: runId, states }) {
+  seat.until = null;
+  notify('Back online.', 2);
+  send({ type: 'driver', automatic: player.automatic });
+  if (drive === null || drive.runId !== runId) return;
+  drive.sent = states;
+  if (drive.contest === null) return;
+  sendCars();
+  if (!drive.contest.racing) sendFinish();
 }
 
 function receive(raw) {
   const message = JSON.parse(raw);
   if (message.type === 'welcome') {
     me = message.player_id;
+    seat = { key: message.key, seconds: message.return_s, until: null };
     if (player.automatic) setDriver(player.driver);
     $('track').replaceChildren(...Object.entries(message.tracks).map(([id, name]) => new Option(name, id)));
+  } else if (message.type === 'returned') {
+    resume(message);
   } else if (message.type === 'room') {
     room = message;
     history.replaceState(null, '', `?room=${room.code}`);
@@ -115,7 +158,8 @@ $('join-form').addEventListener('submit', (event) => {
   if (socket !== null) return;
   const name = $('name').value;
   localStorage.setItem('synapse-name', name);
-  connect({ name, mode: event.submitter.value, room: $('code').value });
+  const join = { type: 'join', name, mode: event.submitter.value, room: $('code').value };
+  connect(() => join);
 });
 $('invite').addEventListener('click', async () => {
   try {
@@ -135,7 +179,8 @@ $('start').addEventListener('click', () => send({ type: 'start' }));
 /** Load the track, then race the others and enough house drivers to fill the grid. The start is already set. */
 async function beginDrive({ run_id: runId, track, starts_in_s: countdown, entrants }) {
   endDrive();
-  const mine = { clock: performance.now(), laps: new Map(), contest: null };
+  // After a lost connection, the race may have started already.
+  const mine = { runId, clock: performance.now() + Math.min(0, countdown) * 1000, laps: new Map(), contest: null, sent: 0 };
   drive = mine;
   // States may arrive while the track loads, so every rival needs a lap to put them in.
   const road = new Road(game.tracks[track]);
@@ -154,15 +199,24 @@ async function beginDrive({ run_id: runId, track, starts_in_s: countdown, entran
   const house = recorded.drivers.slice(0, room.seats - entrants.length);
   rivals.push(...house.map((lap) => ({ name: lap.name, lap: new Lap(road, recorded, lap) })));
   drive.contest = new Contest(player, format, rivals);
-  drive.contest.restart(countdown);
+  drive.contest.restart(Math.max(0, countdown));
   drive.contest.hideResults();
   render();
 }
 
-/** Tell the others where the player's car is, but not at every tick: they work out what is in between. */
-function sendCar(frame) {
-  if ((drive.contest.mine.frames.length - 1) % TICKS_PER_STATE === 0) send({ type: 'car', car: frame });
+/** Tell the others where the player's car has been, but not at every tick: they work out what is in between. */
+function sendCars() {
+  const { frames } = drive.contest.mine;
+  while (connected() && drive.sent * TICKS_PER_STATE < frames.length) {
+    const cars = [];
+    for (; cars.length < STATES_PER_MESSAGE && drive.sent * TICKS_PER_STATE < frames.length; drive.sent++) {
+      cars.push(frames[drive.sent * TICKS_PER_STATE]);
+    }
+    send({ type: 'cars', cars });
+  }
 }
+
+const sendFinish = () => send({ type: 'finish', time: drive.contest.mine.time });
 
 function endDrive() {
   if (drive === null) return;
@@ -175,7 +229,8 @@ function endDrive() {
 function finishDrive(seconds) {
   drive.contest.finish(seconds);
   $('panel-text').textContent = lapTime(seconds);
-  send({ type: 'finish', time: seconds });
+  sendCars();
+  sendFinish();
 }
 
 function retire() {
@@ -183,7 +238,7 @@ function retire() {
   drive.contest.mine.out = true;
   $('panel-text').textContent = '';
   drive.contest.showResults();
-  send({ type: 'finish', time: null });
+  sendFinish();
 }
 
 /** Another driver has finished, or given up when there is no time. */
@@ -202,7 +257,7 @@ function closeDrive() {
     endDrive();
     return;
   }
-  for (const lap of drive.laps.values()) lap.out ||= lap.time === null;
+  for (const { id, lap_time_s: time } of room.results) noteFinish({ id, time });
   if (drive.contest.racing) {
     drive.contest.mine.out = true;
     $('panel-text').textContent = 'Out of time';
@@ -215,12 +270,20 @@ function drawDrive(now) {
   const seconds = Math.max(0, (now - drive.clock) / 1000);
   drive.clock += seconds * 1000;
   drive.contest.draw(seconds);
+  if (drive.contest.racing) sendCars();
 }
 
 $('retire').addEventListener('click', retire);
 $('to-room').addEventListener('click', () => {
   endDrive();
   render();
+});
+
+// Waiting for the browser to notice a dead connection by itself can take a minute.
+addEventListener('offline', () => {
+  if (seat === null || socket === null) return;
+  socket.close(DROPPED);
+  loseConnection(DROPPED);
 });
 
 $('cinematic').addEventListener('click', () => player.toggleCinematic());
