@@ -2,11 +2,13 @@
 
 import { Contest } from './contest.js';
 import { Lap } from './laps.js';
+import { saveLesson } from './lesson.js';
 import { openModel, setUpModelPicker } from './model.js';
 import { $ } from './page.js';
 import { lapTime } from './playback.js';
 import { Player } from './player.js';
-import { bestRace, saveRace, setUpTrackPicker } from './saved.js';
+import { Recorder } from './recorder.js';
+import { bestRace, saveRace, setUpTrackPicker, setWantsToTeach, wantsToTeach } from './saved.js';
 
 const MAX_FRAME_S = 0.1; // After a pause, carry on instead of catching up.
 
@@ -15,9 +17,15 @@ let laps = null;
 let contest = null;
 let paused = false;
 let improved = false;
+let recorder = null; // Every race the player drives, so it can be kept whenever they decide to.
 
 const player = new Player(game.config, {
-  tick: (state) => { if (contest.racing) contest.record(state); },
+  tick: (state, action) => {
+    if (!contest.racing) return;
+    contest.record(state);
+    recorder.add(state, action);
+  },
+  wall: () => { if (contest.racing) recorder.crash(); }, // The car rolls on after the finish.
   lap: (seconds) => { if (contest.racing) finish(seconds); },
 });
 
@@ -45,6 +53,8 @@ function restart() {
   if (improved) lineUp();
   improved = false;
   paused = false;
+  recorder = new Recorder();
+  recorder.start(player.track);
   contest.restart();
 }
 
@@ -52,6 +62,7 @@ function setPaused(value) {
   if (contest === null || !contest.racing) return;
   paused = value;
   $('panel').hidden = !paused;
+  $('lesson').hidden = true;
   $('panel-title').textContent = 'Paused';
   $('panel-text').textContent = '';
   $('results').replaceChildren();
@@ -65,9 +76,37 @@ function finish(seconds) {
   contest.finish(seconds);
   $('resume').hidden = true;
   $('panel-text').textContent = lapTime(seconds);
+  offerLesson();
   if (player.automatic) return; // The best race is for the player's own driving.
   improved = saveRace(player.track, { lap_time_s: seconds, frames: contest.mine.frames });
   $('panel-text').textContent += previous === null ? ', your first finish' : comparison(seconds - previous.lap_time_s);
+}
+
+/** After a race the player drove, ask whether to keep it to teach models with. */
+function offerLesson() {
+  $('lesson').hidden = player.automatic || !$('teach').checked;
+  $('lesson-choices').hidden = recorder.crashed;
+  $('lesson-text').textContent = recorder.crashed
+    ? 'You hit a wall, so this lap can’t teach a model. Only laps without a crash can.'
+    : 'No crashes! Save this lap to teach a model?';
+}
+
+async function keepLesson() {
+  $('lesson-choices').hidden = true;
+  $('lesson-text').textContent = 'Saving…';
+  const kept = recorder;
+  let text = 'Saved. Choose it in the Workshop under “Who teaches it”.';
+  try {
+    await saveLesson(kept.export(game.config));
+  } catch (error) {
+    text = `Not saved: ${error.message}.`;
+  }
+  if (kept === recorder) $('lesson-text').textContent = text;
+}
+
+function setTeach(value) {
+  $('teach').checked = value;
+  setWantsToTeach(value);
 }
 
 const comparison = (change) => (
@@ -79,6 +118,7 @@ function setDriver(driver) {
   player.setDriver(driver);
   $('driver-status').textContent = player.automatic ? 'Your model drives.' : 'You drive.';
   $('model-clear').hidden = !player.automatic;
+  $('teach-choice').hidden = player.automatic;
   restart();
 }
 
@@ -86,9 +126,17 @@ player.listen({
   KeyR: restart,
   Escape: () => setPaused(!paused),
   KeyP: () => setPaused(!paused),
+  KeyL: () => setTeach(!$('teach').checked),
 });
 addEventListener('blur', () => setPaused(true));
 $('resume').addEventListener('click', () => setPaused(false));
+$('teach').addEventListener('change', ({ target }) => {
+  setTeach(target.checked);
+  target.blur(); // Space is the brake.
+});
+$('lesson-save').addEventListener('click', keepLesson);
+$('lesson-drop').addEventListener('click', () => { $('lesson').hidden = true; });
+setTeach(wantsToTeach());
 $('restart').addEventListener('click', restart);
 
 setUpModelPicker(async (files) => setDriver(await openModel(files, game.engine)));

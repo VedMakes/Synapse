@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from functools import partial
 import json
 from pathlib import Path
+import socket
+import tempfile
 import threading
 import time
 import unittest
@@ -15,10 +18,12 @@ import urllib.request
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
-from racing_event.arena import ARENA_PATH, Arena, serve_arena
+from racing_event.arena import ARENA_PATH, LAPS_PATH, Arena, serve_arena
 from racing_event.config import SimulationConfig
+from racing_event.driven_laps import save_lap
 from racing_event.observation import TrainingContract
 from racing_event.trajectory import engine_code_hash
+from tests.test_driven_laps import CONFIG, TRACK, record_lap
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,6 +33,9 @@ RAW_CONFIG = json.loads((ROOT / "config/simulation.json").read_text(encoding="ut
 
 class ArenaTests(unittest.TestCase):
     def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.laps = Path(folder.name)
         self.arena = Arena({"oval": json.loads(TRACK_PATH.read_text(encoding="utf-8"))}, RAW_CONFIG)
         started = threading.Event()
         self.loop = asyncio.new_event_loop()
@@ -40,6 +48,7 @@ class ArenaTests(unittest.TestCase):
             self.task = asyncio.current_task()
             await serve_arena(
                 self.arena, web_root=ROOT / "renderer", index="menu.html", host="127.0.0.1", port=0, ready=ready,
+                save_lap=partial(save_lap, directory=self.laps, config=CONFIG, tracks=[TRACK]),
             )
 
         def main() -> None:
@@ -53,6 +62,33 @@ class ArenaTests(unittest.TestCase):
         self.addCleanup(self.stop)
         self.assertTrue(started.wait(10))
         self.url = f"ws://127.0.0.1:{self.port}{ARENA_PATH}"
+
+    def send_lap(self, text: str, origin: str | None = None) -> dict[str, object]:
+        origin = origin or f"http://127.0.0.1:{self.port}"
+        with connect(f"ws://127.0.0.1:{self.port}{LAPS_PATH}", origin=origin) as peer:
+            for start in range(0, len(text), 4000):
+                peer.send(text[start:start + 4000])
+            peer.send("")
+            return json.loads(peer.recv(timeout=10))
+
+    def test_a_clean_lap_is_kept_for_the_workshop(self) -> None:
+        self.assertEqual(self.send_lap(json.dumps(record_lap())), {"saved": True})
+        self.assertEqual(len(list(self.laps.glob("*.json"))), 1)
+
+    def test_a_crashed_lap_is_refused(self) -> None:
+        lap = record_lap()
+        lap["runs"][0]["crashed"] = True
+        self.assertIn("without a crash", self.send_lap(json.dumps(lap))["error"])
+        self.assertEqual(list(self.laps.iterdir()), [])
+
+    def test_only_our_own_pages_on_this_computer_may_save_laps(self) -> None:
+        for origin in ("https://elsewhere.example", "https://game.trycloudflare.com"):
+            self.assertIn("computer that runs the game", self.send_lap("", origin=origin)["error"])
+        # A tunnel connects from this computer, under its public name.
+        with socket.create_connection(("127.0.0.1", self.port)) as tunnel:
+            address = "ws://game.trycloudflare.com" + LAPS_PATH
+            with connect(address, sock=tunnel, origin="http://game.trycloudflare.com") as peer:
+                self.assertIn("computer that runs the game", json.loads(peer.recv(timeout=10))["error"])
 
     def stop(self) -> None:
         self.loop.call_soon_threadsafe(self.task.cancel)

@@ -82,7 +82,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--rollout-length", type=int, default=PPOHyperparameters.rollout_length)
     parser.add_argument("--seed", type=int, default=17)
     parser.add_argument("--warm-start", type=Path, help="imitation/reference artifact directory; new optimizer, NOT exact source resume")
-    parser.add_argument("--teacher-rounds", type=int, default=0, help="let a new run first copy the scripted teacher for this many rounds")
+    parser.add_argument("--teacher-rounds", type=int, default=0, help="let a new run first copy a teacher for this many rounds")
+    parser.add_argument("--teacher-laps", type=Path, nargs="*", default=[], help="saved laps that teach their track instead of the scripted driver")
     parser.add_argument("--init-from", type=Path, help="fork a run/artifact with a fresh optimizer and current reward")
     parser.add_argument("--model", type=Path, help="participant model.py exposing build_actor(obs_size) and optional build_critic")
     parser.add_argument("--hparams", type=Path, help="JSON object overriding PPO hyperparameters")
@@ -299,7 +300,7 @@ def run(args: argparse.Namespace, stop: threading.Event | None = None) -> dict[s
 
 
 def _learn_from_teacher(args: argparse.Namespace, output: Path, stop: threading.Event) -> Path:
-    """Teach a new driver to copy the scripted teacher, and return where it was saved."""
+    """Teach a new driver to copy its teachers, and return where it was saved."""
 
     lesson = [
         "--track-dir", str(args.track_dir), "--config", str(args.config), "--output-dir", str(output),
@@ -307,6 +308,7 @@ def _learn_from_teacher(args: argparse.Namespace, output: Path, stop: threading.
     ]
     if getattr(args, "model", None) is not None:
         lesson += ["--model", str(args.model)]
+    lesson += ["--laps", *map(str, getattr(args, "teacher_laps", []))]
     imitation.train(imitation.parse_args(lesson), stop)
     return output
 

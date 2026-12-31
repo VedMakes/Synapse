@@ -13,6 +13,7 @@
   <aside id="standings" class="tower">
     <header><p id="place"></p><p id="clock">0:00.00</p></header>
     <ol id="standing-list"></ol>
+    <label id="teach-choice" class="help"><input id="teach" type="checkbox"> Record for training (L)</label>
     <p class="help">R to restart, Esc to pause or change the driver</p>
   </aside>
   <p id="notice" role="status" hidden></p>
@@ -20,6 +21,13 @@
   <main id="panel" class="panel" hidden>
     <h2 id="panel-title" role="status"></h2>
     <p id="panel-text"></p>
+    <div id="lesson" hidden>
+      <p id="lesson-text" role="status"></p>
+      <div id="lesson-choices" class="row">
+        <button id="lesson-save" class="primary" type="button">Save lap</button>
+        <button id="lesson-drop" type="button">Don’t save</button>
+      </div>
+    </div>
     <ol id="results" class="tower"></ol>
     <div id="map"></div>
     <div class="choices">

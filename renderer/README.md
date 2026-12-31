@@ -55,6 +55,8 @@ A modern, broadcast-grade **2.5D WebGL F1 TV Chase Viewer** built with Three.js 
   - Online, you hear the race from the car you follow. The other cars come from where they are on the track, with a Doppler effect (`hearing.js`).
   - The grandstands cheer (`crowd.js`), louder as you get closer.
   - Starts at the first key press or click. `M` mutes it, and the choice is remembered.
+- **🎓 Laps that teach (solo race):**
+  - **Record for training** (`L`) asks after a lap without a crash whether to save it. `recorder.js` records, `lesson.js` sends it to the game server, and the Workshop offers it under **Who teaches it**.
 - **🏁 Neo-Brutalist F1 TV Broadcast Graphics UI:**
   - **Broadcast Typography:** Authentic F1 broadcast typography using `Titillium Web` (italic bold caps), `Chakra Petch` HUD numerals, and `JetBrains Mono` telemetry readouts.
   - **F1 Steering Wheel 15-LED Shift Light HUD:** 15 sequential RPM LEDs (5 Green $\rightarrow$ 5 Red $\rightarrow$ 5 Blue) with redline flashing at $>92\%$ RPM.

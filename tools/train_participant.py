@@ -132,6 +132,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--hparams", type=Path, default=None, help="optional JSON PPO hyperparameter snapshot")
     parser.add_argument("--init-from", type=Path, default=None, help="optional run/artifact to warm-start in a new output directory")
     parser.add_argument("--teacher-rounds", type=int, default=5, help="rounds a new run copies the scripted teacher before learning by itself; 0 starts from nothing")
+    parser.add_argument("--teacher-laps", nargs="*", default=[], help="laps saved in the game that teach their track instead of the scripted teacher")
     parser.add_argument("--steps", type=lambda value: _positive(value, "--steps"), default=2_000_000)
     parser.add_argument("--budget-steps", type=lambda value: _positive(value, "--budget-steps"), default=2_000_000)
     parser.add_argument("--n-envs", type=lambda value: _positive(value, "--n-envs"), default=256)
@@ -182,6 +183,9 @@ def build_training_command(args: argparse.Namespace) -> list[str]:
     for flag, value in (("--model", getattr(args, "model", None)), ("--hparams", getattr(args, "hparams", None)), ("--init-from", getattr(args, "init_from", None))):
         if value is not None:
             command.extend([flag, str(_workspace_path(str(value), label=flag))])
+    laps = getattr(args, "teacher_laps", [])
+    if laps:
+        command.extend(["--teacher-laps", *(str(_workspace_path(str(lap), label="--teacher-laps")) for lap in laps)])
     return command
 
 

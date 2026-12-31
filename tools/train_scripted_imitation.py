@@ -1,7 +1,7 @@
-"""Train the reference actor to imitate the deterministic racing teacher.
+"""Train the reference actor to imitate a teacher: the scripted driver, or laps a player drove.
 
 This is a serious baseline improvement experiment, not an event submission
-contract.  The teacher is the existing Python scripted controller, so every
+contract.  Every
 sample still comes from the authoritative environment.  The resulting PPO
 actor artifact can be evaluated with the same deterministic evaluator.
 """
@@ -9,8 +9,9 @@ actor artifact can be evaluated with the same deterministic evaluator.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 import json
 import shutil
@@ -25,12 +26,13 @@ import numpy as np
 import torch
 
 from racing_event.config import SimulationConfig
+from racing_event.driven_laps import load_lap
 from racing_event.observation import TrainingContract, build_observation_schema
 from racing_event.parallel_env import ParallelRacingEnv
 from racing_event.participant_model import build_policy_from_model
 from racing_event.ppo import FixedMLPActorCritic, PPOHyperparameters
 from racing_event.track import TrackGeometry
-from tools.run_scripted import scripted_action
+from tools.run_scripted import follow_lap, scripted_action
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,11 +50,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--steps", type=int, default=250, help="steps each car drives in every round")
     parser.add_argument("--margin", type=float, default=0.7, help="share of the car's grip the teacher uses; higher is faster")
     parser.add_argument("--seed", type=int, default=17)
+    parser.add_argument("--laps", type=Path, nargs="*", default=[], help="saved laps to teach from, at most one a track; the scripted driver teaches the other tracks")
     return parser.parse_args(argv)
 
 
 def collect_labels(
-    env: Any, observations: np.ndarray, steps: int, margin: float, student=None
+    env: Any, observations: np.ndarray, steps: int, teacher: Callable[..., np.ndarray], student=None
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Drive on from ``observations``, recording what the teacher would do in every state.
 
@@ -64,7 +67,7 @@ def collect_labels(
     (track,) = env.tracks
     seen, labels = [], []
     for _ in range(steps):
-        label = scripted_action(track, env.config.car, env.state, margin).astype(np.float32)
+        label = teacher(track, env.config.car, env.state).astype(np.float32)
         seen.append(observations)
         labels.append(label)
         observations, _, terminated, truncated, _ = env.step(label if student is None else student.act(observations, deterministic=True))
@@ -86,6 +89,14 @@ def train(args: argparse.Namespace, stop: threading.Event | None = None) -> dict
     if not track_paths:
         raise ValueError("no training tracks found")
     tracks = tuple(TrackGeometry.from_file(path) for path in track_paths)
+    teachers = {track.track_id: partial(scripted_action, margin=args.margin) for track in tracks}
+    taught_by = dict.fromkeys(teachers, "scripted driver")
+    for path in args.laps:
+        lap = load_lap(path, config, tracks)
+        if taught_by[lap.track_id] != "scripted driver":
+            raise ValueError(f"choose one lap for {lap.track_id}, not several")
+        teachers[lap.track_id] = partial(follow_lap, lap=lap, margin=args.margin)
+        taught_by[lap.track_id] = path.name
     observation_size = build_observation_schema(config).size
     if args.model is None:
         policy = FixedMLPActorCritic(observation_size)
@@ -104,11 +115,11 @@ def train(args: argparse.Namespace, stop: threading.Event | None = None) -> dict
     for round_number in range(1, args.rounds + 1):
         student = None if round_number == 1 else policy
 
-        def drive(env, start):
-            return env.each(collect_labels, {0: (start, args.steps, args.margin, student)})[0]
+        def drive(env, start, track):
+            return env.each(collect_labels, {0: (start, args.steps, teachers[track.track_id], student)})[0]
 
         with ThreadPoolExecutor(len(envs)) as drives:
-            seen, labels, current = zip(*drives.map(drive, envs, current))
+            seen, labels, current = zip(*drives.map(drive, envs, current, tracks))
         observations.extend(seen)
         actions.extend(labels)
         inputs = torch.as_tensor(np.concatenate(observations))
@@ -148,7 +159,7 @@ def train(args: argparse.Namespace, stop: threading.Event | None = None) -> dict
     contract.save(output_dir / "training_contract.json")
     report = {
         "architecture": policy.artifact_metadata()["format"],
-        "teacher": "tools.run_scripted.scripted_action",
+        "teachers": taught_by,
         "tracks": [track.track_id for track in tracks],
         "samples": len(inputs),
         "margin": args.margin,

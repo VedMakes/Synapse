@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 from threading import Lock, Thread
 import time
 import unittest
@@ -584,6 +585,24 @@ class ParticipantUiApiTests(unittest.TestCase):
                 form = {"output_dir": str(self.root / "unraceable"), "model": "participant_code/model.py"}
                 self.assertEqual(self.post("/api/start", form)[0], 400)
         self.assertEqual(launch.call_count, 1)
+
+    def test_saved_laps_are_offered_and_checked_before_they_teach(self) -> None:
+        laps = self.root / "laps"
+        laps.mkdir()
+        name = "monaco_90000_20261231T101500.json"
+        (laps / name).write_text("{}")
+        form = {"output_dir": str(self.root / "taught"), "steps": 64}
+        with patch.object(ui, "LAPS", laps), patch.object(ui.PROCESS, "_start_locked") as launch:
+            self.assertEqual([lap["name"] for lap in self.get("/api/laps")[1]], [name])
+            for chosen, reason in (([name], "cannot teach"), (["gone.json"], "is gone"), (["../design.json"], "saved laps"), ("x", "saved laps")):
+                status, answer = self.post("/api/start", {**form, "teacher_laps": chosen})
+                self.assertEqual(status, 400)
+                self.assertIn(reason, answer["error"])
+            with patch.object(ui, "load_lap", return_value=SimpleNamespace(track_id="monaco")):
+                self.assertEqual(self.post("/api/start", {**form, "teacher_laps": [name], "teacher_rounds": 0})[0], 400)
+                self.assertEqual(self.post("/api/start", {**form, "teacher_laps": [name]})[0], 200)
+        command = launch.call_args.args[0]
+        self.assertEqual(command[command.index("--teacher-laps") + 1:], [str(laps / name)])
 
     def test_further_training_finishes_the_plan_or_adds_to_it(self) -> None:
         directory = self.driver(steps=100, used=60)

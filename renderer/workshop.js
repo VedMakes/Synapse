@@ -2,7 +2,7 @@
 
 import { MAX_SENSORS, SNAP, STYLES, WISHES, describeSensor, freeName, newSensor, parseAngles, sliderOf, styleOf, turnSensor, weightOf } from './design.js';
 import { $, element, notify } from './page.js';
-import { MEASURES, chartPoints, describeLap, describeTraining, fitTrack, isTraining, millions, problemIn, ticks } from './training.js';
+import { MEASURES, chartPoints, describeLap, describeSavedLap, describeTraining, fitTrack, isTraining, millions, problemIn, ticks } from './training.js';
 
 const GAME_ORIGIN = 'http://localhost:8770';
 const GAME_WAIT_MS = 15000;
@@ -273,6 +273,20 @@ function drawWishes() {
 }
 
 /** Fill the design screen, from the driver that is copied or from the defaults. */
+/** Offer the built-in teacher and the player's saved laps for every track. */
+async function drawTeachers(picked) {
+  const laps = await api('laps');
+  $('teachers').replaceChildren(...maps.map(({ id, display_name: name }) => {
+    const choice = element('select', '');
+    choice.append(new Option('Built-in teacher', ''));
+    for (const lap of laps.filter(({ track }) => track === id)) choice.append(new Option(describeSavedLap(lap), lap.name));
+    choice.value = laps.find((lap) => lap.track === id && picked.includes(lap.name))?.name ?? '';
+    const label = element('label', '', `${name} `);
+    label.append(choice);
+    return label;
+  }));
+}
+
 function openDesign(source) {
   $('design').reset();
   const design = source?.design ?? {};
@@ -284,6 +298,7 @@ function openDesign(source) {
   $('design-output').hidden = true;
   drawSensors();
   drawWishes();
+  drawTeachers(design.teacher_laps ?? []).catch((error) => notify(error.message));
 }
 
 function designForm() {
@@ -291,6 +306,7 @@ function designForm() {
     output_dir: `artifacts/runs/${$('name').value}`,
     ray_angles_deg: angles,
     reward_weights: weights,
+    teacher_laps: [...$('teachers').querySelectorAll('select')].map(({ value }) => value).filter(Boolean),
     ...Object.fromEntries(NUMBERS.map((name) => [name, $(name).valueAsNumber])),
     ...Object.fromEntries(TEXTS.map((name) => [name, $(name).value.trim()])),
   };

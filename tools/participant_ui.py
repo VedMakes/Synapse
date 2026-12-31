@@ -29,8 +29,10 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from racing_event.config import SimulationConfig
+from racing_event.driven_laps import LapError, load_lap, saved_laps
 from racing_event.observation import TrainingContract
 from racing_event.reward import RewardConfig
+from racing_event.track import TrackGeometry
 from racing_event.webpages import content_security_policy, content_type, read_page_file
 from tools.package_live_submission import package_onnx_submission
 from tools.train_participant import (
@@ -43,6 +45,7 @@ from tools.train_participant import (
 ROOT = Path(__file__).resolve().parents[1]
 RENDERER = ROOT / "renderer"
 RUNS = ROOT / "artifacts" / "runs"
+LAPS = ROOT / "artifacts" / "driven-laps"  # Where the game saves the player's laps.
 EXPORTS = ROOT / "artifacts" / "onnx-packages"
 DRIVER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 # A stopped trainer finishes its current update and saves before it exits.
@@ -503,6 +506,9 @@ def build_training_command(form: dict[str, object]) -> list[str]:
     rollout_length = positive_int("rollout_length", 128)
     seed = positive_int("seed", 17)
     teacher_rounds = 0 if str(form.get("teacher_rounds")).strip() == "0" else positive_int("teacher_rounds", 5)
+    laps = [LAPS / name for name in _lap_names(form)]
+    if laps and teacher_rounds == 0:
+        raise ValueError("your laps teach during the rounds with the teacher, so set at least one round")
     model_value = form.get("model")
     model = None if model_value is None or (isinstance(model_value, str) and not model_value.strip()) else _workspace_path(text("model", ""), label="model")
     if model is not None and not model.is_file():
@@ -547,7 +553,39 @@ def build_training_command(form: dict[str, object]) -> list[str]:
         command.extend(["--model", str(model)])
     if hparams is not None:
         command.extend(["--hparams", str(hparams)])
+    if laps:
+        command.extend(["--teacher-laps", *map(str, laps)])
     return command
+
+
+def _lap_names(form: dict[str, object]) -> list[str]:
+    """Return the chosen saved laps, whose names can only be those of files in their folder."""
+    names = form.get("teacher_laps") or []
+    if not isinstance(names, list) or not all(
+        isinstance(name, str) and Path(name).name == name and name.endswith(".json") for name in names
+    ):
+        raise ValueError("teacher_laps must be a list of saved laps")
+    return names
+
+
+def check_teacher_laps(form: dict[str, object]) -> None:
+    """Make sure the chosen laps can teach, before a new driver starts to learn."""
+    names = _lap_names(form)
+    if not names:
+        return
+    config = SimulationConfig.from_file(_workspace_path(str(form.get("config", "config/simulation.json")), label="config"))
+    tracks = [TrackGeometry.from_file(item["path"]) for item in public_maps()]
+    taught = set()
+    for name in names:
+        if not (LAPS / name).is_file():
+            raise ValueError(f"the saved lap {name} is gone")
+        try:
+            lap = load_lap(LAPS / name, config, tracks)
+        except LapError as exc:
+            raise ValueError(f"the lap {name} cannot teach: {exc}") from exc
+        if lap.track_id in taught:
+            raise ValueError(f"choose one lap for {lap.track_id}, not several")
+        taught.add(lap.track_id)
 
 
 def check_participant_model(form: dict[str, object]) -> dict[str, object]:
@@ -936,6 +974,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, public_maps())
         elif path == "/api/runs":
             self._json(200, participant_runs())
+        elif path == "/api/laps":
+            self._json(200, saved_laps(LAPS))
         elif path == "/api/defaults":
             self._json(200, design_defaults())
         elif path == "/api/progress":
@@ -1050,6 +1090,7 @@ class Handler(BaseHTTPRequestHandler):
                 directory = _workspace_path(form["output_dir"], label="output_dir")
                 if any(_run_file(directory, name) for name in ("design.json", "policy.pt")):
                     raise ValueError("you already have a driver with this name")
+                check_teacher_laps(form)
                 if form.get("model"):
                     check_participant_model(form)  # Before minutes of training, not after it.
                 result = PROCESS.start(form)

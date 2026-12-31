@@ -71,7 +71,8 @@ test('a track fits its picture', async () => {
 });
 
 test('laps are told and played', async () => {
-  const { describeLap, playable } = await training;
+  const { describeLap, describeSavedLap, playable } = await training;
+  assert.equal(describeSavedLap({ lap_time_s: 95.5, driven: '20261231T101500' }), 'Your 1:35.50, 31 Dec 10:15');
   assert.equal(describeLap({ status: 'crashed', distance_m: 42.4 }), 'got 42 m far');
   assert.equal(describeLap({ status: 'crashed', distance_m: 1240 }), 'got 1.2 km far');
   const frame = { x: 1, y: 2, heading: 3, speed: 4, steering_command: 0.5 };

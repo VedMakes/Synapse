@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from functools import partial
 import json
 from pathlib import Path
 import sys
@@ -12,20 +13,29 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from racing_event.arena import Arena, serve_arena
+from racing_event.config import SimulationConfig
+from racing_event.driven_laps import save_lap
+from racing_event.track import TrackGeometry
 
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "config" / "simulation.json"
 TRACKS = ROOT / "tracks" / "train"
+LAPS = ROOT / "artifacts" / "driven-laps"
 
 
 def serve(args: argparse.Namespace) -> None:
+    tracks = sorted(args.tracks.glob("*.json"))
     arena = Arena(
-        {path.stem: json.loads(path.read_text(encoding="utf-8")) for path in sorted(args.tracks.glob("*.json"))},
+        {path.stem: json.loads(path.read_text(encoding="utf-8")) for path in tracks},
         json.loads(args.config.read_text(encoding="utf-8")),
     )
     asyncio.run(serve_arena(
         arena, web_root=ROOT / "renderer", index="menu.html", host=args.bind, port=args.port,
+        save_lap=partial(
+            save_lap, directory=LAPS, config=SimulationConfig.from_file(args.config),
+            tracks=[TrackGeometry.from_file(path) for path in tracks],
+        ),
         ready=lambda port: print(f"Arena open at http://localhost:{port}", flush=True),
     ))
 

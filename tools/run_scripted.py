@@ -15,6 +15,7 @@ if __package__ in (None, ""):
 import numpy as np
 
 from racing_event.config import CarConfig, SimulationConfig
+from racing_event.driven_laps import DrivenLap, slide_angle
 from racing_event.env import RacingEnv
 from racing_event.physics import GRAVITY_MPS2, CarState, CarStateBatch, cornering_speed, peak_grip
 from racing_event.track import TrackGeometry
@@ -51,15 +52,38 @@ def scripted_action(
 
     projection = track.project(np.stack((state.x, state.y), axis=-1))
     curvature = track.curvature_at_s(projection.s + np.maximum(5.0, state.speed * 0.3))
-    slide_angle = np.arctan2(state.lateral_velocity, np.maximum(state.speed, 1.0))
-    steering = (np.arctan(car.wheelbase_m * curvature) + slide_angle) / car.max_steering_rad
+    steering = (np.arctan(car.wheelbase_m * curvature) + slide_angle(state)) / car.max_steering_rad
     steering -= 0.9 * np.clip(projection.lateral_offset / 8.0, -1.0, 1.0)
     steering -= 0.8 * track.observation_heading_error(state.heading, projection)
-    # Tyres share their grip between turning and pushing, so ease off the pedals in corners.
+    pedal = 0.5 * (safe_speed(track, car, projection.s, margin) - state.speed)
+    limit = _pedal_limit(car, state)
+    return np.clip(np.stack((steering, np.clip(pedal, -limit, limit)), axis=-1), -1.0, 1.0)
+
+
+def _pedal_limit(car: CarConfig, state: CarState | CarStateBatch) -> Any:
+    """Tyres share their grip between turning and pushing, so ease off the pedals in corners."""
+
     turning = np.minimum(1.0, np.abs(state.speed * state.yaw_rate) / peak_grip(car, state.speed))
-    pedal_limit = np.sqrt(1.0 - turning**2)
-    pedal = np.clip(0.5 * (safe_speed(track, car, projection.s, margin) - state.speed), -pedal_limit, pedal_limit)
-    return np.clip(np.stack((steering, pedal), axis=-1), -1.0, 1.0)
+    return np.sqrt(1.0 - turning**2)
+
+
+def follow_lap(
+    track: TrackGeometry, car: CarConfig, state: CarState | CarStateBatch, lap: DrivenLap, margin: float = 0.7
+) -> np.ndarray:
+    """Do what the player did here in ``lap``, steering back to their line and speed when away from it."""
+
+    projection = track.project(np.stack((state.x, state.y), axis=-1))
+    driven = lap.at(projection.s)
+    steering = driven.steering + (slide_angle(state) - driven.slide_angle) / car.max_steering_rad
+    steering -= 0.9 * np.clip((projection.lateral_offset - driven.lateral_offset) / 8.0, -1.0, 1.0)
+    steering -= 0.8 * (track.observation_heading_error(state.heading, projection) - driven.heading_error)
+    # The lap began from a standstill, but a car on its next lap arrives there at full speed.
+    flying = np.minimum(lap.speed[-1], safe_speed(track, car, projection.s, margin))
+    launch = (projection.s < lap.s[np.argmax(lap.speed)]) & (driven.speed < flying)
+    pedal = np.where(launch, 0.5 * (flying - state.speed), driven.pedal + 0.5 * (driven.speed - state.speed))
+    # On the player's own line and speed their pedal is right; elsewhere the tyres need grip to turn back.
+    limit = np.maximum(_pedal_limit(car, state), np.abs(driven.pedal))
+    return np.clip(np.stack((steering, np.clip(pedal, -limit, limit)), axis=-1), -1.0, 1.0)
 
 
 def run(track_path: Path, config_path: Path, steps: int, participant_id: str) -> dict[str, object]:

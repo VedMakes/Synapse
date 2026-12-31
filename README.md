@@ -348,6 +348,13 @@ none establishes the best architecture for SYNAPSE.
 driver would do, which takes about a minute, and then PPO improves on that. Choose
 `0` rounds with the teacher in the Workshop, or pass `--teacher-rounds 0`, to skip the teacher.
 
+**You can be the teacher.** Tick **Record for training** in a solo race and finish the lap
+without hitting a wall. The game then asks whether to save it. Choose saved laps under
+**Who teaches it** when you design a driver, one for each track; the scripted driver teaches
+the other tracks. On the command line, pass `--teacher-laps` with files from
+`artifacts/driven-laps`. Laps can only be saved on the computer that runs the game, and
+every lap is driven again to check it before it is kept.
+
 Use **2,000,000 environment transitions as an initial experiment ceiling**, not
 a promise of convergence. Continuous-control performance varies substantially
 by environment and reward design. The defaults simulate 256 cars for 128 steps

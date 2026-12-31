@@ -27,6 +27,7 @@ class ScriptedImitationTests(unittest.TestCase):
                 "n_envs": 2,
                 "steps": 4,
                 "seed": 17,
+                "laps": [],
             })())
             self.assertEqual(report["samples"], 2 * 2 * 4 * len(REFERENCE_TRACKS))  # Rounds, cars and steps on each track.
             self.assertTrue((output / "policy.pt").exists())

@@ -25,6 +25,11 @@ export class Recorder {
     this.runs.at(-1).crashed = true;
   }
 
+  /** Whether the current run has hit a wall. */
+  get crashed() {
+    return this.runs.at(-1).crashed;
+  }
+
   get ticks() {
     return this.runs.reduce((total, { samples }) => total + samples.length, 0);
   }

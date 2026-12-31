@@ -77,6 +77,13 @@ export function playable({ tick_hz, frames, result }) {
 }
 
 /** Return a saved lap in words. */
+/** Name a lap the player saved in the game by its time and date. */
+export function describeSavedLap({ lap_time_s: seconds, driven }) {
+  const [, year, month, day, hour, minute] = driven.match(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)/);
+  const date = new Date(year, month - 1, day).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  return `Your ${lapTime(seconds)}, ${date} ${hour}:${minute}`;
+}
+
 export function describeLap({ status, lap_time_s: seconds, distance_m: metres }) {
   if (status === 'finished') return lapTime(seconds);
   return `got ${metres < 1000 ? `${Math.round(metres)} m` : `${(metres / 1000).toFixed(1)} km`} far`;

@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from ipaddress import ip_address
 import json
 import math
 from pathlib import Path
@@ -20,6 +21,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .config import SimulationConfig
+from .driven_laps import MAX_LAP_BYTES
 from .observation import TrainingContract
 from .race import MAX_ENTRANTS
 from .trajectory import engine_code_hash
@@ -27,6 +29,7 @@ from .webpages import content_security_policy, content_type, read_page_file
 
 
 ARENA_PATH = "/arena/v1"
+LAPS_PATH = "/laps/v1"
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # No look-alike characters.
 CODE_LENGTH = 5
 MAX_NAME = 20
@@ -37,6 +40,7 @@ DRIVE_GRACE_S = 90.0  # What the others get once the first driver has finished.
 DRIVE_SLACK_S = 5.0  # How much faster than our clock a reported time may be.
 CAR_FIELDS = 5  # x, y, heading, speed and steering angle, as in recorded laps.
 MAX_CAR_VALUE = 1e6
+LAP_WAIT_S = 10.0  # How long the next part of a lap may take to arrive.
 MAX_MESSAGE_BYTES = 4096
 
 
@@ -312,7 +316,7 @@ def static_responder(root: Path, index: str, documents: Mapping[str, Callable[[d
     def respond(_connection: Any, request: Any) -> Response | None:
         url = urlsplit(request.path)
         path = unquote(url.path)
-        if path == ARENA_PATH:
+        if path in (ARENA_PATH, LAPS_PATH):
             return None
         name = path.lstrip("/") or index
         kind = content_type(name)
@@ -337,7 +341,42 @@ def static_responder(root: Path, index: str, documents: Mapping[str, Callable[[d
     return respond
 
 
-async def serve_arena(arena: Arena, *, web_root: Path, index: str, host: str, port: int, ready: Any = None) -> None:
+def _from_this_computer(peer: Any) -> bool:
+    """Tell whether one of our own pages, opened on this computer, is calling.
+
+    A public tunnel also connects from this computer, but keeps the public name
+    in Host; Origin keeps other websites in the player's browser out.
+    """
+
+    host = peer.request.headers.get("Host", "")
+    return (
+        ip_address(peer.remote_address[0]).is_loopback
+        and urlsplit(f"//{host}").hostname in ("localhost", "127.0.0.1", "::1")
+        and peer.request.headers.get("Origin") == f"http://{host}"
+    )
+
+
+async def _receive_lap(peer: Any, save: Callable[[bytes], Any]) -> None:
+    """Keep a lap that arrives as text in parts, ended by an empty one, and answer how it went."""
+
+    try:
+        if not _from_this_computer(peer):
+            raise ValueError("laps can only be saved on the computer that runs the game")
+        recording = bytearray()
+        while part := await asyncio.wait_for(peer.recv(decode=False), LAP_WAIT_S):
+            recording += part
+            if len(recording) > MAX_LAP_BYTES:
+                raise ValueError("the lap is too long to save")
+        await asyncio.to_thread(save, bytes(recording))
+        answer = {"saved": True}
+    except (ValueError, OSError) as exc:  # Also the time running out.
+        answer = {"error": str(exc) or "the lap did not arrive"}
+    await peer.send(json.dumps(answer))
+
+
+async def serve_arena(
+    arena: Arena, *, web_root: Path, index: str, host: str, port: int, save_lap: Callable[[bytes], Any], ready: Any = None
+) -> None:
     from websockets.asyncio.server import serve
 
     game = json.dumps({"config": arena.config, "engine": engine_code_hash(), "tracks": arena.tracks}).encode("utf-8")
@@ -347,8 +386,14 @@ async def serve_arena(arena: Arena, *, web_root: Path, index: str, host: str, po
 
         return json.dumps(arena.rules([float(angle) for angle in query.get("rays", [""])[0].split(",")])).encode("utf-8")
 
+    async def connect(peer: Any) -> None:
+        if urlsplit(peer.request.path).path == LAPS_PATH:
+            await _receive_lap(peer, save_lap)
+        else:
+            await arena.serve_peer(peer)
+
     async with serve(
-        arena.serve_peer,
+        connect,
         host,
         port,
         process_request=static_responder(web_root, index, {"game.json": lambda _query: game, "rules.json": rules}),
@@ -361,4 +406,4 @@ async def serve_arena(arena: Arena, *, web_root: Path, index: str, host: str, po
         await asyncio.Future()
 
 
-__all__ = ["ARENA_PATH", "Arena", "ArenaError", "MAX_MESSAGE_BYTES", "serve_arena"]
+__all__ = ["ARENA_PATH", "Arena", "ArenaError", "LAPS_PATH", "MAX_MESSAGE_BYTES", "serve_arena"]
