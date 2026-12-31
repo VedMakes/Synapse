@@ -41,11 +41,11 @@
     </section>
     <section id="model">
       <h3>Your car</h3>
-      <p id="model-status"></p>
-      <div class="row">
-        <label class="button" for="model-files">Let my model drive…</label>
+      <select id="driver" aria-label="Who drives"><option value="">You drive</option></select>
+      <div id="driver-files" hidden>
+        <label class="button" for="model-files">Pick a trained driver's files…</label>
         <input id="model-files" type="file" multiple accept=".json,.onnx">
-        <button id="model-clear" type="button" hidden>Drive myself</button>
+        <p class="help">All three from artifacts/runs/(its name)/game in your SYNAPSE folder. They stay in this browser.</p>
       </div>
     </section>
     <section>

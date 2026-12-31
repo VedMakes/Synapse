@@ -32,7 +32,7 @@ def _load_actor_critic():
     except ImportError as exc:
         print(
             "evaluate_policy requires PyTorch for the reference PPO policy.\n"
-            "Install the evaluator environment with `python3.11 tools/setup_participant.py` "
+            "Install the evaluator environment with `uv sync --extra live` "
             "(see requirements-evaluator.lock); PyTorch itself is pinned in requirements.lock.\n"
             f"Missing dependency: {exc}",
             file=sys.stderr,

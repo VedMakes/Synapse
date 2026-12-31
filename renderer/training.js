@@ -15,7 +15,7 @@ const BUSY = ['starting', 'running', 'stopping'];
 export const millions = (steps) => (steps >= 1e5 ? `${(steps / 1e6).toFixed(1)} million` : steps.toLocaleString('en'));
 
 /** Return whether the status of the training process is about this driver. */
-export const isAbout = (status, run) => status.kind === 'training' && status.output_dir === run.path;
+export const isAbout = (status, run) => status.kind === 'training' && status.driver === run.name;
 
 export const isTraining = (status, run) => isAbout(status, run) && BUSY.includes(status.state);
 
@@ -76,7 +76,6 @@ export function playable({ tick_hz, frames, result }) {
   };
 }
 
-/** Return a saved lap in words. */
 /** Name a lap the player saved in the game by its time and date. */
 export function describeSavedLap({ lap_time_s: seconds, driven }) {
   const [, year, month, day, hour, minute] = driven.match(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)/);
@@ -84,6 +83,7 @@ export function describeSavedLap({ lap_time_s: seconds, driven }) {
   return `Your ${lapTime(seconds)}, ${date} ${hour}:${minute}`;
 }
 
+/** Return a saved lap in words. */
 export function describeLap({ status, lap_time_s: seconds, distance_m: metres }) {
   if (status === 'finished') return lapTime(seconds);
   return `got ${metres < 1000 ? `${Math.round(metres)} m` : `${(metres / 1000).toFixed(1)} km`} far`;

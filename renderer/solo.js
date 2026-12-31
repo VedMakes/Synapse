@@ -2,7 +2,7 @@
 
 import { Contest } from './contest.js';
 import { Lap } from './laps.js';
-import { openModel, setUpModelPicker } from './model.js';
+import { setUpDriverPicker } from './model.js';
 import { $ } from './page.js';
 import { lapTime } from './playback.js';
 import { Player } from './player.js';
@@ -78,8 +78,6 @@ const comparison = (change) => (
 /** Start again with somebody else at the wheel. */
 function setDriver(driver) {
   player.setDriver(driver);
-  $('driver-status').textContent = player.automatic ? 'Your model drives.' : 'You drive.';
-  $('model-clear').hidden = !player.automatic;
   restart();
 }
 
@@ -92,9 +90,7 @@ addEventListener('blur', () => setPaused(true));
 $('resume').addEventListener('click', () => setPaused(false));
 $('restart').addEventListener('click', restart);
 
-setUpModelPicker(async (files) => setDriver(await openModel(files, game.engine)));
-$('model-clear').addEventListener('click', () => setDriver(player.keyboard));
-$('driver-status').textContent = 'You drive.';
 setUpTrackPicker($('track'), game.tracks, openTrack);
 await openTrack();
+setUpDriverPicker(game.engine, (model) => setDriver(model ?? player.keyboard));
 player.stage.animate((seconds) => { if (!paused) contest.draw(Math.min(seconds, MAX_FRAME_S)); });

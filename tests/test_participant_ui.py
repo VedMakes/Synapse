@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import http.client
-import importlib.util
 import io
 import json
 import os
@@ -16,10 +15,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-import numpy as np
-
-from racing_event.config import SimulationConfig
-from racing_event.observation import TrainingContract
+from racing_event.portable import WINDOWS
 from racing_event.reward import SIGNAL_NAMES
 from tools import participant_ui as ui
 from tools.build_reference_tracks import REFERENCE_TRACKS
@@ -87,166 +83,83 @@ class ParticipantUiTests(unittest.TestCase):
         line = "update 4: steps 1024/10000 return=1.000 lap=0.250 speed=20.000 m/s crash=0.000 off_track=0.100 zones=6.500"
         self.assertEqual(parse_update_line(line)["zones"], 6.5)
 
-    def test_command_is_workspace_bound_and_uses_existing_cli(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
-            output_dir = Path(directory).resolve()
-            command = build_training_command({"output_dir": str(output_dir), "trainer": "examples/participant_train.py", "steps": 16})
-        self.assertTrue(command[1].endswith("tools/train_participant.py"))
-        self.assertIn("--device", command)
-        self.assertEqual(command[command.index("--device") + 1], "cpu")
-        self.assertIn("--trainer", command)
-        self.assertTrue(command[command.index("--trainer") + 1].endswith("/tools/run_reference_baseline.py"))
-        self.assertIn("--output-dir", command)
-        self.assertEqual(Path(command[command.index("--output-dir") + 1]), output_dir)
-        with self.assertRaises(ValueError):
-            build_training_command({"output_dir": "../../outside"})
+    def test_a_name_is_all_it_takes_to_train_a_driver(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, patch.object(ui, "RUNS", Path(directory)):
+            command = build_training_command({"name": "speedy", "steps": 16})
+            self.assertEqual(Path(command[command.index("--output-dir") + 1]), Path(directory) / "speedy")
+            self.assertEqual(Path(command[1]), ROOT / "tools" / "train_participant.py")
+            self.assertEqual(command[command.index("--device") + 1], "cpu")
+            self.assertNotIn("--model", command)
+            for name in ("../outside", "a/b", "a\\b", "", "x" * 41, None, 3):
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, "driver's name"):
+                    build_training_command({"name": name})
+
+    def test_a_driver_keeps_the_network_it_started_with(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, patch.object(ui, "RUNS", Path(directory)), patch.object(
+            ui, "_model_identity", return_value={}
+        ):
+            for form in ({"own_network": True}, {"model": "participant_code/model.py"}):  # The second is an older design.
+                command = build_training_command({"name": "speedy", **form})
+                self.assertEqual(Path(command[command.index("--model") + 1]), ui.OWN_NETWORK)
+            kept = Path(directory) / "speedy" / "model_source.py"
+            kept.write_text("# the network it learned with\n")
+            command = build_training_command({"name": "speedy", "own_network": True})
+            self.assertEqual(Path(command[command.index("--model") + 1]), kept)
 
     def test_process_resource_snapshot_reports_a_process_tree(self) -> None:
         snapshot = ui._process_resource_snapshot(os.getpid())
         self.assertIn(snapshot["scope"], {"process_tree", "child_processes"})
         self.assertGreaterEqual(snapshot["pids"], 1)
 
-    def test_ui_writes_weighted_reward_and_ray_config_snapshots(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
-            output_dir = Path(directory).resolve()
-            command = build_training_command({
-                "output_dir": str(output_dir),
-                "trainer": "examples/participant_train.py",
-                "reward_weights": {"progress": "4.5", "crash": "-20"},
-                "ray_count": "3",
-                "ray_angles_deg": "-30,0,30",
-                "steps": 1,
-            })
-            reward_path = Path(command[command.index("--reward") + 1])
-            config_path = Path(command[command.index("--config") + 1])
-            reward_data = json.loads(reward_path.read_text())
-            self.assertEqual(reward_data["weights"]["progress"], 4.5)
-            self.assertEqual(set(reward_data["weights"]), set(SIGNAL_NAMES))
-            self.assertEqual(json.loads(config_path.read_text())["sensors"]["ray_angles_deg"], [-30.0, 0.0, 30.0])
-            identity = json.loads((output_dir / "run_identity.json").read_text())
-            self.assertTrue(identity["reward_sha256"])
+    def test_reward_and_rays_of_the_form_are_saved_with_the_driver(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, patch.object(ui, "RUNS", Path(directory)):
+            # The order of the rays is the order the network sees them in.
+            build_training_command({"name": "speedy", "reward_weights": {"progress": "4.5", "crash": "-20"}, "ray_angles_deg": "30,-30,0"})
+            saved = {name: json.loads((Path(directory) / "speedy" / f"{name}.json").read_text()) for name in ("reward_config", "run_config", "run_identity")}
+        self.assertEqual(saved["reward_config"]["weights"]["progress"], 4.5)
+        self.assertEqual(set(saved["reward_config"]["weights"]), set(SIGNAL_NAMES))
+        self.assertEqual(saved["run_config"]["sensors"]["ray_angles_deg"], [30.0, -30.0, 0.0])
+        self.assertEqual(saved["run_identity"]["ray_angles_deg"], [30.0, -30.0, 0.0])
+        self.assertEqual(saved["run_identity"]["ray_count"], 3)
+        self.assertTrue(saved["run_identity"]["reward_sha256"])
 
-    def test_ui_preserves_non_sorted_ray_order_in_identity(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
-            output_dir = Path(directory).resolve()
-            build_training_command({
-                "output_dir": str(output_dir),
-                "trainer": "examples/participant_train.py",
-                "ray_count": 3,
-                "ray_angles_deg": "30,-30,0",
-                "steps": 1,
-            })
-            config = json.loads((output_dir / "run_config.json").read_text())
-            identity = json.loads((output_dir / "run_identity.json").read_text())
-        self.assertEqual(config["sensors"]["ray_angles_deg"], [30.0, -30.0, 0.0])
-        self.assertEqual(identity["ray_angles_deg"], [30.0, -30.0, 0.0])
-        self.assertEqual(identity["ray_count"], 3)
+    def test_rays_may_reach_but_not_pass_ninety_degrees(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, patch.object(ui, "RUNS", Path(directory)):
+            build_training_command({"name": "edge", "ray_angles_deg": "-90,0,90"})
+            with patch.object(ui, "_require_cuda") as probe:
+                with self.assertRaisesRegex(ValueError, r"\[-90, 90\]"):
+                    build_training_command({"name": "over", "ray_angles_deg": "-90,0,90.01", "processor": "gpu"})
+                probe.assert_not_called()
+            self.assertFalse((Path(directory) / "over").exists())
 
-    def test_ui_rejects_ray_count_mismatch(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
-            with self.assertRaisesRegex(ValueError, "ray_count"):
-                build_training_command({
-                    "output_dir": directory,
-                    "trainer": "examples/participant_train.py",
-                    "ray_count": 2,
-                    "ray_angles_deg": "-30,0,30",
-                })
-            with self.assertRaisesRegex(ValueError, "ray_count"):
-                build_training_command({
-                    "output_dir": directory,
-                    "trainer": "examples/participant_train.py",
-                    "ray_count": 3.5,
-                    "ray_angles_deg": "-30,0,30",
-                })
-
-    def test_ui_accepts_exact_ray_boundaries_and_rejects_out_of_range(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
-            output_dir = Path(directory).resolve()
-            build_training_command({
-                "output_dir": str(output_dir),
-                "trainer": "examples/participant_train.py",
-                "ray_count": 3,
-                "ray_angles_deg": "-90,0,90",
-                "steps": 1,
-            })
-            self.assertEqual(
-                json.loads((output_dir / "run_config.json").read_text())["sensors"]["ray_angles_deg"],
-                [-90.0, 0.0, 90.0],
-            )
-            with self.assertRaisesRegex(ValueError, r"\[-90, 90\]"):
-                build_training_command({
-                    "output_dir": str(Path(directory) / "out-of-range"),
-                    "trainer": "examples/participant_train.py",
-                    "ray_count": 3,
-                    "ray_angles_deg": "-90,0,90.01",
-                })
-
-    def test_invalid_rays_are_rejected_before_the_environment_probe(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
-            for form in (
-                {"ray_count": 2, "ray_angles_deg": "-30,0,30"},
-                {"ray_angles_deg": "-90,0,90.01"},
-            ):
-                with self.subTest(form=form), patch.object(ui, "_ready_python") as ready:
-                    with self.assertRaises(ValueError):
-                        build_training_command({"output_dir": directory, **form})
-                    ready.assert_not_called()
-
-    def test_model_check_rejects_invalid_rays_before_the_environment_probe(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
-            model = Path(directory) / "model.py"
-            model.write_text("# placeholder model\n")
-            with patch.object(ui, "_ready_python") as ready:
-                with self.assertRaisesRegex(ValueError, "ray_angles_deg"):
-                    check_participant_model({"model": str(model), "ray_angles_deg": "91,0,-90"})
-                ready.assert_not_called()
+    def test_model_check_refuses_wrong_rays_before_it_starts(self) -> None:
+        with patch.object(ui.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "ray_angles_deg"):
+                check_participant_model({"ray_angles_deg": "91,0,-90"})
+        run.assert_not_called()
 
     def test_model_check_passes_form_rays_to_the_checker_config(self) -> None:
         captured: dict[str, object] = {}
 
         def run(command, **_kwargs):
-            captured["command"] = command
             config_path = Path(command[command.index("--config") + 1])
             captured["config"] = json.loads(config_path.read_text(encoding="utf-8"))
-            return subprocess.CompletedProcess(
-                command, 0,
-                stdout=json.dumps({
-                    "obs_size": 27, "parameters": 42, "nodes": 3, "latency_ms": 0.5,
-                    "latency_ok": True, "parity_max_abs_diff": 0.0,
-                }),
-                stderr="",
-            )
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps({"obs_size": 27}), stderr="")
 
-        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
-            model = Path(directory) / "model.py"
-            model.write_text("# placeholder model\n")
-            with patch.object(ui, "_ready_python", return_value=Path(sys.executable)), patch.object(ui.subprocess, "run", side_effect=run):
-                result = check_participant_model({
-                    "model": str(model), "config": "config/simulation.json",
-                    "ray_count": "3", "ray_angles_deg": "-45,0,45",
-                })
+        with patch.object(ui.subprocess, "run", side_effect=run):
+            result = check_participant_model({"ray_angles_deg": "-45,0,45"})
         self.assertEqual(captured["config"]["sensors"]["ray_angles_deg"], [-45.0, 0.0, 45.0])
         self.assertEqual(result["obs_size"], 27)
 
-    def test_ui_does_not_overwrite_an_existing_run_with_new_contract_inputs(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
-            output_dir = Path(directory).resolve()
-            form = {
-                "output_dir": str(output_dir),
-                "trainer": "examples/participant_train.py",
-                "reward_weights": {"progress": "4"},
-                "ray_count": 3,
-                "ray_angles_deg": "-30,0,30",
-                "steps": 1,
-            }
+    def test_a_driver_cannot_continue_with_other_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, patch.object(ui, "RUNS", Path(directory)):
+            form = {"name": "speedy", "reward_weights": {"progress": "4"}, "ray_angles_deg": "-30,0,30"}
             build_training_command(form)
-            before = {name: (output_dir / name).read_bytes() for name in ("run_config.json", "reward_config.json", "run_identity.json")}
-            changed = dict(form)
-            changed["ray_angles_deg"] = "-90,0,90"
+            files = [Path(directory) / "speedy" / name for name in ("run_config.json", "reward_config.json", "run_identity.json")]
+            before = [file.read_bytes() for file in files]
             with self.assertRaisesRegex(ValueError, r"different (config_hash|ray_angles_deg)"):
-                build_training_command(changed)
-            after = {name: (output_dir / name).read_bytes() for name in before}
-        self.assertEqual(after, before)
+                build_training_command({**form, "ray_angles_deg": "-90,0,90"})
+            self.assertEqual([file.read_bytes() for file in files], before)
 
     def test_public_map_selector_has_every_development_map(self) -> None:
         maps = public_maps()
@@ -265,13 +178,7 @@ class ParticipantUiTests(unittest.TestCase):
         for value in (1.5, True, float("nan"), float("inf"), "not-a-number"):
             with self.subTest(value=value):
                 with self.assertRaises(ValueError):
-                    build_training_command({"steps": value})
-
-    def test_missing_paths_are_rejected_before_start(self) -> None:
-        with self.assertRaisesRegex(ValueError, "trainer does not exist"):
-            build_training_command({"trainer": "artifacts/does-not-exist.py"})
-        with self.assertRaisesRegex(ValueError, "config does not exist"):
-            build_training_command({"config": "artifacts/does-not-exist.json"})
+                    build_training_command({"name": "speedy", "steps": value})
 
     def test_stop_reaches_a_terminal_stopped_state(self) -> None:
         process = TrainingProcess()
@@ -293,41 +200,32 @@ class ParticipantUiTests(unittest.TestCase):
         self.assertFalse(snapshot["running"])
         self.assertEqual(snapshot["state"], "stopped")
 
-    def test_stop_terminates_the_trainer_process_group(self) -> None:
+    def test_stop_ends_everything_the_trainer_started(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            pid_path = Path(directory) / "child.pid"
-            code = (
-                "import pathlib, subprocess, sys, time; "
-                "child=subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(10)']); "
-                "pathlib.Path(sys.argv[1]).write_text(str(child.pid)); time.sleep(10)"
-            )
+            beat = Path(directory) / "beat"
+            child = "import pathlib, sys, time\nwhile True: pathlib.Path(sys.argv[1]).write_text(str(time.time())); time.sleep(.02)"
+            code = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {child!r}, sys.argv[1]]); time.sleep(10)"
             process = TrainingProcess()
-            process.start_command([sys.executable, "-c", code, str(pid_path)], kind="tree-test")
-            for _ in range(100):
-                if pid_path.exists():
-                    break
-                time.sleep(0.02)
-            self.assertTrue(pid_path.exists())
-            child_pid = int(pid_path.read_text())
+            process.start_command([sys.executable, "-c", code, str(beat)], kind="tree-test")
+            self.addCleanup(process.stop)
+            wait_for(beat.exists)
             process.stop()
-            for _ in range(150):
-                try:
-                    os.kill(child_pid, 0)
-                except ProcessLookupError:
-                    break
-                time.sleep(0.02)
-            with self.assertRaises(ProcessLookupError):
-                os.kill(child_pid, 0)
+            wait_for(lambda: not process.snapshot()["running"])
+            time.sleep(.2)
+            last = beat.read_text()
+            time.sleep(.2)
+            self.assertEqual(beat.read_text(), last)
 
     def test_stop_survives_trailing_metrics_and_successful_exit(self) -> None:
         process = TrainingProcess()
         code = (
-            "import signal, time, sys\n"
+            "import time, signal, sys\n"
+            "from racing_event.portable import STOP_SIGNALS\n"
             "def stop(*_):\n"
             " print('update 1: steps 2/16 return=0 lap=0 speed=0 m/s crash=0 off_track=0', flush=True)\n"
             " time.sleep(.1)\n"
             " sys.exit(0)\n"
-            "signal.signal(signal.SIGTERM, stop)\n"
+            "for name in STOP_SIGNALS: signal.signal(name, stop)\n"
             "print('ready', flush=True)\n"
             "time.sleep(10)\n"
         )
@@ -358,13 +256,10 @@ class ParticipantUiTests(unittest.TestCase):
         process = TrainingProcess()
         process.start_command([sys.executable, "-c", "import time; time.sleep(10)"], kind="test")
         self.addCleanup(process.stop)
-        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
-            output = Path(directory) / "must-not-be-created"
-            with patch.object(ui, "build_training_command", wraps=build_training_command) as prepare:
-                with self.assertRaisesRegex(RuntimeError, "already running"):
-                    process.start({"output_dir": str(output), "ray_angles_deg": "90,0,-90"})
-                prepare.assert_not_called()
-            self.assertFalse(output.exists())
+        with patch.object(ui, "build_training_command") as prepare:
+            with self.assertRaisesRegex(RuntimeError, "already running"):
+                process.start({"name": "must-not-be-created"})
+        prepare.assert_not_called()
         process.stop()
         wait_for(lambda: not process.snapshot()["running"])
 
@@ -400,10 +295,10 @@ def wait_for(predicate, timeout: float = 5) -> None:
 
 class ParticipantUiApiTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.temp = tempfile.TemporaryDirectory(dir=ROOT)
+        self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        for name, value in (("PROCESS", TrainingProcess()), ("ACTION_LOCK", Lock()), ("RUNS", self.root), ("EXPORTS", self.root / "exports")):
+        for name, value in (("PROCESS", TrainingProcess()), ("ACTION_LOCK", Lock()), ("RUNS", self.root)):
             patcher = patch.object(ui, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -432,20 +327,8 @@ class ParticipantUiApiTests(unittest.TestCase):
         status, _, body = self.request(path, form)
         return status, json.loads(body)
 
-    def test_arbitrary_trainer_is_rejected_before_start(self) -> None:
-        trainer = self.root / "trainer.py"
-        trainer.write_text("import time\nprint('participant ready', flush=True)\ntime.sleep(10)\n")
-        output = self.root / "training"
-        status, result = self.post("/api/start", {
-            "trainer": str(trainer), "output_dir": str(output), "steps": 1,
-            "ray_count": 3, "ray_angles_deg": "90,0,-90", "reward_weights": {"progress": 4},
-        })
-        self.assertEqual(status, 400, result)
-        self.assertIn("always uses tools/run_reference_baseline.py", result["error"])
-        self.assertFalse(output.exists())
-
     def test_request_length_and_encoding_fail_promptly_for_all_post_routes(self) -> None:
-        for route in ("/api/start", "/api/extend", "/api/submission", "/api/check-model", "/api/evaluate-both", "/api/setup", "/api/stop"):
+        for route in ("/api/start", "/api/extend", "/api/check-model", "/api/evaluate-both", "/api/stop"):
             for length in ("-1", "16385", "nonsense", "999999999999999999"):
                 with self.subTest(route=route, length=length):
                     code, _, body = self.request(route, headers={"Content-Length": length}, raw=b"")
@@ -463,7 +346,7 @@ class ParticipantUiApiTests(unittest.TestCase):
             {"Sec-Fetch-Site": "cross-site"},
         ):
             with self.subTest(headers=headers):
-                code, _, _ = self.request("/api/setup", headers=headers)
+                code, _, _ = self.request("/api/start", headers=headers)
                 self.assertEqual(code, 403)
                 self.assertFalse(ui.PROCESS.snapshot()["running"])
         code, _, _ = self.request("/api/status", method="GET", headers={"Host": "untrusted.example"})
@@ -471,49 +354,23 @@ class ParticipantUiApiTests(unittest.TestCase):
         code, _, _ = self.request("/api/stop", headers={"Origin": f"http://127.0.0.1:{self.server.server_port}"})
         self.assertEqual(code, 200)
 
-    def test_report_endpoint_serves_regular_files_only_within_a_size_limit(self) -> None:
-        output = self.root / "report-run"
-        output.mkdir()
-        report = output / "training_report.md"
+    def test_report_is_served_only_from_inside_its_run_and_within_a_size_limit(self) -> None:
+        report = self.driver() / "training_report.md"
         report.write_text("# Participant report\n")
-        status, headers, body = self.request(f"/api/report?output_dir={output}", method="GET")
-        self.assertEqual(status, 200)
-        self.assertEqual(body, b"# Participant report\n")
+        status, headers, body = self.request("/api/report?name=speedy", method="GET")
+        self.assertEqual((status, body), (200, report.read_bytes()))
         self.assertEqual(headers["X-Frame-Options"], "DENY")
         self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
-
-        with tempfile.TemporaryDirectory() as outside:
-            secret = Path(outside) / "secret.md"
-            secret.write_text("secret")
-            report.unlink()
-            report.symlink_to(secret)
-            status, _, body = self.request(f"/api/report?output_dir={output}", method="GET")
-            self.assertEqual(status, 400, body)
-            self.assertNotIn(b"secret", body)
-
-        report.unlink()
-        if hasattr(os, "mkfifo"):
-            os.mkfifo(report)
-            status, _, body = self.request(f"/api/report?output_dir={output}", method="GET")
-            self.assertEqual(status, 400, body)
-            report.unlink()
         report.write_bytes(b"x" * (ui.MAX_REPORT_BYTES + 1))
-        status, _, body = self.request(f"/api/report?output_dir={output}", method="GET")
-        self.assertEqual(status, 413, body)
-
-        report.write_text("# small again\n")
-        status, _, body = self.request(f"/api/report?output_dir={output}", method="GET")
-        self.assertEqual(status, 200)
-        self.assertEqual(body, b"# small again\n")
-
-    def test_only_the_files_of_a_submission_are_handed_to_the_game(self) -> None:
-        (self.root / "model.onnx").write_bytes(b"weights")
-        (self.root / "notes.txt").write_text("private")
-        folder = f"?dir={self.root}"
-        status, _, body = self.request(f"/api/submission/model.onnx{folder}", method="GET")
-        self.assertEqual((status, body), (200, b"weights"))
-        for path in (f"notes.txt{folder}", f"manifest.json{folder}", "model.onnx", "model.onnx?dir=/etc"):
-            self.assertEqual(self.request(f"/api/submission/{path}", method="GET")[0], 404, path)
+        self.assertEqual(self.request("/api/report?name=speedy", method="GET")[0], 413)
+        report.unlink()
+        self.assertEqual(self.request("/api/report?name=speedy", method="GET")[0], 404)
+        if not WINDOWS:
+            report.symlink_to(ROOT / "README.md")
+            self.assertEqual(self.request("/api/report?name=speedy", method="GET")[0], 404)
+            report.unlink()
+            os.mkfifo(report)  # Opening it would wait for ever.
+            self.assertEqual(self.request("/api/report?name=speedy", method="GET")[0], 404)
 
     def get(self, path):
         status, _, body = self.request(path, method="GET")
@@ -561,7 +418,7 @@ class ParticipantUiApiTests(unittest.TestCase):
         (directory / "training_metrics.jsonl").write_text("".join(json.dumps(row) + "\n" for row in saved))
         live = [{"budget_used": steps, "lap": 1.0, "crash": 0.0, "off_track": 0.0, "speed": 30.0} for steps in (32, 48)]
         with patch.object(ui.PROCESS, "history", return_value=live):
-            status, rows = self.get(f"/api/progress?output_dir={directory}")
+            status, rows = self.get("/api/progress?name=speedy")
         self.assertEqual(status, 200)
         self.assertEqual([(row["steps"], row["lap"], row["speed"]) for row in rows], [(16, None, 20.0), (32, 1.0, 30.0), (48, 1.0, 30.0)])
 
@@ -569,20 +426,21 @@ class ParticipantUiApiTests(unittest.TestCase):
         directory = self.driver()
         (directory / "best_laps").mkdir()
         (directory / "best_laps" / "monaco.json").write_text('{"frames": []}')
-        self.assertEqual(self.get(f"/api/lap?output_dir={directory}&track=monaco"), (200, {"frames": []}))
-        (directory / "best_laps" / "spa.json").symlink_to(ROOT / "config" / "simulation.json")
-        for query in (f"output_dir={directory}&track=spa", f"output_dir={directory}&track=../design", "output_dir=/etc&track=monaco", ""):
+        self.assertEqual(self.get("/api/lap?name=speedy&track=monaco"), (200, {"frames": []}))
+        if not WINDOWS:
+            (directory / "best_laps" / "spa.json").symlink_to(ROOT / "config" / "simulation.json")
+        for query in ("name=speedy&track=spa", "name=speedy&track=../design", "name=../speedy&track=monaco", ""):
             self.assertEqual(self.request(f"/api/lap?{query}", method="GET")[0], 404, query)
 
     def test_start_keeps_the_design_and_never_reuses_a_name(self) -> None:
-        form = {"output_dir": str(self.root / "fresh"), "steps": 64, "seed": 3}
+        form = {"name": "fresh", "steps": 64, "seed": 3}
         with patch.object(ui.PROCESS, "_start_locked") as launch:
             self.assertEqual(self.post("/api/start", form)[0], 200)
             self.assertEqual(json.loads((self.root / "fresh" / "design.json").read_text())["seed"], 3)
-            for output in (form["output_dir"], str(self.root / "bad name"), str(self.root / ("x" * 41)), "../../outside"):
-                self.assertEqual(self.post("/api/start", {**form, "output_dir": output})[0], 400, output)
+            for name in ("fresh", "bad name", "x" * 41, "../../outside"):
+                self.assertEqual(self.post("/api/start", {**form, "name": name})[0], 400, name)
             with patch.object(ui, "check_participant_model", side_effect=ValueError("cannot be raced")):
-                form = {"output_dir": str(self.root / "unraceable"), "model": "participant_code/model.py"}
+                form = {"name": "unraceable", "own_network": True}
                 self.assertEqual(self.post("/api/start", form)[0], 400)
         self.assertEqual(launch.call_count, 1)
 
@@ -591,7 +449,7 @@ class ParticipantUiApiTests(unittest.TestCase):
         laps.mkdir()
         name = "monaco_90000_20261231T101500.json"
         (laps / name).write_text("{}")
-        form = {"output_dir": str(self.root / "taught"), "steps": 64}
+        form = {"name": "taught", "steps": 64}
         with patch.object(ui, "LAPS", laps), patch.object(ui.PROCESS, "_start_locked") as launch:
             self.assertEqual([lap["name"] for lap in self.get("/api/laps")[1]], [name])
             for chosen, reason in (([name], "cannot teach"), (["gone.json"], "is gone"), (["../design.json"], "saved laps"), ("x", "saved laps")):
@@ -615,50 +473,20 @@ class ParticipantUiApiTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "older Workshop"):
             ui.further_training(directory, 0)
 
-    @unittest.skipUnless(
-        all(importlib.util.find_spec(name) for name in ("torch", "onnx", "onnxruntime")),
-        "exporting a driver needs PyTorch and requirements-evaluator.lock",
-    )
-    def test_a_trained_driver_is_handed_to_the_game_and_exported_once(self) -> None:
-        from racing_event.observation import RunningObservationNormalizer
-        from racing_event.ppo import FixedMLPActorCritic
-
-        directory = self.driver(run_config=json.loads((ROOT / "config/simulation.json").read_text()))
-        track = public_maps()[0]
-        contract = TrainingContract.for_config(
-            SimulationConfig.from_file(directory / "run_config.json"), track_ids=[track["id"]], track_hashes=[track["content_hash"]],
-        )
-        size = contract.observation.size
-        normalizer = RunningObservationNormalizer(size)
-        normalizer.update(np.ones((2, size)))
-        contract.save(directory / "training_contract.json", normalizer=normalizer)
-        FixedMLPActorCritic(observation_size=size).save_artifact(directory / "policy.pt")
-        status, result = self.post("/api/submission", {"output_dir": str(directory)})
-        self.assertEqual(status, 200, result)
-        for name in result["files"]:
-            status, _, body = self.request(f"/api/submission/{name}?dir={result['submission_dir']}", method="GET")
-            self.assertEqual((status, len(body) > 0), (200, True), name)
-        with patch("tools.drivers.subprocess.run") as export:
-            self.assertEqual(self.post("/api/submission", {"output_dir": str(directory)}), (200, result))
-        export.assert_not_called()
-
     def test_one_action_at_a_time(self) -> None:
-        directory = self.driver()
+        self.driver()
         with ui.ACTION_LOCK:
-            self.assertIn("busy", self.post("/api/submission", {"output_dir": str(directory)})[1]["error"])
+            self.assertIn("busy", self.post("/api/evaluate-both", {"name": "speedy"})[1]["error"])
             self.assertTrue(self.get("/api/status")[1]["action_busy"])
         ui.PROCESS.start_command([sys.executable, "-c", "import time; time.sleep(10)"], kind="training")
-        for path in ("/api/submission", "/api/evaluate-both"):
-            self.assertIn("stop the training first", self.post(path, {"output_dir": str(directory)})[1]["error"])
+        self.assertIn("stop the training first", self.post("/api/evaluate-both", {"name": "speedy"})[1]["error"])
 
-    def test_untrained_drivers_and_folders_outside_the_workspace_are_refused(self) -> None:
-        self.assertIn("not learned anything", self.post("/api/submission", {"output_dir": str(self.driver())})[1]["error"])
-        with tempfile.TemporaryDirectory() as outside:
-            link = self.root / "outside"
-            link.symlink_to(outside, target_is_directory=True)
-            for path in ("/api/submission", "/api/extend", "/api/evaluate-both"):
-                for target in (outside, str(link), "../../outside"):
-                    self.assertEqual(self.post(path, {"output_dir": target})[0], 400, (path, target))
+    def test_only_drivers_of_this_folder_can_be_named(self) -> None:
+        if not WINDOWS:
+            (self.root / "link").symlink_to(ROOT, target_is_directory=True)
+        for path in ("/api/extend", "/api/evaluate-both"):
+            for name in ("link", "missing", "../outside", str(ROOT), None):
+                self.assertEqual(self.post(path, {"name": name})[0], 400, (path, name))
 
 
 if __name__ == "__main__":

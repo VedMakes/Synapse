@@ -38,6 +38,7 @@ from racing_event.ppo import FixedMLPActorCritic, PPOTrainer
 from racing_event.parallel_env import ParallelRacingEnv
 from racing_event.participant_model import build_policy_from_model, load_policy_state, sha256_file
 from racing_event import reference_checkpoint as checkpoint
+from racing_event.portable import STOP_SIGNALS
 from racing_event.reward import RewardConfig
 from racing_event.rollout import MAX_BATCH_STEPS, PPOHyperparameters, RolloutCollector
 from racing_event.track import TrackGeometry
@@ -476,7 +477,7 @@ def _run_locked(args: argparse.Namespace, output: Path, stop: threading.Event) -
         if normalizer is not None and np.any(normalizer.m2 < 0):
             raise ValueError("invalid checkpoint normalizer variance")
         state = saved_state
-        metrics = [json.loads(line) for line in (directory / "training_metrics.jsonl").read_text().splitlines()]
+        metrics = [json.loads(line) for line in (directory / "training_metrics.jsonl").read_text(encoding="utf-8").splitlines()]
         selection = checkpoint.read_json(directory / "selection_report.json")
         if not isinstance(state, dict) or not {"updates", "budget_used", "budget_steps", "fine_tune"}.issubset(state):
             raise ValueError("incomplete checkpoint training state")
@@ -550,7 +551,7 @@ def _run_locked(args: argparse.Namespace, output: Path, stop: threading.Event) -
     print(f"training processor: {device}" + (f" ({torch.cuda.get_device_name(device)})" if device.type == "cuda" else ""), flush=True)
     target = min(args.steps, state["budget_remaining"])
     invocation_updates = 0
-    best_laps = BestLaps(output, tracks, config)
+    best_laps = BestLaps(output, tracks, config, output / "model_source.py" if model_path is not None else None)
     saved_at = time.monotonic()
     try:
         while target > 0 and invocation_updates < max_updates and not stop.is_set():
@@ -607,7 +608,7 @@ def _run_locked(args: argparse.Namespace, output: Path, stop: threading.Event) -
 def main(argv: list[str] | None = None) -> None:
     args = _parse_args(argv)
     stop = threading.Event()
-    for name in (signal.SIGTERM, signal.SIGINT):
+    for name in STOP_SIGNALS:
         signal.signal(name, lambda *_: stop.set())
     try:
         state = run(args, stop)

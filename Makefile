@@ -1,6 +1,6 @@
 PYTHON ?= .venv/bin/python
 
-.PHONY: test render e1 e2 participant-setup participant-maps participant-smoke participant-ui evaluate-participant evaluate-both onnx-race live-onnx-race ui-browser-check check-model first-run
+.PHONY: test render e1 e2 participant-maps participant-ui evaluate-participant evaluate-both onnx-race live-onnx-race ui-browser-check check-model play
 
 test:
 	$(PYTHON) -m unittest discover -s tests -v
@@ -19,11 +19,9 @@ e2:
 participant-maps:
 	$(PYTHON) tools/build_training_manifest.py
 
-participant-setup:
-	python3.11 tools/setup_participant.py
-
-participant-smoke:
-	RUN_DIR="$(RUN_DIR)"; test -n "$$RUN_DIR" || RUN_DIR=$$($(PYTHON) -c 'from tools.participant_ui import next_run_directory; print(next_run_directory())'); $(PYTHON) tools/train_participant.py --steps 256 --budget-steps 10000 --output-dir "$$RUN_DIR"
+# The game and the Workshop together.
+play:
+	$(PYTHON) tools/play.py
 
 participant-ui:
 	$(PYTHON) tools/participant_ui.py
@@ -35,12 +33,6 @@ ui-browser-check:
 check-model:
 	@test -n "$(MODEL)" || (echo "MODEL is required: make check-model MODEL=path/to/model.onnx" >&2; exit 2)
 	$(PYTHON) tools/check_model.py $(MODEL)
-
-first-run:
-	python3.11 tools/setup_participant.py
-	$(PYTHON) tools/build_training_manifest.py
-	RUN_DIR=$$($(PYTHON) -c 'from tools.participant_ui import next_run_directory; print(next_run_directory())'); $(PYTHON) tools/train_participant.py --steps 256 --budget-steps 10000 --n-envs 2 --rollout-length 32 --output-dir $$RUN_DIR
-	@echo "SYNAPSE Workshop: http://127.0.0.1:8766/"
 
 evaluate-participant:
 	$(PYTHON) tools/evaluate_participant.py --artifact-dir submission --track tracks/train/monaco.json --config config/simulation.json --repeats 2

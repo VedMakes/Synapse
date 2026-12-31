@@ -39,26 +39,64 @@ export async function openModel(files, engine) {
   return new Autopilot(readModel(bytes, senseCount(config.sensors), 2), config);
 }
 
-const NOTICE_S = 6;
+/** Return the names of the drivers trained on this computer, or null when the game runs on somebody else's. */
+export async function trainedDrivers() {
+  const answer = await fetch('drivers.json');
+  return answer.ok ? answer.json() : null;
+}
 
-/** Pass the files picked on this page to `use`, and show why they cannot be used when it throws. */
-export function setUpModelPicker(use) {
-  const load = async (files) => {
+/** Return a driver for one of the `trainedDrivers`. */
+export async function openTrained(name, engine) {
+  const files = await Promise.all(MODEL_FILES.map(async (file) => {
+    const answer = await fetch(`driver/${file}?name=${encodeURIComponent(name)}`);
+    if (!answer.ok) throw new Error(await answer.text());
+    return new File([await answer.blob()], file);
+  }));
+  return openModel(files, engine);
+}
+
+const NOTICE_S = 6;
+const PICKED = 'your model';
+
+/**
+ * Let the player choose who drives, and pass the model to `use`, or null for the player. The address of the page can
+ * name a trained driver. On somebody else's server, where those can't be listed, the player picks the files instead.
+ */
+export async function setUpDriverPicker(engine, use) {
+  const select = $('driver');
+  let current = '';
+  const choose = async (name, open) => {
+    select.disabled = true;
     try {
-      await use(files);
+      if (name !== '') notify(`Getting ${name} ready…`, NOTICE_S);
+      use(await open());
+      if (name !== '') notify(`${name} drives.`);
+      current = name;
     } catch (error) {
-      notify(error.message, NOTICE_S);
+      notify(`${name} cannot drive: ${error.message}`, NOTICE_S);
     }
+    select.disabled = false;
+    select.value = current;
   };
+  let picked = null;
+  select.addEventListener('change', () => {
+    const name = select.value;
+    if (name === '') choose(name, () => null);
+    else choose(name, () => (picked === null ? openTrained(name, engine) : openModel(picked, engine)));
+  });
+
+  const names = await trainedDrivers();
+  if (names !== null) {
+    select.append(...names.map((name) => new Option(name)));
+    const asked = new URLSearchParams(location.search).get('driver');
+    if (asked !== null) await choose(asked, () => openTrained(asked, engine));
+    return;
+  }
+  $('driver-files').hidden = false;
   $('model-files').addEventListener('change', async ({ target }) => {
-    await load([...target.files]);
+    picked = [...target.files];
+    if (![...select.options].some(({ value }) => value === PICKED)) select.append(new Option(PICKED));
+    await choose(PICKED, () => openModel(picked, engine));
     target.value = '';
   });
-  // The Workshop's "Race this model" opens this page and hands over the files when asked.
-  if (window.opener === null) return;
-  addEventListener('message', ({ source, origin, data }) => {
-    const local = ['127.0.0.1', 'localhost'].includes(new URL(origin).hostname);
-    if (source === window.opener && local && Array.isArray(data?.modelFiles)) load(data.modelFiles);
-  });
-  window.opener.postMessage('synapse-ready', '*');
 }

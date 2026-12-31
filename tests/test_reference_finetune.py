@@ -136,8 +136,7 @@ class ReferenceFineTuneTests(unittest.TestCase):
             self.assertGreater(worse["report"]["off_track_seconds"], initial["report"]["off_track_seconds"])
             self.assertEqual(report["best_generation"], initial["generation"])
             self.assertEqual(report["best_report"], initial["report"])
-            best = (args.output_dir / "best").resolve()
-            self.assertEqual(best.name, initial["generation"])
+            best = args.output_dir / "best"
             for name in ("policy.pt", "policy.json", "training_contract.json"):
                 self.assertEqual(checkpoint.sha256(best / name), retained_hashes[name])
             current = current_directory(args.output_dir)

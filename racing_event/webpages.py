@@ -7,6 +7,7 @@ import hashlib
 import mimetypes
 from pathlib import Path
 
+_TYPES = mimetypes.MimeTypes()  # Without what other programs on a Windows computer say a .js file is.
 _POLICY = (
     "default-src 'self'; script-src 'self'{importmap}; style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'"
@@ -22,7 +23,7 @@ def content_security_policy(page: Path) -> str:
 
 
 def content_type(name: str) -> str:
-    kind = mimetypes.guess_type(name)[0] or "text/plain"
+    kind = _TYPES.guess_type(name)[0] or "text/plain"
     return kind + ("; charset=utf-8" if kind.startswith("text/") else "")
 
 

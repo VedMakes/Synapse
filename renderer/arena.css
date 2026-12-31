@@ -65,7 +65,6 @@ a.button { display: block; text-align: center; text-decoration: none; }
 #menu nav > :hover, .panel .primary:hover { transform: skewX(-10deg) translateY(-3px); }
 .link { background: none; border: 0; text-decoration: underline; }
 [type=file] { position: absolute; width: 1px; height: 1px; min-height: 0; padding: 0; opacity: 0; }
-#model-status, #driver-status { margin-bottom: 8px; color: var(--muted); }
 
 
 ul, ol { list-style: none; padding: 0; }
@@ -123,7 +122,10 @@ a.primary { color: #17130a; }
 #track-facts { color: var(--muted); font-variant-numeric: tabular-nums; }
 #training { border: 0; color: inherit; }
 #training p { margin: 12px 0; color: var(--muted); }
-#training code { overflow-wrap: anywhere; }
+#training h3 { margin-top: 20px; }
+.command { display: flex; gap: 12px; align-items: center; }
+.command code { flex: 1; overflow-wrap: anywhere; user-select: all; }
+.command button { width: auto; }
 .choices { display: grid; gap: 10px; margin-top: 16px; }
 .panel > a { display: block; margin-top: 12px; text-align: center; }
 #laps { min-height: 1.5em; color: var(--muted); }

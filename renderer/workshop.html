@@ -60,17 +60,14 @@
           <label>Steps per car and update <input id="rollout_length" type="number" value="128" min="1" step="1" required></label>
           <label>Random seed <input id="seed" type="number" value="17" min="1" step="1" required></label>
           <label>Train on <select id="processor"><option value="cpu">Processor</option><option value="gpu">Graphics card (CUDA)</option></select></label>
-          <label>Your own network <input id="model" value="participant_code/model.py" placeholder="built-in two-layer network" spellcheck="false"></label>
-          <label>Learning settings <input id="hparams" placeholder="built-in settings" spellcheck="false"></label>
-          <label>Simulation settings <input id="config" required value="config/simulation.json" spellcheck="false"></label>
           <label>Sensor angles, left is positive <input id="angles" spellcheck="false"></label>
         </div>
         <h3>Exact reward weights</h3>
         <div id="weights" class="fields"></div>
-        <div class="row">
-          <button type="button" id="check-model">Check my network</button>
-          <button type="button" id="setup">Set up Python</button>
-        </div>
+        <h3>Its network</h3>
+        <label class="tick"><input id="own_network" type="checkbox"> Use <code>participant_code/model.py</code></label>
+        <p class="help">That file holds a network of six layers. Edit it to write your own. Without the tick, a driver gets a simple one of two layers.</p>
+        <div class="row"><button type="button" id="check-model">Check it</button></div>
         <pre id="design-output" hidden></pre>
       </details>
     </form>

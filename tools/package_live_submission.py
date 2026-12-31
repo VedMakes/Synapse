@@ -105,7 +105,7 @@ def _relative_file_list(root: Path) -> dict[str, str]:
     for path in sorted(root.rglob("*")):
         if not path.is_file() or path.is_symlink() or path.name == "package_manifest.json":
             continue
-        files[str(path.relative_to(root))] = _sha256(path)
+        files[path.relative_to(root).as_posix()] = _sha256(path)
     return files
 
 

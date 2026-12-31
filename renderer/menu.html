@@ -32,9 +32,18 @@
 
   <div id="training" class="panel" popover>
     <h2>Train a driver</h2>
-    <p>Training runs on your own computer. Start the workshop from the SYNAPSE folder:</p>
-    <code>.venv/bin/python tools/participant_ui.py</code>
-    <p>Then <a href="http://127.0.0.1:8766/" target="_blank" rel="noopener">open the workshop</a>.</p>
+    <div id="workshop-open" hidden>
+      <p>The Workshop is running on this computer.</p>
+      <a class="button primary" href="http://127.0.0.1:8766/">Open the Workshop</a>
+    </div>
+    <div id="workshop-get">
+      <p>Training runs on your own computer. This command gets SYNAPSE, or updates it, and starts the game with the Workshop.</p>
+      <h3>Windows, in PowerShell</h3>
+      <div class="command"><code>irm https://raw.githubusercontent.com/VedMakes/Synapse/feature/io-game/start.ps1 | iex</code><button type="button">Copy</button></div>
+      <h3>Linux and Mac (Apple silicon), in a terminal</h3>
+      <div class="command"><code>curl -LsSf https://raw.githubusercontent.com/VedMakes/Synapse/feature/io-game/start.sh | sh</code><button type="button">Copy</button></div>
+      <p>Everything goes into a folder named synapse in your home folder. <a href="https://github.com/VedMakes/Synapse/tree/feature/io-game" target="_blank" rel="noopener">Read the code on GitHub</a></p>
+    </div>
   </div>
 
   <script type="importmap">{"imports": {"three": "./vendor/three.module.min.js"}}</script>

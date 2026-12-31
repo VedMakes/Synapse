@@ -194,9 +194,11 @@ def main() -> None:
         command = build_training_command(parse_args())
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
-    # Become the trainer, so a stop request reaches it and callers wait for its save.
+    # Train in this very process, so a stop request reaches the trainer and callers wait for its save.
     os.chdir(ROOT)
-    os.execv(command[0], command)
+    from tools.run_reference_baseline import main as train
+
+    train(command[2:])
 
 
 if __name__ == "__main__":

@@ -17,7 +17,8 @@ from racing_event.arena import Arena, serve_arena
 from racing_event.config import SimulationConfig
 from racing_event.driven_laps import save_lap
 from racing_event.track import TrackGeometry
-from tools.drivers import EXPORTS, RUNS, SUBMISSION_FILES, export_driver, racing_drivers
+from tools.drivers import RUNS, SUBMISSION_FILES, export_driver, racing_drivers
+from tools.play import GAME_PORT, WORKSHOP_PORT, answers
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,14 +27,14 @@ TRACKS = ROOT / "tracks" / "train"
 LAPS = ROOT / "artifacts" / "driven-laps"
 
 
-def driver_documents(runs: Path, exports: Path) -> dict[str, Callable[[dict[str, list[str]]], bytes]]:
+def driver_documents(runs: Path) -> dict[str, Callable[[dict[str, list[str]]], bytes]]:
     """Return the pages' ``drivers.json``, and the files of each driver as ``driver/<file>?name=<driver>``."""
 
     def read(file: str, query: dict[str, list[str]]) -> bytes:
         directory = racing_drivers(runs).get(query.get("name", [""])[0])
         if directory is None:
             raise ValueError("there is no such driver")
-        return (export_driver(directory, exports) / file).read_bytes()
+        return (export_driver(directory) / file).read_bytes()
 
     return {
         "drivers.json": lambda _query: json.dumps(list(racing_drivers(runs))).encode("utf-8"),
@@ -53,7 +54,10 @@ def serve(args: argparse.Namespace) -> None:
             save_lap, directory=LAPS, config=SimulationConfig.from_file(args.config),
             tracks=[TrackGeometry.from_file(path) for path in tracks],
         ),
-        private=driver_documents(RUNS, EXPORTS),
+        private={
+            **driver_documents(RUNS),
+            "workshop.json": lambda _query: json.dumps({"open": answers(WORKSHOP_PORT)}).encode("utf-8"),
+        },
         ready=lambda port: print(f"Arena open at http://localhost:{port}", flush=True),
     ))
 
@@ -66,7 +70,7 @@ def main() -> None:
 
     server = commands.add_parser("serve", help="run rooms, matchmaking and the game pages")
     server.add_argument("--bind", default="127.0.0.1", help="address to listen on; 0.0.0.0 accepts other computers")
-    server.add_argument("--port", type=int, default=8770)
+    server.add_argument("--port", type=int, default=GAME_PORT)
     server.set_defaults(run=serve)
 
     args = parser.parse_args()

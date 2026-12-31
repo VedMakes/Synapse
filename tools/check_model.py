@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def _probe_import(model: Path, timeout: float) -> None:
     code = "from racing_event.participant_model import load_model_module; load_model_module(__import__('pathlib').Path(__import__('sys').argv[1]))"
     try:
-        result = subprocess.run([sys.executable, "-c", code, str(model.resolve())], cwd=ROOT, capture_output=True, text=True, timeout=timeout, check=False)
+        result = subprocess.run([sys.executable, "-c", code, str(model.resolve())], cwd=ROOT, capture_output=True, encoding="utf-8", timeout=timeout, check=False)
     except subprocess.TimeoutExpired as exc:
         raise ValueError(f"model import exceeded {timeout:g}s timeout") from exc
     if result.returncode:

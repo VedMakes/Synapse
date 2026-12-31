@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
 
 try:
     import torch  # noqa: F401
@@ -14,6 +14,7 @@ except ImportError as error:
 
 from racing_event.config import SimulationConfig
 from racing_event.observation import TrainingContract
+from racing_event.participant_model import build_policy_from_model
 from racing_event.ppo import FixedMLPActorCritic
 from racing_event.track import TrackGeometry
 from racing_event.training_replay import BestLaps, lap_rank
@@ -65,14 +66,23 @@ class BestLapsTests(unittest.TestCase):
         laps.close()
         self.assertEqual(self.summary()["tracks"]["monaco"]["update"], 1)
 
+    def test_a_participant_network_drives_where_processes_cannot_be_forked(self) -> None:
+        model = ROOT / "participant_code" / "model.py"
+        policy, _ = build_policy_from_model(model, self.policy.observation_size)
+        laps = BestLaps(self.output, self.tracks[:1], self.config, model)
+        laps._context = multiprocessing.get_context("spawn")
+        laps.submit(policy, None, 3, wait=True)
+        laps.close()
+        self.assertIsNone(self.summary()["error"])
+        self.assertEqual(self.summary()["tracks"]["monaco"]["update"], 3)
+
     def test_a_failed_drive_is_reported_and_keeps_the_laps(self) -> None:
         laps = BestLaps(self.output, self.tracks[:1], self.config)
         laps.submit(self.policy, None, 1, wait=True)
         laps.close()
-        with patch("racing_event.training_replay.evaluate_policy", side_effect=RuntimeError("broken network")):
-            laps.submit(self.policy, None, 2, wait=True)
-            laps.close()
-        self.assertEqual(self.summary()["error"], "broken network")
+        laps.submit(self.policy, "not a normalizer", 2, wait=True)
+        laps.close()
+        self.assertIn("str", self.summary()["error"])
         self.assertEqual(self.summary()["tracks"]["monaco"]["update"], 1)
         self.assertEqual([path.name for path in (self.output / "best_laps").iterdir()], ["monaco.json"])
 

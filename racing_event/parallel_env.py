@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 
 from .config import SimulationConfig
+from .portable import STOP_SIGNALS
 from .reward import RewardConfig
 from .track import TrackGeometry
 from .vector_env import VectorizedRacingEnv
@@ -34,8 +35,8 @@ def _serve(env: VectorizedRacingEnv, pipe: Connection, trainer_end: Connection) 
     """Apply each received function to this process's cars until told to stop or the trainer goes away."""
     # The trainer decides when to stop; a signal sent to the whole group must
     # not end the simulation in the middle of its last update.
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    for name in STOP_SIGNALS:
+        signal.signal(name, signal.SIG_IGN)
     trainer_end.close()
     # If the trainer loaded PyTorch, its thread pool did not survive the fork; using it would wait forever.
     if "torch" in sys.modules:

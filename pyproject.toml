@@ -22,3 +22,16 @@ include = ["racing_event*", "synapse*"]
 
 [tool.setuptools.package-data]
 racing_event = ["assets/*.html", "assets/*.css", "assets/*.js"]
+
+# How players run it: "uv run --extra live tools/play.py" installs exactly what uv.lock names.
+[tool.uv]
+package = false
+environments = ["sys_platform == 'linux'", "sys_platform == 'darwin' and platform_machine == 'arm64'", "sys_platform == 'win32'"]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

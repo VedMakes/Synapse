@@ -1,18 +1,23 @@
-"""The drivers trained on this computer: finding them, and exporting them for the game."""
+"""The drivers trained on this computer: finding them, and exporting them for the game.
+
+Everything about a driver lives in ``artifacts/runs/<name>``: its design, what it
+has learned and, in ``game``, the files it races with.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
 from threading import Lock
 
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNS = ROOT / "artifacts" / "runs"
-EXPORTS = ROOT / "artifacts" / "onnx-packages"
 SUBMISSION_FILES = ("manifest.json", "model.onnx", "training_contract.json")
 _EXPORTING = Lock()
 
@@ -27,7 +32,7 @@ def driver_directories(runs: Path) -> list[Path]:
 
 
 def run_file(directory: Path, name: str) -> Path | None:
-    """Return a saved file of a run. The trainer links them to its latest save, which must be in the run too."""
+    """Return a saved file of a run. Older runs link them to the latest save, which must be in the run too."""
 
     file = (directory / name).resolve()
     return file if file.is_relative_to(directory.resolve()) and file.is_file() else None
@@ -51,21 +56,29 @@ def racing_drivers(runs: Path) -> dict[str, Path]:
     }
 
 
-def export_driver(directory: Path, exports: Path) -> Path:
-    """Return the directory with the driver's files for the game. Unchanged drivers are exported only once."""
+def export_driver(directory: Path) -> Path:
+    """Return the driver's ``game`` folder: the files it races with, exported again only when it has learned more."""
 
     policy = run_file(directory, "policy.pt")
     if policy is None:
         raise ValueError("this driver has not learned anything yet; train it first")
-    package = exports / f"{directory.name}-{hashlib.sha256(policy.read_bytes()).hexdigest()[:12]}"
+    game, learned = directory / "game", hashlib.sha256(policy.read_bytes()).hexdigest()
+    exported = game / "exported_from.txt"
     with _EXPORTING:
-        if not package.is_dir():
-            # In a process of its own, so that PyTorch's memory is free again afterwards.
-            done = subprocess.run(
-                [sys.executable, str(ROOT / "tools" / "package_live_submission.py"),
-                 "--source", str(directory), "--output", str(package), "--participant-id", directory.name],
-                capture_output=True, text=True, check=False,
-            )
-            if done.returncode != 0:
-                raise ValueError((done.stderr.strip().splitlines() or ["the driver could not be exported"])[-1])
-    return package / "submission"
+        if not exported.is_file() or exported.read_text(encoding="utf-8") != learned:
+            with tempfile.TemporaryDirectory(prefix="synapse-export-") as temporary:
+                package = Path(temporary) / "package"
+                # In a process of its own, so that PyTorch's memory is free again afterwards.
+                done = subprocess.run(
+                    [sys.executable, "-X", "utf8", str(ROOT / "tools" / "package_live_submission.py"),
+                     "--source", str(directory), "--output", str(package), "--participant-id", directory.name],
+                    capture_output=True, encoding="utf-8", check=False,
+                )
+                if done.returncode != 0:
+                    raise ValueError((done.stderr.strip().splitlines() or ["the driver could not be exported"])[-1])
+                game.mkdir(exist_ok=True)
+                exported.unlink(missing_ok=True)
+                for name in SUBMISSION_FILES:
+                    shutil.copyfile(package / "submission" / name, game / name)
+                exported.write_text(learned, encoding="utf-8")
+    return game

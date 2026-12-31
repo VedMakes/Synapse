@@ -14,9 +14,6 @@ import math
 import os
 from pathlib import Path
 import re
-import resource
-import signal
-import stat
 import subprocess
 import sys
 import tempfile
@@ -31,19 +28,21 @@ if __package__ in (None, ""):
 from racing_event.config import SimulationConfig
 from racing_event.driven_laps import LapError, load_lap, saved_laps
 from racing_event.observation import TrainingContract
+from racing_event.portable import OWN_GROUP, ask_to_stop, kill, replace
 from racing_event.reward import RewardConfig
 from racing_event.track import TrackGeometry
 from racing_event.webpages import content_security_policy, content_type, read_page_file
-from tools.drivers import EXPORTS, RUNS, SUBMISSION_FILES, driver_directories, export_driver, run_file, run_json
-from tools.train_participant import (
-    REFERENCE_TRAINER,
-    canonical_reference_trainer,
-    validate_public_training_tracks,
-)
+from tools.drivers import RUNS, driver_directories, run_file, run_json
+from tools.play import WORKSHOP_PORT
+from tools.train_participant import REFERENCE_TRAINER, validate_public_training_tracks
 
 
 ROOT = Path(__file__).resolve().parents[1]
 RENDERER = ROOT / "renderer"
+CONFIG = ROOT / "config" / "simulation.json"
+REWARD = ROOT / "examples" / "baseline_reward.json"
+TRACKS = ROOT / "tracks" / "train"
+OWN_NETWORK = ROOT / "participant_code" / "model.py"  # The one file for people who write their own network.
 LAPS = ROOT / "artifacts" / "driven-laps"  # Where the game saves the player's laps.
 DRIVER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 # A stopped trainer finishes its current update and saves before it exits.
@@ -59,61 +58,18 @@ SYNAPSE_METRIC_PREFIX = "SYNAPSE_METRIC "
 MAX_REPORT_BYTES = 1024 * 1024
 
 
-def _workspace_path(value: str, *, label: str) -> Path:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{label} must be a non-empty workspace path")
-    candidate = Path(value)
-    if candidate.is_absolute():
-        resolved = candidate.resolve()
-    else:
-        resolved = (ROOT / candidate).resolve()
-    try:
-        resolved.relative_to(ROOT)
-    except ValueError as exc:
-        raise ValueError(f"{label} must stay inside the project workspace") from exc
-    return resolved
+def _driver_directory(name: object, *, exists: bool = True) -> Path:
+    """Return where a driver lives. Its name can't lead anywhere else."""
+    if not isinstance(name, str) or DRIVER_NAME.fullmatch(name) is None:
+        raise ValueError("a driver's name has 1 to 40 letters, digits, - or _")
+    directory = RUNS / name
+    if directory.is_symlink() or (exists and not directory.is_dir()):
+        raise ValueError("there is no such driver")
+    return directory
 
 
-def _reject_symlinked_workspace_entry(path: Path, *, label: str) -> None:
-    """Reject a workspace path or existing child that could redirect writes."""
-    candidate = Path(path)
-    try:
-        relative = candidate.resolve(strict=False).relative_to(ROOT)
-    except ValueError as exc:
-        raise ValueError(f"{label} must stay inside the project workspace") from exc
-    current = ROOT
-    for part in relative.parts:
-        current = current / part
-        if current.is_symlink():
-            raise ValueError(f"{label} must not use symlinked workspace entries")
-
-
-def _ready_python() -> Path:
-    """Return a Python that can train."""
-    checked: list[str] = []
-    for candidate in (ROOT / ".venv" / "bin" / "python", Path(sys.executable)):
-        if not candidate.exists():
-            continue
-        try:
-            result = subprocess.run(
-                [str(candidate), "-c", "import numpy; import torch"],
-                cwd=ROOT, text=True, capture_output=True, timeout=20, check=False,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            checked.append(f"{candidate}: {exc}")
-            continue
-        if result.returncode == 0:
-            return candidate
-        detail = (result.stderr or result.stdout).strip().splitlines()
-        checked.append(f"{candidate}: {detail[-1] if detail else 'numpy/torch import failed'}")
-    raise ValueError(
-        "Python is not ready to train. Press Set up Python under Advanced, or run "
-        f"'{sys.executable} tools/setup_participant.py'. " + " | ".join(checked)
-    )
-
-
-def _require_cuda_python(python: Path) -> dict[str, object]:
-    """Require the selected training interpreter to see a working CUDA device."""
+def _require_cuda() -> dict[str, object]:
+    """Require PyTorch, in a process of its own, to see a working CUDA device."""
     probe = (
         "import json, torch; print(json.dumps({"
         "'torch': str(torch.__version__), 'cuda_build': torch.version.cuda, "
@@ -122,7 +78,7 @@ def _require_cuda_python(python: Path) -> dict[str, object]:
     )
     try:
         result = subprocess.run(
-            [str(python), "-c", probe], cwd=ROOT, text=True,
+            [sys.executable, "-c", probe], cwd=ROOT, encoding="utf-8",
             capture_output=True, timeout=20, check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
@@ -136,7 +92,7 @@ def _require_cuda_python(python: Path) -> dict[str, object]:
         raise ValueError("GPU selected, but the training Python returned an invalid CUDA readiness result") from exc
     if info.get("cuda_build") is None:
         try:
-            driver = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], text=True, capture_output=True, timeout=5, check=False)
+            driver = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], encoding="utf-8", capture_output=True, timeout=5, check=False)
         except (OSError, subprocess.SubprocessError):
             driver = None
         driver_note = "nvidia-smi is not installed or not on PATH" if driver is None or driver.returncode != 0 else f"visible NVIDIA device(s): {driver.stdout.strip()}"
@@ -146,7 +102,7 @@ def _require_cuda_python(python: Path) -> dict[str, object]:
         )
     if not info.get("available"):
         try:
-            driver = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], text=True, capture_output=True, timeout=5, check=False)
+            driver = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], encoding="utf-8", capture_output=True, timeout=5, check=False)
         except (OSError, subprocess.SubprocessError):
             driver = None
         driver_note = "nvidia-smi is not installed or not on PATH" if driver is None or driver.returncode != 0 else f"nvidia-smi sees: {driver.stdout.strip()}"
@@ -196,10 +152,9 @@ def parse_metric_line(line: str) -> dict[str, object] | None:
 
 
 def _process_resource_snapshot(pid: int) -> dict[str, object]:
-    """Return Linux process-tree resource telemetry without a new dependency."""
+    """Return the memory use of a process and its children, which only Linux tells without a new dependency."""
     if not sys.platform.startswith("linux"):
-        usage = resource.getrusage(resource.RUSAGE_CHILDREN)
-        return {"scope": "child_processes", "rss_mb": None, "peak_rss_mb": usage.ru_maxrss / 1024.0, "pids": 1}
+        return {}
     proc = Path("/proc")
     if not proc.is_dir():
         return {"scope": "process_tree", "rss_mb": None, "peak_rss_mb": None, "pids": 0}
@@ -255,24 +210,16 @@ def _atomic_json(path: Path, payload: object) -> None:
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        replace(temporary, path)
     finally:
-            temporary.unlink(missing_ok=True)
+        temporary.unlink(missing_ok=True)
 
 
 def _json_bytes(payload: object) -> bytes:
     return (json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n").encode("utf-8")
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _model_identity(model: Path, python: Path, observation_size: int) -> dict[str, object]:
+def _model_identity(model: Path, observation_size: int) -> dict[str, object]:
     code = (
         "import json, sys; "
         "from pathlib import Path; "
@@ -282,8 +229,8 @@ def _model_identity(model: Path, python: Path, observation_size: int) -> dict[st
     )
     try:
         result = subprocess.run(
-            [str(python), "-c", code, str(model), str(observation_size)],
-            cwd=ROOT, capture_output=True, text=True, timeout=30, check=False,
+            [sys.executable, "-c", code, str(model), str(observation_size)],
+            cwd=ROOT, capture_output=True, encoding="utf-8", timeout=30, check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise ValueError(f"could not inspect model architecture: {exc}") from exc
@@ -312,15 +259,15 @@ def _reject_incompatible_existing_run(output_dir: Path, identity: dict[str, obje
         try:
             existing = json.loads(identity_path.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-            raise ValueError("existing run_identity.json is invalid; choose a new output directory") from exc
+            raise ValueError("existing run_identity.json is invalid; make a new driver") from exc
         if not isinstance(existing, dict):
-            raise ValueError("existing run_identity.json must be an object; choose a new output directory")
-        for name in ("config_hash", "reward_config_hash", "reward_sha256", "ray_angles_deg", "ray_count", "observation_size", "model", "hparams_sha256"):
+            raise ValueError("existing run_identity.json must be an object; make a new driver")
+        for name in ("config_hash", "reward_config_hash", "reward_sha256", "ray_angles_deg", "ray_count", "observation_size", "model"):
             if existing.get(name) != identity.get(name):
-                raise ValueError(f"output directory is already bound to a different {name}; choose a new output directory")
+                raise ValueError(f"this driver was started with a different {name}; make a new one")
         return
     if any((output_dir / marker).exists() for marker in markers):
-        raise ValueError("existing training artifacts have no run identity; choose a new output directory")
+        raise ValueError("existing training artifacts have no run identity; make a new driver")
 
 
 def _finite_float(value: object, name: str) -> float:
@@ -355,103 +302,51 @@ def _parse_ray_angles(value: object, *, default: tuple[float, ...]) -> list[floa
     return angles
 
 
-def _parse_reward_weights(form: dict[str, object], reward_path: Path | None) -> RewardConfig:
+def _parse_reward_weights(form: dict[str, object]) -> RewardConfig:
     submitted = form.get("reward_weights")
-    if submitted is not None:
-        if not isinstance(submitted, dict):
-            raise ValueError("reward_weights must be an object")
-        return RewardConfig(weights=submitted)
-    if reward_path is None:
-        # The reference baseline always trains against the published ten
-        # signals. A blank reward-file field therefore cannot silently turn
-        # the UI weights into diagnostics-only values.
-        return RewardConfig()
-    return RewardConfig.from_file(reward_path)
+    if submitted is None:
+        return RewardConfig.from_file(REWARD)
+    if not isinstance(submitted, dict):
+        raise ValueError("reward_weights must be an object")
+    return RewardConfig(weights=submitted)
 
 
-def _apply_ray_form(form: dict[str, object], config: SimulationConfig, data: dict[str, object]) -> dict[str, object]:
-    """Validate the form's ray fields and apply them to a config document."""
-    angles = _parse_ray_angles(form.get("ray_angles_deg"), default=config.sensors.ray_angles_deg)
-    ray_count_value = form.get("ray_count")
-    if ray_count_value not in (None, ""):
-        if isinstance(ray_count_value, bool):
-            raise ValueError("ray_count must be a positive integer")
-        if isinstance(ray_count_value, int):
-            ray_count = ray_count_value
-        elif isinstance(ray_count_value, str) and ray_count_value.strip().isdigit():
-            ray_count = int(ray_count_value.strip(), 10)
-        else:
-            raise ValueError("ray_count must be a positive integer")
-        if ray_count != len(angles):
-            raise ValueError("ray_count must equal the number of ray angles")
-    sensors = dict(data.get("sensors", {}))
-    sensors["ray_angles_deg"] = angles
-    data["sensors"] = sensors
+def _config_document(form: dict[str, object]) -> dict[str, object]:
+    """Return the game's settings with the rays of the form."""
+    data = json.loads(CONFIG.read_text(encoding="utf-8"))
+    default = SimulationConfig.from_file(CONFIG).sensors.ray_angles_deg
+    data["sensors"]["ray_angles_deg"] = _parse_ray_angles(form.get("ray_angles_deg"), default=default)
     return data
 
 
-def _prepare_run_inputs(
-    form: dict[str, object], *, config: Path, output_dir: Path, reward_path: Path | None,
-    model: Path | None = None, python: Path | None = None, hparams: Path | None = None,
-) -> tuple[Path, Path | None, SimulationConfig, RewardConfig | None]:
-    base_data = json.loads(config.read_text(encoding="utf-8"))
-    if not isinstance(base_data, dict):
-        raise ValueError("config must contain a JSON object")
-    base_config = SimulationConfig.from_file(config)
-    _apply_ray_form(form, base_config, base_data)
-    if output_dir.exists() and not output_dir.is_dir():
-        raise ValueError(f"output_dir must be a directory path: {output_dir}")
-    if output_dir.parent.exists() and not output_dir.parent.is_dir():
-        raise ValueError(f"output_dir parent must be a directory: {output_dir.parent}")
-    # Validate the effective inputs in a temporary sibling before creating a
-    # participant run. A rejected contract must not leave an empty directory
-    # behind or consume an allocation merely because a user typed a bad path.
-    scratch_parent = output_dir.parent if output_dir.parent.exists() else ROOT
-    with tempfile.TemporaryDirectory(prefix=f".{output_dir.name}.", dir=scratch_parent) as temporary_name:
-        temporary = Path(temporary_name)
-        candidate_config_path = temporary / "run_config.json"
-        candidate_reward_path = temporary / "reward_config.json"
-        _atomic_json(candidate_config_path, base_data)
-        effective_config = SimulationConfig.from_file(candidate_config_path)
-        reward = _parse_reward_weights(form, reward_path)
-        reward_sha256: str | None = None
-        if reward is not None:
-            _atomic_json(candidate_reward_path, reward.to_dict())
-            reward_sha256 = _sha256_file(candidate_reward_path)
-        identity = {
-            "identity_version": 1,
-            "config_hash": TrainingContract.config_hash_for(effective_config),
-            "reward_config_hash": None if reward is None else reward.content_hash,
-            "reward_sha256": reward_sha256,
-            "ray_angles_deg": list(effective_config.sensors.ray_angles_deg),
-            "ray_count": effective_config.sensors.ray_count,
-            "observation_size": 10 + effective_config.sensors.ray_count + len(effective_config.sensors.lookahead_distances_m),
-        }
-        if model is not None and python is not None:
-            identity["model"] = _model_identity(model, python, identity["observation_size"])
-        if hparams is not None:
-            identity["hparams_sha256"] = _sha256_file(hparams)
-        _reject_incompatible_existing_run(output_dir, identity)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    effective_config_path = output_dir / "run_config.json"
-    _atomic_json(effective_config_path, base_data)
-    effective_reward_path: Path | None = None
-    if reward is not None:
-        effective_reward_path = output_dir / "reward_config.json"
-        _atomic_json(effective_reward_path, reward.to_dict())
-    elif (output_dir / "reward_config.json").exists() and not identity["reward_config_hash"]:
-        raise ValueError("existing reward_config.json conflicts with a reward-free run")
-    _atomic_json(output_dir / "run_identity.json", identity)
-    return effective_config_path, effective_reward_path, effective_config, reward
+def _prepare_run_inputs(form: dict[str, object], directory: Path, model: Path | None) -> None:
+    """Save the settings and reward a driver trains with, unless it already has different ones."""
+    document, reward = _config_document(form), _parse_reward_weights(form)
+    config = SimulationConfig.from_dict(document)
+    reward_document = reward.to_dict()
+    identity = {
+        "identity_version": 1,
+        "config_hash": TrainingContract.config_hash_for(config),
+        "reward_config_hash": reward.content_hash,
+        "reward_sha256": hashlib.sha256(_json_bytes(reward_document)).hexdigest(),
+        "ray_angles_deg": list(config.sensors.ray_angles_deg),
+        "ray_count": config.sensors.ray_count,
+        "observation_size": 10 + config.sensors.ray_count + len(config.sensors.lookahead_distances_m),
+    }
+    if model is not None:
+        identity["model"] = _model_identity(model, identity["observation_size"])
+    _reject_incompatible_existing_run(directory, identity)
+    _atomic_json(directory / "run_config.json", document)
+    _atomic_json(directory / "reward_config.json", reward_document)
+    _atomic_json(directory / "run_identity.json", identity)
+
+
+def _uses_own_network(form: dict[str, object]) -> bool:
+    # Older Workshops saved the path of the file in "model" instead of this tick.
+    return bool(form.get("own_network") or form.get("model"))
 
 
 def build_training_command(form: dict[str, object]) -> list[str]:
-    def text(name: str, default: str) -> str:
-        value = form.get(name, default)
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"{name} must be a non-empty string")
-        return value.strip()
-
     def positive_int(name: str, default: int) -> int:
         value = form.get(name, default)
         if isinstance(value, bool):
@@ -469,32 +364,8 @@ def build_training_command(form: dict[str, object]) -> list[str]:
             raise ValueError(f"{name} must be a positive integer")
         return parsed
 
-    trainer = canonical_reference_trainer(text("trainer", str(REFERENCE_TRAINER.relative_to(ROOT))))
-    reward_value = form.get("reward", "examples/baseline_reward.json")
-    if reward_value is None or (isinstance(reward_value, str) and not reward_value.strip()):
-        reward = None
-    else:
-        reward = _workspace_path(text("reward", "examples/baseline_reward.json"), label="reward")
-    config = _workspace_path(text("config", "config/simulation.json"), label="config")
-    track_dir = _workspace_path(text("track_dir", "tracks/train"), label="track_dir")
-    output_dir = _workspace_path(text("output_dir", "artifacts/runs/run-001"), label="output_dir")
-    _reject_symlinked_workspace_entry(output_dir, label="output_dir")
-    for marker in ("run_config.json", "reward_config.json", "run_identity.json", "design.json"):
-        if (output_dir / marker).is_symlink():
-            raise ValueError(f"output_dir must stay inside the workspace and must not contain symlinked {marker}")
-    if not trainer.is_file():
-        raise ValueError(f"trainer does not exist: {trainer}")
-    if not config.is_file():
-        raise ValueError(f"config does not exist: {config}")
-    if not track_dir.is_dir():
-        raise ValueError(f"track_dir is not a directory: {track_dir}")
-    validate_public_training_tracks(track_dir)
-    if reward is not None and not reward.is_file():
-        raise ValueError(f"reward does not exist: {reward}")
-    if output_dir.exists() and not output_dir.is_dir():
-        raise ValueError(f"output_dir must be a directory path: {output_dir}")
-    if output_dir.parent.exists() and not output_dir.parent.is_dir():
-        raise ValueError(f"output_dir parent must be a directory: {output_dir.parent}")
+    directory = _driver_directory(form.get("name"), exists=False)
+    validate_public_training_tracks(TRACKS)
     steps = positive_int("steps", 2000000)
     processor = str(form.get("processor", "cpu")).strip().lower()
     if processor not in ("cpu", "gpu"):
@@ -506,36 +377,24 @@ def build_training_command(form: dict[str, object]) -> list[str]:
     laps = [LAPS / name for name in _lap_names(form)]
     if laps and teacher_rounds == 0:
         raise ValueError("your laps teach during the rounds with the teacher, so set at least one round")
-    model_value = form.get("model")
-    model = None if model_value is None or (isinstance(model_value, str) and not model_value.strip()) else _workspace_path(text("model", ""), label="model")
-    if model is not None and not model.is_file():
-        raise ValueError(f"model does not exist: {model}")
-    hparams_value = form.get("hparams")
-    hparams = None if hparams_value is None or (isinstance(hparams_value, str) and not hparams_value.strip()) else _workspace_path(text("hparams", ""), label="hparams")
-    if hparams is not None and not hparams.is_file():
-        raise ValueError(f"hparams does not exist: {hparams}")
-    # Cheap form validation first: probing the Python environment is slow and
-    # must not mask a clear ray/reward error behind a missing dependency.
-    _apply_ray_form(form, SimulationConfig.from_file(config), {})
-    _parse_reward_weights(form, reward)
-    try:
-        python = _ready_python()
-    except ValueError as exc:
-        if processor == "gpu":
-            raise ValueError(f"GPU selected, but no ready Python environment with PyTorch was found: {exc}") from exc
-        raise
+    # A driver keeps the network it started with, even after the file was edited.
+    kept = directory / "model_source.py"
+    model = kept if kept.is_file() else OWN_NETWORK if _uses_own_network(form) else None
+    # The form first: looking for a GPU and building the network are slow and
+    # must not hide a clear mistake in the form.
+    _config_document(form)
+    _parse_reward_weights(form)
     if processor == "gpu":
-        _require_cuda_python(python)
-    effective_config, effective_reward, _, _ = _prepare_run_inputs(
-        form, config=config, output_dir=output_dir, reward_path=reward, model=model, python=python, hparams=hparams,
-    )
+        _require_cuda()
+    _prepare_run_inputs(form, directory, model)
     command = [
-        str(python),
+        sys.executable,
         str(ROOT / "tools" / "train_participant.py"),
-        "--trainer", str(trainer),
-        "--config", str(effective_config),
-        "--track-dir", str(track_dir),
-        "--output-dir", str(output_dir),
+        "--trainer", str(REFERENCE_TRAINER),
+        "--reward", str(directory / "reward_config.json"),
+        "--config", str(directory / "run_config.json"),
+        "--track-dir", str(TRACKS),
+        "--output-dir", str(directory),
         "--steps", str(steps),
         "--budget-steps", str(steps),
         "--device", "cuda" if processor == "gpu" else "cpu",
@@ -544,12 +403,8 @@ def build_training_command(form: dict[str, object]) -> list[str]:
         "--seed", str(seed),
         "--teacher-rounds", str(teacher_rounds),
     ]
-    if effective_reward is not None:
-        command[2:2] = ["--reward", str(effective_reward)]
     if model is not None:
         command.extend(["--model", str(model)])
-    if hparams is not None:
-        command.extend(["--hparams", str(hparams)])
     if laps:
         command.extend(["--teacher-laps", *map(str, laps)])
     return command
@@ -570,7 +425,7 @@ def check_teacher_laps(form: dict[str, object]) -> None:
     names = _lap_names(form)
     if not names:
         return
-    config = SimulationConfig.from_file(_workspace_path(str(form.get("config", "config/simulation.json")), label="config"))
+    config = SimulationConfig.from_file(CONFIG)
     tracks = [TrackGeometry.from_file(item["path"]) for item in public_maps()]
     taught = set()
     for name in names:
@@ -586,30 +441,16 @@ def check_teacher_laps(form: dict[str, object]) -> None:
 
 
 def check_participant_model(form: dict[str, object]) -> dict[str, object]:
-    model_value = form.get("model")
-    if not isinstance(model_value, str) or not model_value.strip():
-        raise ValueError("model is required for a checker run")
-    model = _workspace_path(model_value, label="model")
-    config = _workspace_path(str(form.get("config", "config/simulation.json")), label="config")
-    if not model.is_file():
-        raise ValueError(f"model does not exist: {model}")
-    if not config.is_file():
-        raise ValueError(f"config does not exist: {config}")
-    base_data = json.loads(config.read_text(encoding="utf-8"))
-    if not isinstance(base_data, dict):
-        raise ValueError("config must contain a JSON object")
-    # The checker must observe the model with the same ray layout the form will
-    # train with, not the stale on-disk config default.
-    effective_data = _apply_ray_form(form, SimulationConfig.from_file(config), base_data)
-    python = _ready_python()
+    """Try the player's own network with the rays of the form."""
+    document = _config_document(form)
+    SimulationConfig.from_dict(document)
     with tempfile.TemporaryDirectory(prefix="synapse-model-check-") as directory:
-        effective_config = Path(directory) / "simulation.json"
-        _atomic_json(effective_config, effective_data)
-        SimulationConfig.from_file(effective_config)
+        config = Path(directory) / "simulation.json"
+        _atomic_json(config, document)
         try:
             result = subprocess.run(
-                [str(python), str(ROOT / "tools" / "check_model.py"), str(model), "--config", str(effective_config)],
-                cwd=ROOT, capture_output=True, text=True, timeout=90, check=False,
+                [sys.executable, str(ROOT / "tools" / "check_model.py"), str(OWN_NETWORK), "--config", str(config)],
+                cwd=ROOT, capture_output=True, encoding="utf-8", timeout=90, check=False,
             )
         except (OSError, subprocess.SubprocessError) as exc:
             raise RuntimeError(f"model checker could not start: {exc}") from exc
@@ -652,19 +493,19 @@ class TrainingProcess:
             current["running"] = self._process is not None
             return current
 
-    def history(self, output_dir: Path) -> list[dict[str, object]]:
-        """Return the updates printed since the start of this training, if it is of the driver in ``output_dir``."""
+    def history(self, driver: str) -> list[dict[str, object]]:
+        """Return the updates printed since the start of this training, if it is of this driver."""
         with self._lock:
-            ours = self._status.get("output_dir") == str(output_dir.relative_to(ROOT))
+            ours = self._status.get("driver") == driver
             return list(self._status["history"]) if ours else []
 
     def start(self, form: dict[str, object]) -> dict[str, object]:
         with self._lock:
             self._ensure_idle()
             command = build_training_command(form)
-            output_dir = _workspace_path(form["output_dir"], label="output_dir")
-            _atomic_json(output_dir / "design.json", form)  # To train this driver further, or to copy its design.
-            self._start_locked(command, kind="training", output_dir=str(output_dir.relative_to(ROOT)))
+            name = str(form["name"])
+            _atomic_json(RUNS / name / "design.json", form)  # To train this driver further, or to copy its design.
+            self._start_locked(command, kind="training", driver=name)
         return self.snapshot()
 
     def _ensure_idle(self) -> None:
@@ -677,11 +518,11 @@ class TrainingProcess:
             self._start_locked(command, kind=kind)
         return self.snapshot()
 
-    def _start_locked(self, command: list[str], *, kind: str, output_dir: str | None = None) -> None:
+    def _start_locked(self, command: list[str], *, kind: str, driver: str | None = None) -> None:
         self._status = {
             "state": "starting",
             "kind": kind,
-            "output_dir": output_dir,
+            "driver": driver,
             "lines": [],
             "metrics": {},
             "history": [],
@@ -694,12 +535,13 @@ class TrainingProcess:
             self._process = subprocess.Popen(
                 command,
                 cwd=ROOT,
-                env={**os.environ, "PYTHONUNBUFFERED": "1"},
+                env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONUTF8": "1"},
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 bufsize=1,
-                start_new_session=True,
+                **OWN_GROUP,
             )
             self._resource_stop.clear()
             self._resource_thread = Thread(target=self._sample_resources, args=(self._process,), daemon=True)
@@ -714,11 +556,7 @@ class TrainingProcess:
         with self._lock:
             process = self._process
             if process is not None and process.poll() is None:
-                try:
-                    group = os.getpgid(process.pid)
-                    os.killpg(group, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
+                ask_to_stop(process)
                 self._status["state"] = "stopping"
                 Thread(target=self._escalate_stop, args=(process,), daemon=True).start()
         return self.snapshot()
@@ -728,10 +566,7 @@ class TrainingProcess:
         try:
             process.wait(timeout=STOP_TIMEOUT_S)
         except subprocess.TimeoutExpired:
-            try:
-                os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            kill(process)
 
     def _read_output(self, process: subprocess.Popen[str]) -> None:
         assert process.stdout is not None
@@ -804,13 +639,13 @@ def _stop_and_wait(process: TrainingProcess, timeout: float = STOP_TIMEOUT_S + 1
 
 
 PROCESS = TrainingProcess()
-# Serializes export with start/setup preparation; duplicate requests fail promptly.
+# Serializes export with starting a training; duplicate requests fail promptly.
 ACTION_LOCK = Lock()
 
 
 def public_maps() -> list[dict[str, object]]:
     maps = []
-    for path in sorted((ROOT / "tracks" / "train").glob("*.json")):
+    for path in sorted(TRACKS.glob("*.json")):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             map_id = str(data["meta"]["id"])
@@ -828,28 +663,12 @@ def public_maps() -> list[dict[str, object]]:
     return maps
 
 
-def next_run_directory() -> str:
-    for number in range(1, 10_000):
-        candidate = RUNS / f"run-{number:03d}"
-        if not candidate.exists() and not candidate.is_symlink():
-            return str(candidate.relative_to(ROOT))
-    raise ValueError("could not find a free run directory")
-
-
 def design_defaults() -> dict[str, object]:
     """Return the design a new driver starts from."""
     return {
-        "reward_weights": RewardConfig.from_file(ROOT / "examples" / "baseline_reward.json").to_dict()["weights"],
-        "ray_angles_deg": list(SimulationConfig.from_file(ROOT / "config" / "simulation.json").sensors.ray_angles_deg),
+        "reward_weights": RewardConfig.from_file(REWARD).to_dict()["weights"],
+        "ray_angles_deg": list(SimulationConfig.from_file(CONFIG).sensors.ray_angles_deg),
     }
-
-
-def _run_directory(value: object) -> Path:
-    directory = _workspace_path(value, label="output_dir")
-    _reject_symlinked_workspace_entry(directory, label="output_dir")
-    if not directory.is_dir():
-        raise ValueError("there is no such driver")
-    return directory
 
 
 def participant_runs() -> list[dict[str, object]]:
@@ -859,7 +678,7 @@ def participant_runs() -> list[dict[str, object]]:
         state = run_json(directory, "training_state.json")
         design = run_json(directory, "design.json")
         rows.append({
-            "name": directory.name, "path": str(directory.relative_to(ROOT)),
+            "name": directory.name,
             "design": design or None,
             "steps": state.get("budget_used", 0), "budget_steps": design.get("steps", state.get("budget_steps", 0)),
             "laps": run_json(directory, "best_laps.json").get("tracks", {}),
@@ -877,7 +696,7 @@ def training_progress(directory: Path) -> list[dict[str, object]]:
             "lap": saved["lap_completion_rate"], "crash": saved["crash_rate"],
             "off_track": saved["off_track_rate"], "speed": saved["mean_speed_mps"],
         }
-    for update in PROCESS.history(directory):
+    for update in PROCESS.history(directory.name):
         rows[update["budget_used"]] = {name: update[name] for name in ("lap", "crash", "off_track", "speed")}
     return [{"steps": steps, **rows[steps]} for steps in sorted(rows)]
 
@@ -891,12 +710,12 @@ def further_training(directory: Path, steps: object) -> dict[str, object]:
         raise ValueError("this driver was made with an older Workshop, which did not keep its design; make a new one")
     used = run_json(directory, "training_state.json").get("budget_used", 0)
     total = max(int(design["steps"]), int(used) + steps)
-    return {**design, "output_dir": str(directory.relative_to(ROOT)), "steps": total}
+    return {**design, "name": directory.name, "steps": total}
 
 
 def evaluate_run_both(directory: Path) -> dict[str, object]:
     from tools.evaluate_both import evaluate_both
-    return evaluate_both(directory, ROOT / "config" / "simulation.json", ROOT / "tracks" / "train", 2)
+    return evaluate_both(directory, CONFIG, TRACKS, 2)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -904,7 +723,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _local_request(self, *, mutation: bool = False) -> bool:
         # The Workshop can execute local code. Do not let a remote web page
-        # trigger setup/start/stop, or use DNS rebinding to read local results.
+        # start or stop a training, or use DNS rebinding to read local results.
         allowed = {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
         host = self.headers.get("Host", "").lower()
         origin = self.headers.get("Origin")
@@ -948,7 +767,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, design_defaults())
         elif path == "/api/progress":
             try:
-                self._json(200, training_progress(_run_directory(query.get("output_dir"))))
+                self._json(200, training_progress(_driver_directory(query.get("name"))))
             except (OSError, ValueError, KeyError, TypeError) as exc:
                 self._json(400, {"error": str(exc)})
         elif path == "/api/lap":
@@ -956,7 +775,7 @@ class Handler(BaseHTTPRequestHandler):
                 track = query.get("track")
                 if track not in [item["id"] for item in public_maps()]:
                     raise ValueError("unknown track")
-                lap = run_file(_run_directory(query.get("output_dir")), f"best_laps/{track}.json")
+                lap = run_file(_driver_directory(query.get("name")), f"best_laps/{track}.json")
                 if lap is None:
                     raise ValueError("this driver has no saved lap of this track yet")
                 body = lap.read_bytes()
@@ -964,44 +783,20 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(404, {"error": str(exc)})
             else:
                 self._send(200, "application/json", body)
-        elif path.startswith("/api/submission/"):
-            name = path.removeprefix("/api/submission/")
+        elif path == "/api/report":
             try:
-                if name not in SUBMISSION_FILES:
-                    raise ValueError("not a submission file")
-                body = (_workspace_path(query.get("dir"), label="dir") / name).read_bytes()
+                report = run_file(_driver_directory(query.get("name")), "training_report.md")
+                if report is None:
+                    raise ValueError("this driver has no training report yet")
+                with report.open("rb") as stream:
+                    body = stream.read(MAX_REPORT_BYTES + 1)
             except (OSError, ValueError) as exc:
                 self._json(404, {"error": str(exc)})
             else:
-                self._send(200, "application/octet-stream", body)
-        elif path == "/api/report":
-            requested = query.get("output_dir")
-            try:
-                report_root = _workspace_path(requested, label="output_dir") if requested else ROOT / "artifacts" / "runs" / "run-001"
-                _reject_symlinked_workspace_entry(report_root, label="output_dir")
-            except ValueError as exc:
-                self._json(400, {"error": str(exc)})
-                return
-            report = report_root / "training_report.md"
-            try:
-                # O_NONBLOCK keeps a FIFO (or other special file) at this path
-                # from blocking the Workshop's handler before fstat can reject it.
-                descriptor = os.open(report, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            except FileNotFoundError:
-                self._json(404, {"error": "no participant report exists yet"})
-                return
-            except OSError:
-                self._json(400, {"error": "training report must be a readable regular file"})
-                return
-            with os.fdopen(descriptor, "rb") as stream:
-                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                    self._json(400, {"error": "training report must be a regular file"})
-                    return
-                body = stream.read(MAX_REPORT_BYTES + 1)
-            if len(body) > MAX_REPORT_BYTES:
-                self._json(413, {"error": f"training report exceeds the {MAX_REPORT_BYTES}-byte limit"})
-                return
-            self._send(200, "text/markdown; charset=utf-8", body)
+                if len(body) > MAX_REPORT_BYTES:
+                    self._json(413, {"error": f"training report exceeds the {MAX_REPORT_BYTES}-byte limit"})
+                else:
+                    self._send(200, "text/markdown; charset=utf-8", body)
         else:
             name = "workshop.html" if path == "/" else unquote(path.lstrip("/"))
             body = read_page_file(RENDERER, name)
@@ -1043,36 +838,28 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/stop":
                 self._json(200, PROCESS.stop())
                 return
-            if path not in ("/api/start", "/api/extend", "/api/setup", "/api/check-model", "/api/submission", "/api/evaluate-both"):
+            if path not in ("/api/start", "/api/extend", "/api/check-model", "/api/evaluate-both"):
                 self._json(404, {"error": "not found"})
                 return
             acquired = ACTION_LOCK.acquire(blocking=False)
             if not acquired:
                 raise RuntimeError("the Workshop is still busy with the last thing you asked for")
-            if path in ("/api/submission", "/api/evaluate-both") and PROCESS.snapshot()["running"]:
+            if path == "/api/evaluate-both" and PROCESS.snapshot()["running"]:
                 raise RuntimeError("stop the training first")
             if path == "/api/start":
-                name = Path(str(form.get("output_dir", ""))).name
-                if DRIVER_NAME.fullmatch(name) is None:
-                    raise ValueError("a driver's name has 1 to 40 letters, digits, - or _")
-                directory = _workspace_path(form["output_dir"], label="output_dir")
+                directory = _driver_directory(form.get("name"), exists=False)
                 if any(run_file(directory, name) for name in ("design.json", "policy.pt")):
                     raise ValueError("you already have a driver with this name")
                 check_teacher_laps(form)
-                if form.get("model"):
+                if _uses_own_network(form):
                     check_participant_model(form)  # Before minutes of training, not after it.
                 result = PROCESS.start(form)
             elif path == "/api/extend":
-                result = PROCESS.start(further_training(_run_directory(form.get("output_dir")), form.get("steps", 0)))
-            elif path == "/api/submission":
-                submission = export_driver(_run_directory(form.get("output_dir")), EXPORTS)
-                result = {"submission_dir": str(submission.relative_to(ROOT)), "files": SUBMISSION_FILES}
+                result = PROCESS.start(further_training(_driver_directory(form.get("name")), form.get("steps", 0)))
             elif path == "/api/check-model":
                 result = check_participant_model(form)
-            elif path == "/api/evaluate-both":
-                result = evaluate_run_both(_run_directory(form.get("output_dir")))
             else:
-                result = PROCESS.start_command([sys.executable, str(ROOT / "tools" / "setup_participant.py")], kind="setup")
+                result = evaluate_run_both(_driver_directory(form.get("name")))
             self._json(200, result)
         except (ValueError, RuntimeError, OSError, OverflowError, UnicodeError, RecursionError, ImportError, subprocess.SubprocessError) as exc:
             self._json(400, {"error": str(exc)})
@@ -1087,7 +874,7 @@ class Handler(BaseHTTPRequestHandler):
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="127.0.0.1", help="bind address; keep loopback for local use")
-    parser.add_argument("--port", type=int, default=8766)
+    parser.add_argument("--port", type=int, default=WORKSHOP_PORT)
     return parser.parse_args()
 
 

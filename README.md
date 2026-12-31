@@ -55,68 +55,47 @@ point `--model` at a `.pt`, `.onnx`, or `.npz` file.
 
 ## 2. Open the repository correctly
 
-### 2.1 Find the repository folder
+### 2.1 Get SYNAPSE and start it
 
-Open a terminal:
+One command gets SYNAPSE and starts the game and the Workshop. Run it again to update and start.
 
-- Linux: open **Terminal**.
-- macOS: open **Terminal**.
-- Windows: use WSL, Git Bash, or the Linux environment supplied for this
-  project.
+Windows, in PowerShell:
 
-Change directory to the folder that contains this README. For example:
-
-```bash
-cd /path/to/Synapse
+```powershell
+irm https://raw.githubusercontent.com/VedMakes/Synapse/feature/io-game/start.ps1 | iex
 ```
 
-Check that you are in the right place:
+Linux and Macs with Apple silicon, in a terminal:
 
 ```bash
-pwd
-ls
+curl -LsSf https://raw.githubusercontent.com/VedMakes/Synapse/feature/io-game/start.sh | sh
 ```
 
-You should see names such as `README.md`, `tools`, `tracks`, `config`, and
-`examples`. If `ls` does not show those names, use `cd` again. All relative
-paths in the commands below are relative to this repository root.
+[`start.ps1`](start.ps1) and [`start.sh`](start.sh) are short; read them first if you like. They
+put SYNAPSE in the folder `synapse` in your home folder (set `SYNAPSE_HOME` for another one) and
+install [uv](https://docs.astral.sh/uv/) if you don't have it. uv fetches Python 3.11 and the
+libraries named in `uv.lock` into `.venv` in that folder. An update keeps your drivers and laps in
+`artifacts/` and your network in `participant_code/model.py`; other files you changed are replaced.
 
-### 2.2 Check Python
-
-SYNAPSE supports Python 3.11:
+If you cloned the repository with Git, start it from its folder, and update it with Git:
 
 ```bash
-python3.11 --version
+uv run --extra live tools/play.py
 ```
 
-The result should begin with `Python 3.11`. If your computer has another
-Python version as well, always use `python3.11` for setup and `.venv/bin/python`
-for project commands.
+### 2.2 Type commands
 
-### 2.3 Create the project environment
-
-Run:
+The other commands in this manual are typed in the SYNAPSE folder, where `README.md` is:
 
 ```bash
-python3.11 tools/setup_participant.py
+cd ~/synapse
 ```
 
-This creates `.venv/` and installs the locked CPU dependencies. It also installs
-the optional evaluator and live dependencies (`requirements-evaluator.lock`,
-`requirements-live.lock`) when those files are present. A GPU is not
-required. The training UI has a separate CUDA processor option and checks GPU
-readiness when selected. If setup succeeds, check the environment with:
+They are written for Linux and macOS. On Windows, type `.venv\Scripts\python` instead of
+`.venv/bin/python`, and put a command on one line, without the `\` at the ends of its lines. The
+isolated evaluator with Docker and the `make` shortcuts need Linux.
 
-```bash
-.venv/bin/python --version
-.venv/bin/python -c "import numpy; print('NumPy is ready')"
-```
-
-You can also use the Workshop's **Set up Python** button (Design, Advanced) later. Do
-not delete `.venv` between every experiment; it is the shared project
-environment, not a model output folder.
-
-### 2.4 Validate the public maps
+### 2.3 Validate the public maps
 
 Run:
 
@@ -381,7 +360,8 @@ SDK are what a run's step count measures.
 
 ## 5. Use the Workshop instead of typing commands
 
-The Workshop is a page around the same launcher, not a second trainer or simulator:
+The Workshop is a page around the same launcher, not a second trainer or simulator. The start
+command opens it together with the game; alone, it starts with:
 
 ```bash
 .venv/bin/python tools/participant_ui.py --port 8766
@@ -390,20 +370,21 @@ The Workshop is a page around the same launcher, not a second trainer or simulat
 Open <http://127.0.0.1:8766/> on the same computer and keep the terminal open. It runs
 local code, so it only answers this computer; do not expose it to the internet.
 
-- **Garage:** all your drivers, with their best lap of each map. **Race** hands a driver
-  to the game (exporting it to ONNX first if needed), **Train more** continues its
+- **Garage:** all your drivers, with their best lap of each map. **Race** opens the game
+  with that driver at the wheel, **Train more** continues its
   training, and **Copy** starts a new driver from its design.
 - **Design:** drag the distance sensors around the car, pick a character and adjust what
   the driver wants. **Advanced** holds everything else: training steps, teacher rounds,
-  cars at once, seed, your own network and learning settings, exact sensor angles and
-  reward weights. For a quick trial, ask for `256` steps with `2` cars.
+  cars at once, seed, exact sensor angles and reward weights, and whether to use the
+  network in `participant_code/model.py`: six layers, until you edit it to write your own. For a quick trial, ask for `256` steps with `2` cars.
 - **Training:** the cars on each map, a chart of how the driver improves, and its best laps
   in 3D. **Stop and save** keeps the progress, and training can go on later. **Advanced**
   has the log, the training report and a test of the driver and its exported network on
   every map.
 
 Each driver lives in `artifacts/runs/<name>`: its design, `run_config.json`,
-`reward_config.json`, checkpoints and best laps. Going onto the runoff does not end an
+`reward_config.json`, checkpoints and best laps. The game finds it there by its name and keeps
+the exported network in its `game` folder, so there is nothing to move or export. Going onto the runoff does not end an
 episode. Touching a barrier, finishing a lap, driving too far backward, getting stuck or
 reaching the step limit does.
 
@@ -905,10 +886,10 @@ Both pages run `renderer/physics.js`, a copy of `racing_event/physics.py`. After
 intended change to the Python physics, run `tools/record_physics_trace.py` and
 update the copy until `node --test tests/physics.test.cjs` passes.
 
-To let your model drive, press **Race** on it in the Workshop. You
-can also select its exported `manifest.json`, `model.onnx` and `training_contract.json`
-together under **Your car**, in the solo race's pause panel or in an online room. It runs in
-your browser, and only you see what it senses; press C to film it. A model may use any
+To let your model drive, press **Race** on it in the Workshop, or choose it under **Your car**
+in the solo race's pause panel or in an online room. A room on somebody else's server can't
+see your drivers: there, pick the three files in `artifacts/runs/<name>/game` (made when the driver
+first races on your own computer). It runs in your browser, and only you see what it senses; press C to film it. A model may use any
 distance sensors the Workshop allows, but the engine version, car and race rules must be the
 game's own.
 
@@ -1076,8 +1057,8 @@ before treating a local preview as an event submission.
 
 ## 17. Platform and security notes
 
-The local participant tooling targets POSIX/Linux (native Windows is
-unsupported; use WSL or Linux) and Python 3.11. `model.py`, trainer scripts,
+The game, the Workshop and training run on Windows, Linux and Macs with Apple silicon, with
+Python 3.11. `model.py`, trainer scripts,
 and reward callbacks are participant code and execute locally. The evaluator
 does not import them; it accepts only the validated ONNX submission and should
 run it in the model-only isolated worker.

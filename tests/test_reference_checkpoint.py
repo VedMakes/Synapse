@@ -164,11 +164,12 @@ class ReferenceCheckpointTests(unittest.TestCase):
             committed = current_directory(output)
             # Compatibility view can lag after a crash, but never changes the
             # generation chosen by exact resume.
-            self.assertNotEqual((output / "policy.pt").resolve().parent, committed)
+            self.assertNotEqual((output / "policy.pt").read_bytes(), (committed / "policy.pt").read_bytes())
             committed_hashes = {name: checkpoint.sha256(committed / name) for name in checkpoint.FILES}
             runner.run(arguments(output))
             self.assert_same_boundary(fresh, output)
-            self.assertEqual((output / "policy.pt").resolve().parent, current_directory(output))
+            for name in checkpoint.MIRRORS:
+                self.assertEqual((output / name).read_bytes(), (current_directory(output) / name).read_bytes())
             self.assertEqual(committed_hashes, {name: checkpoint.sha256(committed / name) for name in checkpoint.FILES})
 
     def test_failed_optimizer_update_is_not_saved(self) -> None:

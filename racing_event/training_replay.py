@@ -16,6 +16,8 @@ import torch
 
 from .evaluation import evaluate_policy
 from .observation import RunningObservationNormalizer
+from .participant_model import build_policy_from_model
+from .portable import STOP_SIGNALS, replace
 from .track import TrackGeometry
 from .trajectory import ReplayWriter, replay_header, replay_result
 from .vector_env import VectorizedRacingEnv
@@ -36,7 +38,7 @@ class BestLaps:
     trainer and slows every learning step while it drives.
     """
 
-    def __init__(self, output_dir: Path, tracks: Sequence[TrackGeometry], config: Any):
+    def __init__(self, output_dir: Path, tracks: Sequence[TrackGeometry], config: Any, model: Path | None = None):
         self.directory = Path(output_dir) / "best_laps"
         self.directory.mkdir(parents=True, exist_ok=True)
         for stale in self.directory.glob(".candidate-*"):
@@ -44,11 +46,17 @@ class BestLaps:
                 stale.unlink(missing_ok=True)
         self.summary_path = Path(output_dir) / "best_laps.json"
         self.tracks, self.config = tuple(tracks), config
+        self.model = model  # The participant's own network file, if they wrote one.
         self._turn = 0
-        # Forking hands over networks built from a participant's own file, which can't be pickled.
+        # Forking shares the trainer's memory; Windows can only start a new process.
         methods = multiprocessing.get_all_start_methods()
         self._context = multiprocessing.get_context("fork" if "fork" in methods else None)
         self._process: Any = None
+
+    def __getstate__(self) -> dict[str, Any]:
+        """What a new process needs: everything but the handles of this one."""
+
+        return {**self.__dict__, "_context": None, "_process": None}
 
     def submit(
         self, policy: Any, normalizer: RunningObservationNormalizer | None, update: int, *, wait: bool = False
@@ -63,10 +71,15 @@ class BestLaps:
         self.close()
         tracks = self.tracks if wait else (self.tracks[self._turn % len(self.tracks)],)
         self._turn += 1
+        # A class from a participant's file can't be sent to a new process, so send
+        # only its weights and let that process build the network from the file.
         snapshot = deepcopy(policy).to("cpu")
-        snapshot.eval()
-        self._process = self._context.Process(target=self._run, args=(snapshot, normalizer, int(update), tracks), daemon=True)
+        if self.model is not None:
+            snapshot = snapshot.state_dict()
         try:
+            self._process = self._context.Process(
+                target=self._run, args=(snapshot, policy.observation_size, normalizer, int(update), tracks), daemon=True,
+            )
             self._process.start()
         except Exception as exc:  # Replay capture is diagnostic; training continues.
             self._process = None
@@ -77,15 +90,21 @@ class BestLaps:
             self._process.join()
             self._process = None
 
-    def _run(self, policy: Any, normalizer: Any, update: int, tracks: Sequence[TrackGeometry]) -> None:
+    def _run(
+        self, policy: Any, observation_size: int, normalizer: Any, update: int, tracks: Sequence[TrackGeometry]
+    ) -> None:
         # The trainer decides when to stop, so its signal handlers must not run here.
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
-        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        for name in STOP_SIGNALS:
+            signal.signal(name, signal.SIG_IGN if name == signal.SIGINT else signal.SIG_DFL)
         # PyTorch's thread pool does not survive a fork; using it here would wait forever.
         torch.set_num_threads(1)
         if hasattr(os, "nice"):
             os.nice(10)
         try:
+            if self.model is not None:
+                weights, (policy, _) = policy, build_policy_from_model(self.model, observation_size)
+                policy.load_state_dict(weights)
+            policy.eval()
             for track in tracks:
                 self._drive(policy, normalizer, update, track)
         except Exception as exc:
@@ -111,7 +130,7 @@ class BestLaps:
             rank = lap_rank(result)
             best = self._summary().get("tracks", {}).get(track.track_id)
             if best is None or not path.is_file() or rank > best["rank"]:
-                os.replace(candidate, path)
+                replace(candidate, path)
                 self._update_summary(error=None, tracks={track.track_id: {
                     "update": update, "status": result.status, "distance_m": result.final_distance_m,
                     "lap_time_s": result.lap_time_s, "off_track_steps": result.off_track_steps, "rank": rank,
@@ -124,7 +143,7 @@ class BestLaps:
         temporary = self.summary_path.with_name(f".{self.summary_path.name}.{uuid4().hex}.tmp")
         try:
             temporary.write_text(json.dumps(summary, sort_keys=True, indent=2) + "\n", encoding="utf-8")
-            os.replace(temporary, self.summary_path)
+            replace(temporary, self.summary_path)
         except OSError:
             temporary.unlink(missing_ok=True)
 

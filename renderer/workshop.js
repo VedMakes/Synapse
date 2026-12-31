@@ -2,16 +2,14 @@
 
 import { MAX_SENSORS, SNAP, STYLES, WISHES, describeSensor, freeName, newSensor, parseAngles, sliderOf, styleOf, turnSensor, weightOf } from './design.js';
 import { $, element, notify } from './page.js';
-import { MEASURES, chartPoints, describeLap, describeSavedLap, describeTraining, fitTrack, isTraining, millions, problemIn, ticks } from './training.js';
+import { MEASURES, chartPoints, describeLap, describeSavedLap, describeTraining, fitTrack, isTraining, millions, ticks } from './training.js';
 
 const GAME_ORIGIN = 'http://localhost:8770';
-const GAME_WAIT_MS = 15000;
 const POLL_MS = 1000;
 const MORE_STEPS = 1000000;
 const NOTICE_S = 8;
 const SCREENS = ['garage', 'design', 'driver'];
 const NUMBERS = ['steps', 'teacher_rounds', 'n_envs', 'rollout_length', 'seed'];
-const TEXTS = ['processor', 'model', 'hparams', 'config'];
 
 async function api(path, form) {
   const options = form && { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(form) };
@@ -21,7 +19,7 @@ async function api(path, form) {
   return answer;
 }
 
-const about = (run) => `output_dir=${encodeURIComponent(run.path)}`;
+const about = (run) => `name=${encodeURIComponent(run.name)}`;
 
 function svg(tag, attributes, text = '') {
   const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
@@ -58,39 +56,14 @@ const [maps, defaults] = await Promise.all([api('maps'), api('defaults')]);
 const open = (run) => { location.hash = `#driver/${run.name}`; };
 
 async function trainFurther(run, steps) {
-  await api('extend', { output_dir: run.path, steps });
+  await api('extend', { name: run.name, steps });
   await refresh();
   open(run);
 }
 
-async function race(run) {
-  // The browser only allows a new window right after the click, so it opens before the driver is packed.
-  const game = window.open(`${GAME_ORIGIN}/solo.html`);
-  if (game === null) throw new Error('The browser blocked the game. Allow pop-ups for this page and try again.');
-  const ready = new Promise((resolve, reject) => {
-    const listen = ({ source, origin, data }) => {
-      if (source !== game || origin !== GAME_ORIGIN || data !== 'synapse-ready') return;
-      window.removeEventListener('message', listen);
-      resolve();
-    };
-    window.addEventListener('message', listen);
-    setTimeout(() => {
-      window.removeEventListener('message', listen);
-      reject(new Error('The game did not answer. Start it with: .venv/bin/python tools/arena.py serve'));
-    }, GAME_WAIT_MS);
-  });
-  try {
-    const [{ submission_dir: directory, files }] = await Promise.all([api('submission', { output_dir: run.path }), ready]);
-    const modelFiles = await Promise.all(files.map(async (name) => {
-      const response = await fetch(`api/submission/${name}?dir=${encodeURIComponent(directory)}`);
-      if (!response.ok) throw new Error((await response.json()).error);
-      return new File([await response.blob()], name);
-    }));
-    game.postMessage({ modelFiles }, GAME_ORIGIN);
-  } catch (error) {
-    game.close();
-    throw error;
-  }
+/** Open the game with this driver at the wheel. The game exports what it has learned by itself. */
+function race(run) {
+  window.open(`${GAME_ORIGIN}/solo.html?driver=${encodeURIComponent(run.name)}`, '_blank', 'noopener');
 }
 
 function actionsOf(run) {
@@ -272,7 +245,6 @@ function drawWishes() {
   for (const node of styleButtons) node.setAttribute('aria-pressed', node.textContent === style);
 }
 
-/** Fill the design screen, from the driver that is copied or from the defaults. */
 /** Offer the built-in teacher and the player's saved laps for every track. */
 async function drawTeachers(picked) {
   const laps = await api('laps');
@@ -287,10 +259,12 @@ async function drawTeachers(picked) {
   }));
 }
 
+/** Fill the design screen, from the driver that is copied or from the defaults. */
 function openDesign(source) {
   $('design').reset();
   const design = source?.design ?? {};
-  for (const name of [...NUMBERS, ...TEXTS]) if (design[name] !== undefined) $(name).value = design[name];
+  for (const name of [...NUMBERS, 'processor']) if (design[name] !== undefined) $(name).value = design[name];
+  $('own_network').checked = Boolean(design.own_network ?? design.model ?? true); // Older designs hold the path of the file.
   angles = [...(design.ray_angles_deg ?? defaults.ray_angles_deg)];
   weights = { ...(design.reward_weights ?? defaults.reward_weights) };
   chosen = angles.indexOf(0);
@@ -303,12 +277,13 @@ function openDesign(source) {
 
 function designForm() {
   return {
-    output_dir: `artifacts/runs/${$('name').value}`,
+    name: $('name').value,
     ray_angles_deg: angles,
     reward_weights: weights,
     teacher_laps: [...$('teachers').querySelectorAll('select')].map(({ value }) => value).filter(Boolean),
     ...Object.fromEntries(NUMBERS.map((name) => [name, $(name).valueAsNumber])),
-    ...Object.fromEntries(TEXTS.map((name) => [name, $(name).value.trim()])),
+    processor: $('processor').value,
+    own_network: $('own_network').checked,
   };
 }
 
@@ -330,10 +305,6 @@ function showOutput(node, text) {
 }
 $('check-model').addEventListener('click', () => attempt($('check-model'), async () => {
   showOutput($('design-output'), JSON.stringify(await api('check-model', designForm()), null, 2));
-}));
-$('setup').addEventListener('click', () => attempt($('setup'), async () => {
-  await api('setup', {});
-  await refresh();
 }));
 
 /* Driver */
@@ -438,7 +409,7 @@ function drawDriver(run) {
   $('stop').disabled = status.state === 'stopping';
   $('evaluate').disabled = status.running || run.steps === 0;
   drawTracks(run);
-  const ours = status.output_dir === run.path;
+  const ours = status.driver === run.name;
   $('log').textContent = ours ? status.lines.filter((line) => !line.startsWith('SYNAPSE_METRIC')).join('\n') : 'The log of its last training is gone.';
   const { rss_mb: memory } = status.resources;
   $('resources').textContent = training && memory !== undefined ? `Uses ${Math.round(memory)} MB of memory.` : '';
@@ -451,7 +422,7 @@ $('stop').addEventListener('click', () => attempt($('stop'), async () => {
 $('evaluate').addEventListener('click', () => attempt($('evaluate'), async () => {
   showOutput($('evaluation'), 'Driving every track. This takes a while.');
   try {
-    showOutput($('evaluation'), JSON.stringify(await api('evaluate-both', { output_dir: shownRun().path }), null, 2));
+    showOutput($('evaluation'), JSON.stringify(await api('evaluate-both', { name: shownRun().name }), null, 2));
   } catch (error) {
     $('evaluation').hidden = true;
     throw error;
@@ -476,7 +447,6 @@ function draw() {
     $('on-track').href = `#driver/${busy.name}`;
   }
   $('start').disabled = status.running;
-  if (status.kind === 'setup' && screen === 'design') showOutput($('design-output'), status.state === 'failed' ? problemIn(status) : status.lines.join('\n'));
   if (screen === 'driver') drawDriver(shownRun());
 }
 
@@ -513,7 +483,7 @@ function openScreen() {
   drawAll().catch((error) => notify(error.message, NOTICE_S));
 }
 
-const stage = ({ state, output_dir: directory, running, metrics }) => [state, directory, running, metrics.budget_used].join();
+const stage = ({ state, driver, running, metrics }) => [state, driver, running, metrics.budget_used].join();
 
 async function refresh() {
   const before = stage(status);
@@ -532,7 +502,7 @@ async function poll() {
     await refresh();
     lost = false;
   } catch (error) {
-    if (!lost) notify('The Workshop stopped answering. Start it again with: .venv/bin/python tools/participant_ui.py', 20);
+    if (!lost) notify('The Workshop stopped answering. Start SYNAPSE again.', 20);
     lost = true;
   }
   setTimeout(poll, POLL_MS);

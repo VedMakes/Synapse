@@ -156,7 +156,7 @@ does not send actions back to Python.
 ### Workshop pages
 
 `workshop.html` (with `pitlane.js` as its 3D backdrop), `lap.html` and their scripts are served by `tools/participant_ui.py`
-(<http://127.0.0.1:8766/>), which designs and trains drivers and hands them to the game.
+(<http://127.0.0.1:8766/>), which designs and trains drivers. The game opens them by name.
 
 ---
 

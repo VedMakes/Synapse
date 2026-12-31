@@ -61,6 +61,23 @@ function draw(seconds) {
   stage.followSun(cars[star].position);
 }
 
+/** Offer the Workshop when it runs on this computer. Other people's servers don't say, so there the command stays. */
+$('training').addEventListener('beforetoggle', async ({ newState }) => {
+  if (newState !== 'open') return;
+  const answer = await fetch('workshop.json');
+  const running = answer.ok && (await answer.json()).open;
+  $('workshop-open').hidden = !running;
+  $('workshop-get').hidden = running;
+});
+for (const line of document.querySelectorAll('.command')) {
+  const [code, copy] = line.children;
+  copy.addEventListener('click', async () => {
+    getSelection().selectAllChildren(code); // Ready for Ctrl+C where the browser does not let pages copy.
+    await navigator.clipboard.writeText(code.textContent);
+    copy.textContent = 'Copied';
+  });
+}
+
 setUpTrackPicker($('track'), tracks, openTrack);
 // Coming back with the browser's Back button must show a lap set in the meantime.
 addEventListener('pageshow', ({ persisted }) => { if (persisted) location.reload(); });

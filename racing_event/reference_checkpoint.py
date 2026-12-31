@@ -1,8 +1,8 @@
 """Local reference-trainer checkpoints, not a participant artifact contract.
 
-POSIX/local-filesystem only. Each generation is written once, fsynced, renamed,
-then committed by one atomic JSON pointer. Root artifacts are compatibility
-symlinks switched *after* that commit; recovery never reads those mirrors.
+Local-filesystem only. Each generation is written once, fsynced, renamed, then
+committed by one atomic JSON pointer. The files in the run's own folder and in
+``best`` are copies made *after* that commit; recovery never reads them.
 An interrupted run continues from its last committed generation. Only the
 current, previous and selected best generations are kept.
 
@@ -15,7 +15,6 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import fields
-import fcntl
 import hashlib
 import json
 import os
@@ -32,6 +31,7 @@ import numpy as np
 import torch
 
 from .physics import CarStateBatch
+from .portable import fsync_dir, lock, replace, unlock
 from .trajectory import engine_code_hash
 
 
@@ -54,14 +54,6 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def fsync_dir(path: Path) -> None:
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def atomic_json(path: Path, payload: Any) -> None:
     atomic_bytes(path, (json.dumps(payload, indent=2, sort_keys=True, allow_nan=False) + "\n").encode())
 
@@ -73,7 +65,7 @@ def atomic_bytes(path: Path, data: bytes) -> None:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(name, path)
+        replace(name, path)
         fsync_dir(path.parent)
     finally:
         Path(name).unlink(missing_ok=True)
@@ -96,13 +88,13 @@ def writer_lock(output: Path) -> Iterator[None]:
     output.mkdir(parents=True, exist_ok=True)
     with (output / ".reference-writer.lock").open("a+b") as stream:
         try:
-            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock(stream)
         except BlockingIOError as exc:
             raise ValueError("another reference writer owns this output directory") from exc
         try:
             yield
         finally:
-            fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+            unlock(stream)
 
 
 def runtime_identity(device: str = "cpu") -> dict[str, Any]:
@@ -317,7 +309,7 @@ def publish(output: Path, generation: str, *, policy: Any, contract: Any,
         })
         fsync_dir(temporary)
         previous = read_json(output / POINTER)["generation"] if (output / POINTER).exists() else None
-        os.rename(temporary, destination)
+        replace(temporary, destination)
         fsync_dir(parent)
         fsync_dir(output)
         publication_hook("before_pointer", generation)
@@ -380,27 +372,20 @@ def load_current(output: Path) -> tuple[Path, dict[str, Any]] | None:
     return validate_generation(output, data["generation"], data["manifest_sha256"])
 
 
-def _atomic_symlink(path: Path, target: str) -> None:
-    temporary = path.parent / (".link-" + uuid.uuid4().hex)
-    try:
-        temporary.symlink_to(target)
-        os.replace(temporary, path)
-        fsync_dir(path.parent)
-    finally:
-        temporary.unlink(missing_ok=True)
+def _copy_files(source: Path, destination: Path) -> None:
+    if destination.is_symlink():  # Older runs linked it.
+        destination.unlink()
+    destination.mkdir(exist_ok=True)
+    for name in MIRRORS:
+        atomic_bytes(destination / name, (source / name).read_bytes())
 
 
 def repair_mirrors(output: Path, current: Path, selection: Any) -> None:
-    """Only link immutable files. Never save a policy through a root symlink."""
+    """Copy the committed files to where people and tools look for them."""
     if selection is not None:
         best, manifest = validate_generation(output, selection["best_generation"], selection.get("best_manifest_sha256"))
         if manifest["identity"] != read_json(current / "manifest.json")["identity"]:
             raise ValueError("best generation identity mismatch")
-        _atomic_symlink(output / "best", str(best.relative_to(output)))
-    # Existing mirrors already follow this one atomic directory switch.
-    _atomic_symlink(output / ".reference-latest", str(current.relative_to(output)))
-    for name in MIRRORS:
-        path = output / name
-        target = f".reference-latest/{name}"
-        if not path.is_symlink() or os.readlink(path) != target:
-            _atomic_symlink(path, target)
+        _copy_files(best, output / "best")
+    _copy_files(current, output)
+    (output / ".reference-latest").unlink(missing_ok=True)  # Older runs linked through it.

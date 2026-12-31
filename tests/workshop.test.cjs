@@ -43,12 +43,12 @@ test('a copy gets the next free name', async () => {
   assert.equal(freeName('mika', ['mika']), 'mika-2');
 });
 
-const run = { path: 'artifacts/runs/a', steps: 50, budget_steps: 100 };
-const status = (state, metrics = {}, more = {}) => ({ kind: 'training', output_dir: run.path, state, metrics, lines: [], error: null, ...more });
+const run = { name: 'a', steps: 50, budget_steps: 100 };
+const status = (state, metrics = {}, more = {}) => ({ kind: 'training', driver: run.name, state, metrics, lines: [], error: null, ...more });
 
 test('training is described by its own state only', async () => {
   const { describeTraining, isTraining } = await training;
-  assert.equal(isTraining({ ...status('running'), output_dir: 'other' }, run), false);
+  assert.equal(isTraining({ ...status('running'), driver: 'other' }, run), false);
   assert.deepEqual(describeTraining(run, status('idle')), { text: 'Stopped at 50 of 100 steps', share: 0.5 });
   assert.deepEqual(describeTraining(run, status('running', { budget_used: 75, budget_steps: 100 })), { text: 'Practising: 75 of 100 steps', share: 0.75 });
   assert.equal(describeTraining(run, status('running', { teacher_round: 2, teacher_rounds: 5 })).text, 'Copying the teacher: round 2 of 5');

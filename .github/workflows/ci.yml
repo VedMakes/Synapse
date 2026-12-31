@@ -67,3 +67,33 @@ jobs:
 
       - name: Run evaluator tests
         run: python -m unittest tests.test_onnx_artifact tests.test_onnx_race tests.test_isolated_policy -v
+
+  players:
+    name: What players run (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        run: pipx install uv
+
+      - name: Run the tests of the game, the Workshop and training
+        run: >
+          uv run --locked --extra live python -m unittest -v
+          tests.test_portable tests.test_play tests.test_physics tests.test_arena tests.test_drivers tests.test_driven_laps
+          tests.test_participant_ui tests.test_participant_training tests.test_parallel_env
+          tests.test_training_replay tests.test_reference_checkpoint tests.test_reference_finetune
+
+      - name: Start the game and the Workshop
+        run: |
+          uv run --locked --extra live tools/play.py &
+          for address in localhost:8770/game.json localhost:8770/drivers.json 127.0.0.1:8766/api/runs; do
+            curl -fsS -o /dev/null --retry 60 --retry-delay 1 --retry-all-errors "http://$address"
+          done

@@ -18,7 +18,7 @@ $('driver-name').textContent = driver;
 $('back').href = `./#driver/${encodeURIComponent(driver)}`;
 
 async function loadLap() {
-  const search = new URLSearchParams({ output_dir: `artifacts/runs/${driver}`, track: query.get('track') });
+  const search = new URLSearchParams({ name: driver, track: query.get('track') });
   const response = await fetch(`api/lap?${search}`);
   const answer = await response.json();
   if (!response.ok) throw new Error(answer.error);

@@ -2,7 +2,7 @@
 
 import { Contest } from './contest.js';
 import { FRAME_FIELDS, Lap, LiveLap } from './laps.js';
-import { openModel, setUpModelPicker } from './model.js';
+import { setUpDriverPicker } from './model.js';
 import { $, element, notify } from './page.js';
 import { isNight, lapTime } from './playback.js';
 import { Player } from './player.js';
@@ -55,8 +55,6 @@ function render() {
     );
     return item;
   }));
-  $('model-status').textContent = player.automatic ? 'Your model drives, on this computer.' : 'You drive.';
-  $('model-clear').hidden = !player.automatic;
   $('track').value = room.track;
   $('track').disabled = !leader || room.racing;
   $('start').disabled = !leader || room.racing;
@@ -125,8 +123,7 @@ $('invite').addEventListener('click', async () => {
     notify(`Share this link: ${location.href}`, NOTICE_S); // The clipboard needs HTTPS or localhost.
   }
 });
-setUpModelPicker(async (files) => setDriver(await openModel(files, game.engine)));
-$('model-clear').addEventListener('click', () => setDriver(player.keyboard));
+setUpDriverPicker(game.engine, (model) => setDriver(model ?? player.keyboard));
 $('track').addEventListener('change', ({ target }) => send({ type: 'track', track: target.value }));
 $('start').addEventListener('click', () => send({ type: 'start' }));
 

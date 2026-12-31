@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -42,6 +43,14 @@ class ParallelRacingEnvTests(unittest.TestCase):
             parts = [single.step(actions[lane], active_mask=active[lane]) for single, lane in zip(singles, lanes)]
             for index in range(4):
                 np.testing.assert_array_equal(result[index], np.concatenate([part[index] for part in parts]))
+
+    def test_cars_drive_the_same_where_processes_cannot_be_forked(self) -> None:
+        forked = self.make()
+        with patch("racing_event.parallel_env.multiprocessing.get_all_start_methods", return_value=["spawn"]):
+            started = self.make()
+        np.testing.assert_array_equal(started.reset(17)[0], forked.reset(17)[0])
+        actions, active = np.full((5, 2), 0.5), np.ones(5, dtype=bool)
+        np.testing.assert_array_equal(started.step(actions, active_mask=active)[0], forked.step(actions, active_mask=active)[0])
 
     def test_reset_touches_only_the_chosen_cars(self) -> None:
         env = self.make()

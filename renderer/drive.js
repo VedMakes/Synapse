@@ -3,7 +3,7 @@
 import { COUNTDOWN_S, Contest } from './contest.js';
 import { FRAME_FIELDS } from './laps.js';
 import { saveLesson } from './lesson.js';
-import { openModel } from './model.js';
+import { openTrained, trainedDrivers } from './model.js';
 import { Opponent } from './opponent.js';
 import { $, notify } from './page.js';
 import { lapTime } from './playback.js';
@@ -121,24 +121,13 @@ function setTeach(value) {
   if (!value) dropLesson();
 }
 
-/** Load one of the player's trained drivers from the game server. */
-async function loadOpponent(name) {
-  const files = [];
-  for (const file of ['manifest.json', 'model.onnx', 'training_contract.json']) {
-    const answer = await fetch(`driver/${file}?name=${encodeURIComponent(name)}`);
-    if (!answer.ok) throw new Error(await answer.text());
-    files.push(new File([await answer.blob()], file));
-  }
-  return new Opponent(name, await openModel(files, game.engine), game.config);
-}
-
 async function chooseOpponent(name, chosen) {
   const boxes = [...$('opponent-list').querySelectorAll('input')];
   for (const box of boxes) box.disabled = true;
   try {
     if (chosen) {
       notify(`Getting ${name} ready…`, NOTICE_S);
-      opponents.set(name, await loadOpponent(name));
+      opponents.set(name, new Opponent(name, await openTrained(name, game.engine), game.config));
       notify(`${name} is on the grid.`);
     } else opponents.delete(name);
     restart();
@@ -153,9 +142,8 @@ async function chooseOpponent(name, chosen) {
 
 /** List the drivers trained on this computer. The server shows them to nobody else. */
 async function listOpponents() {
-  const answer = await fetch('drivers.json');
-  if (!answer.ok) return;
-  const names = await answer.json();
+  const names = await trainedDrivers();
+  if (names === null) return;
   $('opponents').hidden = false;
   $('opponents-help').textContent = names.length > 0
     ? `Choose up to ${MAX_OPPONENTS}. They start beside you.` : 'Train a driver in the Workshop first.';
