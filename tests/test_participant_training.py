@@ -93,7 +93,7 @@ class ParticipantTrainingTests(unittest.TestCase):
             seed=17,
         )
         command = build_training_command(args)
-        self.assertTrue(command[1].endswith("tools/run_reference_baseline.py"))
+        self.assertEqual(Path(command[1]), ROOT / "tools" / "run_reference_baseline.py")
         self.assertIn("--steps", command)
         with self.assertRaises(ValueError):
             args.trainer = ROOT.parent / "outside.py"
@@ -118,7 +118,7 @@ class ParticipantTrainingTests(unittest.TestCase):
         )
         command = build_training_command(args)
         self.assertIn("--reward", command)
-        self.assertTrue(command[command.index("--reward") + 1].endswith("examples/baseline_reward.json"))
+        self.assertEqual(Path(command[command.index("--reward") + 1]), DEFAULT_REWARD)
         args.config = ROOT / "artifacts" / "missing-config.json"
         with self.assertRaisesRegex(ValueError, "config does not exist"):
             build_training_command(args)

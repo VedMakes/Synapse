@@ -28,7 +28,7 @@ def check() -> None:
         raise SystemExit("Install requirements-ui-qa.lock for this optional browser check") from exc
     output = ui.ROOT / "artifacts" / "ui-polish"
     output.mkdir(parents=True, exist_ok=True)
-    server = ui.ThreadingHTTPServer(("127.0.0.1", 0), ui.Handler)
+    server = ui.LocalServer(("127.0.0.1", 0), ui.Handler)
     Thread(target=server.serve_forever, daemon=True).start()
     name = f"browser-check-{uuid4().hex[:8]}"
     problems: list[str] = []

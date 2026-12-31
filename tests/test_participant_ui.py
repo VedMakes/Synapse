@@ -106,6 +106,7 @@ class ParticipantUiTests(unittest.TestCase):
             command = build_training_command({"name": "speedy", "own_network": True})
             self.assertEqual(Path(command[command.index("--model") + 1]), kept)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "only Linux tells the memory use of a process tree")
     def test_process_resource_snapshot_reports_a_process_tree(self) -> None:
         snapshot = ui._process_resource_snapshot(os.getpid())
         self.assertIn(snapshot["scope"], {"process_tree", "child_processes"})
@@ -227,7 +228,7 @@ class ParticipantUiTests(unittest.TestCase):
             " sys.exit(0)\n"
             "for name in STOP_SIGNALS: signal.signal(name, stop)\n"
             "print('ready', flush=True)\n"
-            "time.sleep(10)\n"
+            "for _ in range(200): time.sleep(.05)\n"  # Windows only runs the handler between two calls.
         )
         process.start_command([sys.executable, "-c", code], kind="test")
         self.addCleanup(process.stop)
@@ -239,6 +240,18 @@ class ParticipantUiTests(unittest.TestCase):
         self.assertEqual(snapshot["state"], "stopped")
         self.assertEqual(snapshot["returncode"], 0)
         self.assertIsNone(snapshot["error"])
+
+    def test_stopping_a_real_training_saves_it(self) -> None:
+        with tempfile.TemporaryDirectory(dir=ROOT) as directory, patch.object(ui, "RUNS", Path(directory)):
+            process = TrainingProcess()
+            process.start({"name": "stopped", "n_envs": 64, "rollout_length": 16, "teacher_rounds": 0})
+            self.addCleanup(process.stop)
+            wait_for(lambda: "update" in process.snapshot()["metrics"] or not process.snapshot()["running"], timeout=90)
+            process.stop()
+            wait_for(lambda: not process.snapshot()["running"], timeout=60)
+            snapshot = process.snapshot()
+            self.assertEqual((snapshot["state"], snapshot["returncode"]), ("stopped", 0), snapshot["lines"])
+            self.assertTrue(any(line.startswith("saved reference run") for line in snapshot["lines"]), snapshot["lines"])
 
     def test_stale_output_and_completion_cannot_change_new_process(self) -> None:
         process = TrainingProcess()
@@ -302,7 +315,7 @@ class ParticipantUiApiTests(unittest.TestCase):
             patcher = patch.object(ui, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        self.server = ui.ThreadingHTTPServer(("127.0.0.1", 0), ui.Handler)
+        self.server = ui.LocalServer(("127.0.0.1", 0), ui.Handler)
         self.thread = Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.addCleanup(self.close_server)

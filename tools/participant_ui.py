@@ -20,6 +20,7 @@ import tempfile
 from threading import Event, Lock, Thread
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from socketserver import TCPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 if __package__ in (None, ""):
@@ -28,7 +29,7 @@ if __package__ in (None, ""):
 from racing_event.config import SimulationConfig
 from racing_event.driven_laps import LapError, load_lap, saved_laps
 from racing_event.observation import TrainingContract
-from racing_event.portable import OWN_GROUP, ask_to_stop, kill, replace
+from racing_event.portable import OWN_GROUP, WINDOWS, ask_to_stop, kill, replace
 from racing_event.reward import RewardConfig
 from racing_event.track import TrackGeometry
 from racing_event.webpages import content_security_policy, content_type, read_page_file
@@ -638,6 +639,15 @@ def _stop_and_wait(process: TrainingProcess, timeout: float = STOP_TIMEOUT_S + 1
         time.sleep(0.05)
 
 
+class LocalServer(ThreadingHTTPServer):
+    allow_reuse_address = not WINDOWS  # There it would let two servers share one port.
+
+    def server_bind(self) -> None:
+        """Skip the lookup of this computer's name in ``HTTPServer``: it is unused, and can take seconds on a Mac."""
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 PROCESS = TrainingProcess()
 # Serializes export with starting a training; duplicate requests fail promptly.
 ACTION_LOCK = Lock()
@@ -884,7 +894,7 @@ def main() -> None:
         raise SystemExit("--port must be between 1 and 65535")
     if args.host not in ("127.0.0.1", "localhost"):
         raise SystemExit("participant UI executes local code; --host must be 127.0.0.1 or localhost")
-    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    server = LocalServer((args.host, args.port), Handler)
     print(f"SYNAPSE Workshop: http://{args.host}:{args.port}/")
     print("Press Ctrl-C to stop the local server.")
     try:
