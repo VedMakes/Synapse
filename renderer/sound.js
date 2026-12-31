@@ -11,7 +11,7 @@ const SMOOTH_S = 0.025;
 const ECHO_S = 1.3;
 const VOLUME = 0.8;
 const RIVAL_RPMS = [4500, 8000, 12000]; // Of the loops, enough for a car outside.
-const RIVAL_VOLUME = 0.7;
+const RIVAL_VOLUME = 1.2;
 const CROWD_VOLUME = 1.8;
 const EARSHOT_M = 450;
 const CEILING_RANGE = 4; // The loudest level the curve covers.
@@ -215,7 +215,7 @@ class Place {
 /** Another car on the track. */
 class Rival {
   constructor(sounds, out) {
-    this.place = new Place(sounds, out, RIVAL_VOLUME, { panningModel: 'HRTF', refDistance: 7 });
+    this.place = new Place(sounds, out, RIVAL_VOLUME, { panningModel: 'HRTF', refDistance: 16 });
     this.engine = new Engine(sounds, this.place.input, RIVAL_RPMS);
   }
 
