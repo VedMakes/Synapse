@@ -33,7 +33,7 @@ directory. A fork starts a new optimizer and consumes one client allocation.
 
 ## Model checker
 
-Run the same checker used by the dashboard before spending training transitions:
+Run the same checker used by the Workshop before spending training transitions:
 
 ```bash
 make check-model MODEL=participant_code/model.py
@@ -52,6 +52,6 @@ reference baseline's enforced reward/PPO path.
 
 ## Selection and evaluation
 
-Public-map selection is diagnostic only. Use the dashboard's all-map evaluation
+Public-map selection is diagnostic only. Use the Workshop's test of every track
 or evaluate each map separately. It is not event ranking and does not
 spend training transitions.

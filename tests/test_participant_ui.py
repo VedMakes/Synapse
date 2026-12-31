@@ -1,20 +1,18 @@
 from __future__ import annotations
 
-import unittest
-import hashlib
 import http.client
 import importlib.util
 import io
-import os
 import json
+import os
 from pathlib import Path
-import shutil
 import socket
 import subprocess
 import sys
 import tempfile
-from threading import Event, Lock, Thread
+from threading import Lock, Thread
 import time
+import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -22,24 +20,16 @@ import numpy as np
 from racing_event.config import SimulationConfig
 from racing_event.observation import TrainingContract
 from racing_event.reward import SIGNAL_NAMES
-from racing_event.trajectory import engine_code_hash, load_replay
 from tools import participant_ui as ui
 from tools.build_reference_tracks import REFERENCE_TRACKS
 from tools.participant_ui import (
-    LIVE_TELEMETRY_PREFIX,
-    PAGE,
     ROOT,
     TrainingProcess,
-    build_live_package,
-    build_onnx_package,
-    build_live_race_command,
     build_training_command,
     check_participant_model,
-    parse_live_telemetry_line,
     parse_update_line,
     public_maps,
 )
-from tests.test_model_artifact import write_artifact
 
 
 class ParticipantUiTests(unittest.TestCase):
@@ -109,153 +99,6 @@ class ParticipantUiTests(unittest.TestCase):
         self.assertEqual(Path(command[command.index("--output-dir") + 1]), output_dir)
         with self.assertRaises(ValueError):
             build_training_command({"output_dir": "../../outside"})
-
-    def test_page_contains_participant_contract_and_controls(self) -> None:
-        for text in (
-            "Start / resume participant training",
-            "Total steps",
-            'id="processor"',
-            "GPU · CUDA",
-            "Add 1,000,000 steps to this model",
-            "Pause freezes the trainer process",
-            "Reward function · signal weights",
-            "Forward-facing ray sensors",
-            "Play best replay",
-            "Set up / repair Python",
-            "/api/status",
-            'id="ray-diagram"',
-            'role="img"',
-            "renderRayDiagram",
-            'id="ray-summary"',
-            "The cyan line is 0° forward",
-            "curvature_matched_speed",
-            "Measures abrupt steering changes; larger means rougher",
-            '["ray-count", "ray-angles"].forEach(id => $(id).addEventListener("input", renderRayDiagram))',
-            'viewBox="0 0 640 430"',
-            'id="ray-callouts"',
-            "ray-label-box",
-            "ray-endpoint",
-            "car-wheel",
-            "Positive angles sweep left",
-            "Start live heat",
-            "Shared race process",
-            "model-file sizes",
-            "Build ONNX submission package",
-            "package_manifest.json",
-            "/api/package",
-            "Training maps (all public)",
-        ):
-            self.assertIn(text, PAGE)
-        self.assertNotIn("Cumulative budget", PAGE)
-
-    def test_live_telemetry_line_parser_accepts_ticks_and_rejects_untrusted_lines(self) -> None:
-        payload = {
-            "kind": "live_tick",
-            "tick": 4,
-            "entrants": [{"participant_id": "alpha", "model_mb": 1.25}],
-        }
-        self.assertEqual(parse_live_telemetry_line(LIVE_TELEMETRY_PREFIX + json.dumps(payload)), payload)
-        self.assertIsNone(parse_live_telemetry_line("ordinary trainer output"))
-        self.assertIsNone(parse_live_telemetry_line(LIVE_TELEMETRY_PREFIX + "not-json"))
-        self.assertIsNone(parse_live_telemetry_line(LIVE_TELEMETRY_PREFIX + json.dumps({"kind": "other", "entrants": []})))
-
-    def test_live_race_command_is_workspace_bound_and_emits_telemetry(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT) as directory, patch.object(ui, "_ready_python", return_value=Path(sys.executable)):
-            artifact, output = Path(directory) / "model", Path(directory) / "heat"
-            artifact.mkdir()
-            command = build_live_race_command({
-                "participant_a": "alpha",
-                "participant_b": "beta",
-                "artifact_a": str(artifact),
-                "artifact_b": str(artifact),
-                "race_output": str(output),
-                "race_max_steps": "12",
-                "race_budget_ms": "7.5",
-                "race_port": "8777",
-                "race_late_policy": "trusted_live",
-                "race_isolate": True,
-            })
-        self.assertIn("--telemetry-stdout", command)
-        self.assertIn("--isolate", command)
-        self.assertEqual(command[command.index("--max-steps") + 1], "12")
-        self.assertEqual(command[command.index("--policy-budget-ms") + 1], "7.5")
-        self.assertEqual(command[command.index("--port") + 1], "8777")
-        with self.assertRaisesRegex(ValueError, "different"):
-            build_live_race_command({"participant_a": "same", "participant_b": "same", "artifact_a": str(artifact), "artifact_b": str(artifact)})
-
-    def test_live_race_rejects_invalid_form_values_before_the_live_probe(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
-            artifact = Path(directory) / "model"
-            artifact.mkdir()
-            base = {
-                "participant_a": "alpha", "participant_b": "beta",
-                "artifact_a": str(artifact), "artifact_b": str(artifact),
-                "race_output": str(Path(directory) / "heat"),
-            }
-            for key, value in (
-                ("race_budget_ms", "0"),
-                ("race_max_steps", "0"),
-                ("race_port", "-1"),
-                ("race_late_policy", "bogus"),
-            ):
-                with self.subTest(key=key), patch.object(ui, "_ready_python") as ready:
-                    with self.assertRaises(ValueError):
-                        build_live_race_command({**base, key: value})
-                    ready.assert_not_called()
-
-    @unittest.skipUnless(
-        importlib.util.find_spec("onnx") and importlib.util.find_spec("onnxruntime"),
-        "optional ONNX packaging checks require requirements-evaluator.lock",
-    )
-    def test_live_package_builds_valid_submission_and_matching_runtime_inputs(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
-            source = Path(directory) / "source"
-            source.mkdir()
-            shutil.copy(ROOT / "config" / "simulation.json", source / "run_config.json")
-            write_artifact(source / "artifact")
-            output = Path(directory) / "package"
-            result = build_live_package({
-                "package_source": str(source),
-                "package_output": str(output),
-                "package_track": "tracks/train/monaco.json",
-                "package_participant": "packaged-alpha",
-            })
-            self.assertEqual(result["source_kind"], "numpy_artifact")
-            self.assertTrue(Path(result["submission_dir"]).joinpath("model.onnx").is_file())
-            self.assertTrue(Path(result["config_path"]).is_file())
-            self.assertTrue(Path(result["track_path"]).is_file())
-            manifest = json.loads((output / "package_manifest.json").read_text())
-            self.assertEqual(manifest["recommended_command"][1], "tools/run_live_onnx.py")
-            self.assertEqual(manifest["track_id"], "monaco")
-            with self.assertRaisesRegex(ValueError, "new directory"):
-                build_live_package({
-                    "package_source": str(source),
-                    "package_output": str(output),
-                    "package_track": "tracks/train/monaco.json",
-                })
-
-    @unittest.skipUnless(
-        importlib.util.find_spec("onnx") and importlib.util.find_spec("onnxruntime"),
-        "optional ONNX packaging checks require requirements-evaluator.lock",
-    )
-    def test_model_only_package_contains_no_track_or_replay(self) -> None:
-        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
-            source = Path(directory) / "source"
-            source.mkdir()
-            shutil.copy(ROOT / "config" / "simulation.json", source / "run_config.json")
-            write_artifact(source / "artifact")
-            output = Path(directory) / "submission-package"
-            result = build_onnx_package({
-                "package_source": str(source),
-                "package_output": str(output),
-                "package_participant": "submission-alpha",
-            })
-            self.assertTrue(Path(result["submission_dir"]).joinpath("model.onnx").is_file())
-            self.assertFalse((output / "tracks").exists())
-            self.assertFalse((output / "replays").exists())
-            manifest = json.loads((output / "package_manifest.json").read_text())
-            self.assertEqual(manifest["kind"], "synapse_onnx_submission_package")
-            self.assertNotIn("track_id", manifest)
 
     def test_process_resource_snapshot_reports_a_process_tree(self) -> None:
         snapshot = ui._process_resource_snapshot(os.getpid())
@@ -498,33 +341,6 @@ class ParticipantUiTests(unittest.TestCase):
         self.assertEqual(snapshot["returncode"], 0)
         self.assertIsNone(snapshot["error"])
 
-    def test_stop_and_wait_continues_a_paused_process_before_terminating(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            marker = Path(directory) / "terminated"
-            code = (
-                "import pathlib, signal, sys, time\n"
-                "marker = pathlib.Path(sys.argv[1])\n"
-                "def terminate(*_):\n"
-                "    marker.write_text('sigterm')\n"
-                "    sys.exit(0)\n"
-                "signal.signal(signal.SIGTERM, terminate)\n"
-                "print('ready', flush=True)\n"
-                "time.sleep(30)\n"
-            )
-            process = TrainingProcess()
-            process.start_command([sys.executable, "-c", code, str(marker)], kind="training")
-            self.addCleanup(process.stop)
-            wait_for(lambda: "ready" in process.snapshot()["lines"])
-            process.pause()
-            self.assertEqual(process.snapshot()["state"], "paused")
-            ui._stop_and_wait(process, timeout=5.0)
-            snapshot = process.snapshot()
-            marker_text = marker.read_text()
-        self.assertFalse(snapshot["running"])
-        self.assertEqual(snapshot["state"], "stopped")
-        # A stopped process only handles SIGTERM after SIGCONT; SIGKILL would leave no marker.
-        self.assertEqual(marker_text, "sigterm")
-
     def test_stale_output_and_completion_cannot_change_new_process(self) -> None:
         process = TrainingProcess()
         process.start_command([sys.executable, "-c", "import time; time.sleep(10)"], kind="new")
@@ -573,21 +389,6 @@ class ParticipantUiTests(unittest.TestCase):
         self.assertEqual(process.snapshot()["state"], "completed")
         self.assertEqual(process.snapshot()["metrics"], {})
 
-    def test_pygame_probe_cannot_mistake_hidden_sdl_surface_for_visible_playback(self) -> None:
-        with patch.dict(os.environ, {"SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"}):
-            with self.assertRaisesRegex(ValueError, "SDL selected a headless driver"):
-                ui._ready_python(require_pygame=True, headless=False)
-            self.assertTrue(ui._ready_python(require_pygame=True, headless=True).is_file())
-
-    @unittest.skipUnless(shutil.which("node"), "Node is optional; install it for dashboard JS checks")
-    def test_dashboard_frontend_behavior(self) -> None:
-        result = subprocess.run(
-            [shutil.which("node"), "--test", "tests/participant_dashboard.test.cjs"],
-            cwd=ROOT, capture_output=True, text=True, timeout=30,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-
 def wait_for(predicate, timeout: float = 5) -> None:
     deadline = time.monotonic() + timeout
     while not predicate():
@@ -596,68 +397,12 @@ def wait_for(predicate, timeout: float = 5) -> None:
         time.sleep(.01)
 
 
-def write_watch_run(root: Path) -> dict[str, object]:
-    """A three-ray participant-owned linear model, trained on a different map."""
-    data = json.loads((ROOT / "config/simulation.json").read_text())
-    data["sensors"]["ray_angles_deg"] = [90, 0, -90]
-    data["episode"]["max_steps"] = 3
-    (root / "run_config.json").write_text(json.dumps(data))
-    config = SimulationConfig.from_file(root / "run_config.json")
-    artifact = root / "artifact"
-    artifact.mkdir()
-    track = next(item for item in public_maps() if item["id"] == "monaco")
-    contract = TrainingContract.for_config(config, track_ids=[track["id"]], track_hashes=[track["content_hash"]])
-    contract.save(artifact / "training_contract.json")
-    size = contract.observation.size
-    np.savez(artifact / "weights.npz", w=np.zeros((2, size), dtype=np.float32), b=np.zeros(2, dtype=np.float32))
-    manifest = {
-        "format": "synapse_numpy_mlp", "format_version": 1, "environment_code_hash": engine_code_hash(),
-        "observation": {"schema_version": "1.0", "size": size, "dtype": "float32"},
-        "action": {"schema_version": "1.0", "size": 2, "dtype": "float32", "bounds": [[-1, 1], [-1, 1]], "output_activation": "tanh"},
-        "preprocessing": {"kind": "identity"},
-        "layers": [{"name": "linear", "weights": "w", "bias": "b", "activation": "tanh"}],
-        "weights_sha256": hashlib.sha256((artifact / "weights.npz").read_bytes()).hexdigest(),
-        "training_contract_sha256": hashlib.sha256((artifact / "training_contract.json").read_bytes()).hexdigest(),
-    }
-    (artifact / "manifest.json").write_text(json.dumps(manifest))
-    return {"source": "artifact", "renderer": "browser", "map_id": "monaco", "output_dir": str(root), "artifact_dir": str(artifact)}
-
-
-class BestReplaySnapshotTests(unittest.TestCase):
-    def test_playback_is_pinned_when_training_replaces_best_recording(self) -> None:
-        from types import SimpleNamespace
-        from tools.export_replay import export
-
-        with tempfile.TemporaryDirectory(dir=ROOT) as directory, patch.object(ui, "REPLAY_OUTPUTS", {}):
-            root = Path(directory)
-            best = root / "best_replay.json"
-            export(SimpleNamespace(
-                track=ROOT / "tracks/train/monaco.json", config=ROOT / "config/simulation.json",
-                weights=None, metadata=None, contract=None, participant_id="snapshot-test",
-                steps=3, output=best,
-            ))
-            original = load_replay(best)
-            result = ui.build_watch_replay({
-                "output_dir": str(root),
-            })
-            recording, document = ui.REPLAY_OUTPUTS[result["browser_url"].split("/")[-1]]
-            best.write_text("{}")
-            self.assertEqual(json.loads(recording), original)
-            self.assertIn(b'id="replay-data"', document)
-            self.assertEqual(list(root.iterdir()), [best])
-            with self.assertRaisesRegex(ValueError, "invalid replay document"):
-                ui.build_watch_replay({
-                    "output_dir": str(root),
-                })
-
-
 class ParticipantUiApiTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory(dir=ROOT)
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
-        self.form = write_watch_run(self.root)
-        for name, value in (("PROCESS", TrainingProcess()), ("RACE_PROCESS", TrainingProcess()), ("RENDER_PROCESS", TrainingProcess()), ("REPLAY_OUTPUTS", {}), ("ACTION_LOCK", Lock())):
+        for name, value in (("PROCESS", TrainingProcess()), ("ACTION_LOCK", Lock()), ("RUNS", self.root), ("EXPORTS", self.root / "exports")):
             patcher = patch.object(ui, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -668,9 +413,7 @@ class ParticipantUiApiTests(unittest.TestCase):
 
     def close_server(self) -> None:
         ui.PROCESS.stop()
-        ui.RACE_PROCESS.stop()
-        ui.RENDER_PROCESS.stop()
-        wait_for(lambda: not ui.PROCESS.snapshot()["running"] and not ui.RACE_PROCESS.snapshot()["running"] and not ui.RENDER_PROCESS.snapshot()["running"])
+        wait_for(lambda: not ui.PROCESS.snapshot()["running"])
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=2)
@@ -688,140 +431,6 @@ class ParticipantUiApiTests(unittest.TestCase):
         status, _, body = self.request(path, form)
         return status, json.loads(body)
 
-    def test_best_replay_http_works_during_training_without_extra_files(self) -> None:
-        from types import SimpleNamespace
-        from tools.export_replay import export
-
-        best = self.root / "best_replay.json"
-        export(SimpleNamespace(
-            track=ROOT / "tracks/train/monaco.json", config=self.root / "run_config.json",
-            weights=None, metadata=None, contract=None, participant_id="http-replay",
-            steps=3, output=best,
-        ))
-        original = load_replay(best)
-        with patch.object(ui.PROCESS, "snapshot", return_value={"running": True}):
-            status, result = self.post("/api/watch", {"output_dir": str(self.root)})
-        self.assertEqual(status, 200, result)
-        self.assertFalse((self.root / "replays").exists())
-        best.write_text("{}")
-        status, headers, document = self.request(result["browser_url"], method="GET")
-        self.assertEqual(status, 200)
-        self.assertIn(b'id="replay-data"', document)
-        status, headers, recording = self.request(result["download_url"], method="GET")
-        self.assertEqual(status, 200)
-        self.assertEqual(json.loads(recording), original)
-
-    def test_replay_html_allows_same_origin_framing_but_status_does_not(self) -> None:
-        status, result = self.post("/api/watch", self.form)
-        self.assertEqual(status, 200, result)
-        status, headers, _ = self.request(result["browser_url"], method="GET")
-        self.assertEqual(status, 200)
-        self.assertEqual(headers["X-Frame-Options"], "SAMEORIGIN")
-        self.assertIn("frame-ancestors 'self'", headers["Content-Security-Policy"])
-        status, headers, _ = self.request("/api/status", method="GET")
-        self.assertEqual(status, 200)
-        self.assertEqual(headers["X-Frame-Options"], "DENY")
-        self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
-
-    def test_generic_watch_exports_saved_custom_rays_without_rewriting_contract(self) -> None:
-        artifact = Path(self.form["artifact_dir"])
-        before = {path.name: path.read_bytes() for path in artifact.iterdir()}
-        status, result = self.post("/api/watch", self.form)
-        self.assertEqual(status, 200, result)
-        self.assertEqual(result["source"], "artifact")
-        self.assertEqual(result["renderer"], "browser")
-        self.assertEqual(ui.RENDER_PROCESS.snapshot()["state"], "idle")
-        replay = load_replay(result["replay_path"])
-        config = SimulationConfig.from_file(self.root / "run_config.json")
-        self.assertEqual(replay["engine"]["config_hash"], TrainingContract.config_hash_for(config))
-        self.assertEqual(replay["result"]["steps"], 3)
-        self.assertEqual(before, {path.name: path.read_bytes() for path in artifact.iterdir()})
-        code, headers, html = self.request(result["browser_url"], method="GET")
-        self.assertEqual(code, 200)
-        self.assertIn("text/html", headers["Content-Type"])
-        self.assertIn(b'id="replay-data"', html)
-        code, headers, download = self.request(result["download_url"], method="GET")
-        self.assertEqual(code, 200)
-        self.assertIn("attachment", headers["Content-Disposition"])
-        self.assertEqual(json.loads(download), replay)
-        # A later build has distinct URLs; the first remains readable.
-        status, again = self.post("/api/watch", self.form)
-        self.assertEqual(status, 200, again)
-        self.assertNotEqual(again["browser_url"], result["browser_url"])
-        self.assertEqual(self.request(result["browser_url"], method="GET")[0], 200)
-        Path(result["replay_path"]).write_text("{}")
-        self.assertEqual(self.request(result["download_url"], method="GET")[0], 400)
-
-    def test_reference_is_latest_saved_and_leaves_original_contract_intact(self) -> None:
-        from racing_event.ppo import FixedMLPActorCritic
-        from racing_event.observation import RunningObservationNormalizer
-
-        config = SimulationConfig.from_file(self.root / "run_config.json")
-        contract, _ = TrainingContract.load(Path(self.form["artifact_dir"]) / "training_contract.json")
-        normalizer = RunningObservationNormalizer(contract.observation.size)
-        normalizer.update(np.ones((2, contract.observation.size)))
-        self.assertTrue(normalizer.training)
-        contract.save(self.root / "training_contract.json", normalizer=normalizer)
-        original = (self.root / "training_contract.json").read_bytes()
-        FixedMLPActorCritic(observation_size=contract.observation.size).save_artifact(self.root / "policy.pt")
-        status, result = self.post("/api/watch", {**self.form, "source": "reference"})
-        self.assertEqual(status, 200, result)
-        self.assertEqual(result["source_label"], "Latest saved reference artifact")
-        self.assertEqual(load_replay(result["replay_path"])["engine"]["config_hash"], TrainingContract.config_hash_for(config))
-        self.assertEqual((self.root / "training_contract.json").read_bytes(), original)
-        self.assertFalse(list((self.root / "replays").glob(".reference-contract.*")))
-        # Even with a valid reference beside it, a bad generic artifact must fail.
-        (Path(self.form["artifact_dir"]) / "manifest.json").write_text("{}")
-        status, error = self.post("/api/watch", self.form)
-        self.assertEqual(status, 400)
-        self.assertIn("artifact", error["error"])
-
-    def test_explicit_source_renderer_and_saved_config_are_required(self) -> None:
-        for key, value in (("source", None), ("source", "scripted"), ("renderer", None), ("renderer", "unity"), ("map_id", "../outside"), ("output_dir", None), ("artifact_dir", None)):
-            with self.subTest(key=key, value=value):
-                status, result = self.post("/api/watch", {**self.form, key: value})
-                self.assertEqual(status, 400, result)
-        (self.root / "run_config.json").unlink()
-        status, result = self.post("/api/watch", self.form)
-        self.assertEqual(status, 400)
-        self.assertIn("saved run_config.json", result["error"])
-        self.assertEqual(ui.REPLAY_OUTPUTS, {})
-
-    def test_config_mismatch_is_rejected_without_changing_generic_artifact(self) -> None:
-        contract = Path(self.form["artifact_dir"]) / "training_contract.json"
-        before = contract.read_bytes()
-        config = json.loads((self.root / "run_config.json").read_text())
-        config["sensors"]["ray_angles_deg"] = [-90, 0, 90]
-        (self.root / "run_config.json").write_text(json.dumps(config))
-        status, result = self.post("/api/watch", self.form)
-        self.assertEqual(status, 400, result)
-        self.assertEqual(contract.read_bytes(), before)
-        self.assertEqual(ui.REPLAY_OUTPUTS, {})
-
-    def test_headless_pygame_is_real_one_frame_check_with_fallback_links(self) -> None:
-        with patch.dict(os.environ, {"SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy"}):
-            status, result = self.post("/api/watch", {**self.form, "renderer": "pygame"})
-            self.assertEqual(status, 200, result)
-            self.assertTrue(result["headless"])
-            self.assertNotIn("renderer_error", result)
-            wait_for(lambda: not ui.RENDER_PROCESS.snapshot()["running"], timeout=10)
-        self.assertEqual(ui.RENDER_PROCESS.snapshot()["state"], "completed")
-        self.assertEqual(ui.RENDER_PROCESS.snapshot()["returncode"], 0)
-        self.assertEqual(self.request(result["browser_url"], method="GET")[0], 200)
-
-    def test_missing_pygame_readiness_keeps_explicit_renderer_and_download(self) -> None:
-        # NumPy and Pygame imports work here, but opening the selected SDL surface
-        # cannot. This proves the readiness probe goes beyond module availability.
-        with patch.dict(os.environ, {"SDL_VIDEODRIVER": "synapse-invalid-driver", "DISPLAY": ":synapse-test"}):
-            status, result = self.post("/api/watch", {**self.form, "renderer": "pygame"})
-        self.assertEqual(status, 200, result)
-        self.assertEqual(result["renderer"], "pygame")
-        self.assertEqual(result["renderer_state"], "unavailable")
-        self.assertIn("readiness check failed", result["renderer_error"])
-        self.assertIn("synapse-invalid-driver", result["renderer_error"])
-        self.assertFalse(result["headless"])
-        self.assertEqual(self.request(result["download_url"], method="GET")[0], 200)
-
     def test_arbitrary_trainer_is_rejected_before_start(self) -> None:
         trainer = self.root / "trainer.py"
         trainer.write_text("import time\nprint('participant ready', flush=True)\ntime.sleep(10)\n")
@@ -834,37 +443,15 @@ class ParticipantUiApiTests(unittest.TestCase):
         self.assertIn("always uses tools/run_reference_baseline.py", result["error"])
         self.assertFalse(output.exists())
 
-    def test_live_race_api_supervises_command_and_exposes_telemetry(self) -> None:
-        command = [sys.executable, "-c", "import time; print('Live WebSocket endpoint: ws://127.0.0.1:8777/live/v1', flush=True); print('LIVE_TELEMETRY {\"kind\":\"live_tick\",\"entrants\":[]}', flush=True); time.sleep(10)"]
-        with patch.object(ui, "build_live_race_command", return_value=command):
-            status, result = self.post("/api/race/start", {"ignored": True})
-        self.assertEqual(status, 200, result)
-        wait_for(lambda: ui.RACE_PROCESS.snapshot()["telemetry"].get("kind") == "live_tick")
-        snapshot = ui.RACE_PROCESS.snapshot()
-        self.assertTrue(snapshot["running"])
-        self.assertEqual(snapshot["telemetry"]["kind"], "live_tick")
-        self.assertTrue(any(line.startswith("Live WebSocket endpoint:") for line in snapshot["lines"]))
-        stop_status, _ = self.post("/api/race/stop", {})
-        self.assertEqual(stop_status, 200)
-        wait_for(lambda: not ui.RACE_PROCESS.snapshot()["running"])
-
-    def test_watch_does_not_export_or_spawn_while_renderer_is_active(self) -> None:
-        ui.RENDER_PROCESS.start_command([sys.executable, "-c", "import time; time.sleep(10)"], kind="renderer-test")
-        with patch.object(ui, "build_watch_replay") as export:
-            status, result = self.post("/api/watch", self.form)
-        self.assertEqual(status, 400, result)
-        self.assertIn("close the current Pygame", result["error"])
-        export.assert_not_called()
-
     def test_request_length_and_encoding_fail_promptly_for_all_post_routes(self) -> None:
-        for route in ("/api/start", "/api/watch", "/api/package", "/api/setup", "/api/stop", "/api/race/start", "/api/race/stop"):
+        for route in ("/api/start", "/api/extend", "/api/submission", "/api/check-model", "/api/evaluate-both", "/api/setup", "/api/stop"):
             for length in ("-1", "16385", "nonsense", "999999999999999999"):
                 with self.subTest(route=route, length=length):
                     code, _, body = self.request(route, headers={"Content-Length": length}, raw=b"")
                     self.assertEqual(code, 400, body)
         for raw in (b"\xff", b"[]", b"{"):
             self.assertEqual(self.request("/api/start", raw=raw)[0], 400)
-        self.assertEqual(self.request("/api/watch", headers={"Transfer-Encoding": "chunked"}, raw=b"0\r\n\r\n")[0], 400)
+        self.assertEqual(self.request("/api/extend", headers={"Transfer-Encoding": "chunked"}, raw=b"0\r\n\r\n")[0], 400)
         self.assertFalse(ui.PROCESS.snapshot()["running"])
 
     def test_cross_origin_and_rebound_host_cannot_control_or_read_dashboard(self) -> None:
@@ -927,55 +514,130 @@ class ParticipantUiApiTests(unittest.TestCase):
         for path in (f"notes.txt{folder}", f"manifest.json{folder}", "model.onnx", "model.onnx?dir=/etc"):
             self.assertEqual(self.request(f"/api/submission/{path}", method="GET")[0], 404, path)
 
-    def test_html_and_json_responses_cannot_be_framed(self) -> None:
-        for path in ("/", "/api/status"):
+    def get(self, path):
+        status, _, body = self.request(path, method="GET")
+        return status, json.loads(body)
+
+    def driver(self, name="speedy", *, steps=64, used=0, **files) -> Path:
+        """Save the files of a driver; ``files`` are JSON values by name."""
+        directory = self.root / name
+        directory.mkdir()
+        files = {"design": {"steps": steps, "seed": 17}, "training_state": {"budget_used": used, "budget_steps": steps}, **files}
+        for file, value in files.items():
+            (directory / f"{file}.json").write_text(json.dumps(value))
+        return directory
+
+    def test_pages_and_answers_cannot_be_framed_and_pages_load_only_our_files(self) -> None:
+        for path in ("/", "/lap.html", "/workshop.js", "/api/status"):
             with self.subTest(path=path):
                 status, headers, _ = self.request(path, method="GET")
                 self.assertEqual(status, 200)
                 self.assertEqual(headers["X-Frame-Options"], "DENY")
-                self.assertEqual(headers["Content-Security-Policy"], "frame-ancestors 'none'")
+                self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+        self.assertIn("script-src 'self';", self.request("/", method="GET")[1]["Content-Security-Policy"])
+        for path in ("/../config/simulation.json", "/%2e%2e/config/simulation.json", "/missing.js"):
+            self.assertEqual(self.request(path, method="GET")[0], 404, path)
 
-    def test_watch_and_start_are_serialized_and_duplicates_rejected(self) -> None:
-        entered, release = Event(), Event()
-        def export(_form):
-            entered.set()
-            self.assertTrue(release.wait(5))
-            return {"ok": True}
-        responses = []
-        with patch.object(ui, "build_watch_replay", side_effect=export) as build:
-            first = Thread(target=lambda: responses.append(self.post("/api/watch", self.form)))
-            first.start()
-            try:
-                self.assertTrue(entered.wait(5))
-                self.assertEqual(self.post("/api/watch", self.form)[0], 400)
-                output = self.root / "must-not-be-created"
-                self.assertEqual(self.post("/api/start", {"output_dir": str(output)})[0], 400)
-                self.assertFalse(output.exists())
-                _, _, body = self.request("/api/status", method="GET")
-                self.assertTrue(json.loads(body)["action_busy"])
-                self.assertEqual(build.call_count, 1)
-            finally:
-                release.set()
-                first.join(timeout=5)
-        self.assertEqual(responses[0][0], 200)
+    def test_garage_lists_new_and_old_drivers_with_their_laps(self) -> None:
+        laps = {"monaco": {"status": "finished", "lap_time_s": 80.5}}
+        self.driver("new", steps=128, used=64, best_laps={"error": None, "tracks": laps})
+        (self.root / "old").mkdir()
+        status, runs = self.get("/api/runs")
+        self.assertEqual(status, 200)
+        rows = {run["name"]: run for run in runs}
+        self.assertEqual(set(rows), {"new", "old"})
+        self.assertEqual((rows["new"]["steps"], rows["new"]["budget_steps"], rows["new"]["laps"]), (64, 128, laps))
+        self.assertEqual((rows["old"]["design"], rows["old"]["laps"]), (None, {}))
 
-    def test_workspace_escape_and_symlinked_inputs_outputs_are_rejected(self) -> None:
+    def test_progress_joins_saved_and_running_updates(self) -> None:
+        directory = self.driver()
+        saved = [
+            {"budget_used": steps, "lap_completion_rate": None, "crash_rate": .5, "off_track_rate": .1, "mean_speed_mps": 20.0}
+            for steps in (16, 32)
+        ]
+        (directory / "training_metrics.jsonl").write_text("".join(json.dumps(row) + "\n" for row in saved))
+        live = [{"budget_used": steps, "lap": 1.0, "crash": 0.0, "off_track": 0.0, "speed": 30.0} for steps in (32, 48)]
+        with patch.object(ui.PROCESS, "history", return_value=live):
+            status, rows = self.get(f"/api/progress?output_dir={directory}")
+        self.assertEqual(status, 200)
+        self.assertEqual([(row["steps"], row["lap"], row["speed"]) for row in rows], [(16, None, 20.0), (32, 1.0, 30.0), (48, 1.0, 30.0)])
+
+    def test_saved_laps_are_served_only_from_inside_their_run(self) -> None:
+        directory = self.driver()
+        (directory / "best_laps").mkdir()
+        (directory / "best_laps" / "monaco.json").write_text('{"frames": []}')
+        self.assertEqual(self.get(f"/api/lap?output_dir={directory}&track=monaco"), (200, {"frames": []}))
+        (directory / "best_laps" / "spa.json").symlink_to(ROOT / "config" / "simulation.json")
+        for query in (f"output_dir={directory}&track=spa", f"output_dir={directory}&track=../design", "output_dir=/etc&track=monaco", ""):
+            self.assertEqual(self.request(f"/api/lap?{query}", method="GET")[0], 404, query)
+
+    def test_start_keeps_the_design_and_never_reuses_a_name(self) -> None:
+        form = {"output_dir": str(self.root / "fresh"), "steps": 64, "seed": 3}
+        with patch.object(ui.PROCESS, "_start_locked") as launch:
+            self.assertEqual(self.post("/api/start", form)[0], 200)
+            self.assertEqual(json.loads((self.root / "fresh" / "design.json").read_text())["seed"], 3)
+            for output in (form["output_dir"], str(self.root / "bad name"), str(self.root / ("x" * 41)), "../../outside"):
+                self.assertEqual(self.post("/api/start", {**form, "output_dir": output})[0], 400, output)
+            with patch.object(ui, "check_participant_model", side_effect=ValueError("cannot be raced")):
+                form = {"output_dir": str(self.root / "unraceable"), "model": "participant_code/model.py"}
+                self.assertEqual(self.post("/api/start", form)[0], 400)
+        self.assertEqual(launch.call_count, 1)
+
+    def test_further_training_finishes_the_plan_or_adds_to_it(self) -> None:
+        directory = self.driver(steps=100, used=60)
+        self.assertEqual(ui.further_training(directory, 0)["steps"], 100)
+        self.assertEqual(ui.further_training(directory, 500)["steps"], 560)
+        for steps in (-1, 1.5, True, "5"):
+            with self.assertRaises(ValueError):
+                ui.further_training(directory, steps)
+        (directory / "design.json").unlink()
+        with self.assertRaisesRegex(ValueError, "older Workshop"):
+            ui.further_training(directory, 0)
+
+    @unittest.skipUnless(
+        all(importlib.util.find_spec(name) for name in ("torch", "onnx", "onnxruntime")),
+        "exporting a driver needs PyTorch and requirements-evaluator.lock",
+    )
+    def test_a_trained_driver_is_handed_to_the_game_and_exported_once(self) -> None:
+        from racing_event.observation import RunningObservationNormalizer
+        from racing_event.ppo import FixedMLPActorCritic
+
+        directory = self.driver(run_config=json.loads((ROOT / "config/simulation.json").read_text()))
+        track = public_maps()[0]
+        contract = TrainingContract.for_config(
+            SimulationConfig.from_file(directory / "run_config.json"), track_ids=[track["id"]], track_hashes=[track["content_hash"]],
+        )
+        size = contract.observation.size
+        normalizer = RunningObservationNormalizer(size)
+        normalizer.update(np.ones((2, size)))
+        contract.save(directory / "training_contract.json", normalizer=normalizer)
+        FixedMLPActorCritic(observation_size=size).save_artifact(directory / "policy.pt")
+        status, result = self.post("/api/submission", {"output_dir": str(directory)})
+        self.assertEqual(status, 200, result)
+        for name in result["files"]:
+            status, _, body = self.request(f"/api/submission/{name}?dir={result['submission_dir']}", method="GET")
+            self.assertEqual((status, len(body) > 0), (200, True), name)
+        with patch.object(ui, "package_onnx_submission") as export:
+            self.assertEqual(self.post("/api/submission", {"output_dir": str(directory)}), (200, result))
+        export.assert_not_called()
+
+    def test_one_action_at_a_time(self) -> None:
+        directory = self.driver()
+        with ui.ACTION_LOCK:
+            self.assertIn("busy", self.post("/api/submission", {"output_dir": str(directory)})[1]["error"])
+            self.assertTrue(self.get("/api/status")[1]["action_busy"])
+        ui.PROCESS.start_command([sys.executable, "-c", "import time; time.sleep(10)"], kind="training")
+        for path in ("/api/submission", "/api/evaluate-both"):
+            self.assertIn("stop the training first", self.post(path, {"output_dir": str(directory)})[1]["error"])
+
+    def test_untrained_drivers_and_folders_outside_the_workspace_are_refused(self) -> None:
+        self.assertIn("not learned anything", self.post("/api/submission", {"output_dir": str(self.driver())})[1]["error"])
         with tempfile.TemporaryDirectory() as outside:
             link = self.root / "outside"
             link.symlink_to(outside, target_is_directory=True)
-            for artifact in (outside, str(link), "../../outside"):
-                status, result = self.post("/api/watch", {**self.form, "artifact_dir": artifact})
-                self.assertEqual(status, 400, result)
-                self.assertIn("workspace", result["error"])
-            (self.root / "replays").symlink_to(outside, target_is_directory=True)
-            self.assertEqual(self.post("/api/watch", self.form)[0], 400)
-            (self.root / "replays").unlink()
-            (self.root / "run_config.json").unlink()
-            (self.root / "run_config.json").symlink_to(Path(outside) / "config.json")
-            self.assertEqual(self.post("/api/watch", self.form)[0], 400)
-            with self.assertRaisesRegex(ValueError, "workspace"):
-                build_training_command({"output_dir": str(self.root)})
-            self.assertEqual(self.request("/replays/../../config/simulation.json", method="GET")[0], 404)
+            for path in ("/api/submission", "/api/extend", "/api/evaluate-both"):
+                for target in (outside, str(link), "../../outside"):
+                    self.assertEqual(self.post(path, {"output_dir": target})[0], 400, (path, target))
 
 
 if __name__ == "__main__":

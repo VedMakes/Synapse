@@ -28,27 +28,23 @@ MAX_BATCH_STEPS = 65_536  # Keeps one batch within a few tens of megabytes.
 
 @dataclass(frozen=True)
 class PPOHyperparameters:
-    """Explicit provisional PPO settings for the next trainer slice.
-
-    These values are a trainer contract, not a measured event decision.  E2
-    must validate them before they appear in a public participant release.
-    """
+    """The learning settings, with the defaults every trainer uses unless told otherwise."""
 
     rollout_length: int = 128
-    gamma: float = 0.99
-    gae_lambda: float = 0.95
+    gamma: float = 0.997
+    gae_lambda: float = 0.99
     clip_range: float = 0.2
-    update_epochs: int = 10
-    minibatch_size: int = 64
-    learning_rate: float = 3.0e-4
-    entropy_coefficient: float = 0.01
+    update_epochs: int = 4
+    minibatch_size: int = 4096
+    learning_rate: float = 1.0e-4
+    entropy_coefficient: float = 0.0
     value_loss_coefficient: float = 0.5
     hidden_sizes: tuple[int, ...] = (64, 64)
     max_grad_norm: float = 0.5
     # How far one update may move the policy: the learning rate adapts to stay near it. 0 keeps the rate fixed.
     target_kl: float = 0.01
     # A new critic misjudges every action, so it first learns alone for this many updates.
-    critic_warmup_updates: int = 0
+    critic_warmup_updates: int = 6
 
     def __post_init__(self) -> None:
         if isinstance(self.rollout_length, bool) or not isinstance(self.rollout_length, Integral) or self.rollout_length <= 0:

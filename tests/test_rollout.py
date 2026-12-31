@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -229,15 +230,14 @@ class RolloutCollectorTests(unittest.TestCase):
         self.assertEqual(result.training_position[0]["speed_mps"], 0.0)
 
     def test_hyperparameters_are_explicit_and_serializable(self) -> None:
-        hyperparameters = PPOHyperparameters()
-        payload = hyperparameters.to_dict()
-        self.assertEqual(payload["rollout_length"], 128)
-        self.assertEqual(payload["hidden_sizes"], [64, 64])
-        self.assertAlmostEqual(payload["gamma"], 0.99)
-        self.assertEqual(payload["update_epochs"], 10)
-        self.assertEqual(payload["minibatch_size"], 64)
-        self.assertAlmostEqual(payload["learning_rate"], 3.0e-4)
-        self.assertAlmostEqual(payload["entropy_coefficient"], 0.01)
+        payload = PPOHyperparameters(update_epochs=3, gamma=0.5).to_dict()
+        self.assertEqual((payload["update_epochs"], payload["gamma"]), (3, 0.5))
+        self.assertEqual(json.loads(json.dumps(payload)), payload)
+
+    def test_the_example_settings_are_the_defaults(self) -> None:
+        example = json.loads((ROOT / "examples" / "ppo_hparams.json").read_text(encoding="utf-8"))
+        defaults = PPOHyperparameters().to_dict()
+        self.assertEqual(example, {name: defaults[name] for name in example})
 
 
 if __name__ == "__main__":

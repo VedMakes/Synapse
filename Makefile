@@ -23,7 +23,7 @@ participant-setup:
 	python3.11 tools/setup_participant.py
 
 participant-smoke:
-	RUN_DIR="$(RUN_DIR)"; test -n "$$RUN_DIR" || RUN_DIR=$$($(PYTHON) -c 'from tools.participant_ui import default_paths; print(default_paths()["output_dir"])'); $(PYTHON) tools/train_participant.py --steps 256 --budget-steps 10000 --output-dir "$$RUN_DIR"
+	RUN_DIR="$(RUN_DIR)"; test -n "$$RUN_DIR" || RUN_DIR=$$($(PYTHON) -c 'from tools.participant_ui import next_run_directory; print(next_run_directory())'); $(PYTHON) tools/train_participant.py --steps 256 --budget-steps 10000 --output-dir "$$RUN_DIR"
 
 participant-ui:
 	$(PYTHON) tools/participant_ui.py
@@ -39,8 +39,8 @@ check-model:
 first-run:
 	python3.11 tools/setup_participant.py
 	$(PYTHON) tools/build_training_manifest.py
-	RUN_DIR=$$($(PYTHON) -c 'from tools.participant_ui import default_paths; print(default_paths()["output_dir"])'); $(PYTHON) tools/train_participant.py --steps 256 --budget-steps 10000 --n-envs 2 --rollout-length 32 --output-dir $$RUN_DIR
-	@echo "SYNAPSE participant dashboard: http://127.0.0.1:8766/"
+	RUN_DIR=$$($(PYTHON) -c 'from tools.participant_ui import next_run_directory; print(next_run_directory())'); $(PYTHON) tools/train_participant.py --steps 256 --budget-steps 10000 --n-envs 2 --rollout-length 32 --output-dir $$RUN_DIR
+	@echo "SYNAPSE Workshop: http://127.0.0.1:8766/"
 
 evaluate-participant:
 	$(PYTHON) tools/evaluate_participant.py --artifact-dir submission --track tracks/train/monaco.json --config config/simulation.json --repeats 2

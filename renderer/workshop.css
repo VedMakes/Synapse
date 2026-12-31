@@ -1,0 +1,61 @@
+/* The Workshop: a page that scrolls, in the colours of the game. */
+
+body { height: auto; min-height: 100vh; overflow: auto; background: #10141a; }
+body > header { flex-wrap: wrap; gap: 12px; padding: 16px 32px; background: linear-gradient(100deg, var(--accent) 0 24px, #1a2029 24.5px); }
+body > header h1 { padding-left: 16px; font-weight: 900; font-style: italic; }
+body > header a { color: inherit; text-decoration: none; }
+body > header h1 span { color: var(--muted); font-weight: 600; }
+main { width: min(1160px, 100%); margin: auto; padding: 24px 32px 80px; }
+main section { padding: 20px; background: #1a2029; border-radius: 4px 4px 22px 4px; }
+main .row { flex-wrap: wrap; }
+main button, main .button { white-space: normal; }
+main .primary { width: auto; padding-inline: 28px; transform: skewX(-10deg); border-radius: 3px; }
+[aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
+.heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 12px 24px; }
+#driver h2, #garage h2 { font-size: 2rem; font-weight: 900; font-style: italic; }
+
+#cards, #tracks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 16px; margin: 20px 0; }
+.card { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 18px; background: #1a2029; border-left: 5px solid var(--line); border-radius: 4px 4px 22px 4px; }
+.card.training { border-color: var(--accent); }
+.card h3 { margin: 0; font-size: 1.25rem; overflow-wrap: anywhere; }
+.card h3, .card h3 a { color: inherit; }
+.card .help { margin: 0; }
+.card ul, .card svg { margin-bottom: auto; }
+.card.new { justify-content: center; align-items: center; min-height: 200px; border: 2px dashed var(--line); color: inherit; text-align: center; text-decoration: none; }
+.card.new:hover { border-color: var(--accent); }
+.card.new strong { font-size: 1.4rem; font-style: italic; color: var(--accent); }
+
+.columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 16px; }
+.columns section { margin: 8px 0; }
+#sensors svg { display: block; width: 100%; max-width: 480px; margin: auto; touch-action: none; }
+.arc { fill: rgba(255, 255, 255, 0.04); stroke: var(--line); }
+.sensor { cursor: grab; outline: none; }
+.sensor.fixed { cursor: default; }
+.sensor line { stroke: var(--muted); stroke-width: 1.5; }
+.sensor circle { fill: var(--muted); }
+.sensor .target { fill: transparent; }
+.sensor.chosen line { stroke: var(--accent); stroke-width: 2.5; }
+.sensor.chosen circle:not(.target) { fill: var(--accent); }
+.sensor:focus-visible circle:not(.target) { stroke: var(--ink); stroke-width: 3; }
+.car { fill: #e8452c; stroke: #10141a; stroke-width: 2; }
+.wish { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: 16px; }
+[type=range] { min-height: 32px; padding: 0; border: 0; background: none; accent-color: var(--accent); }
+.fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(230px, 100%), 1fr)); gap: 12px; margin: 12px 0; }
+.fields label { overflow-wrap: anywhere; }
+
+progress { width: 100%; height: 12px; margin-top: 16px; accent-color: var(--accent); }
+.road { fill: none; stroke: var(--muted); stroke-width: 4; stroke-linejoin: round; }
+.cars circle { fill: var(--accent); stroke: #1a2029; stroke-width: 1.5; }
+#tracks svg { width: 100%; max-height: 240px; }
+#chart svg { display: block; width: 100%; margin-top: 12px; }
+#chart text { fill: var(--muted); font-size: 13px; }
+#chart .level { text-anchor: end; dominant-baseline: central; }
+#chart .end { text-anchor: end; }
+.grid { stroke: var(--line); }
+.line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; }
+.cross { stroke: var(--muted); stroke-dasharray: 3 4; }
+.dot { fill: var(--accent); stroke: #1a2029; stroke-width: 2; }
+pre { max-height: 320px; margin-top: 12px; padding: 14px; overflow: auto; background: #0b0d11; border-radius: 8px; font-size: 0.85rem; }
+
+@media (max-width: 600px) { main, body > header { padding-inline: 16px; } }
+#wishes { display: grid; gap: 10px; margin-top: 14px; }

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from argparse import Namespace
+import importlib.util
 import json
 from pathlib import Path
 import tempfile
@@ -15,6 +16,7 @@ from racing_event.reward import RewardConfig, SIGNAL_NAMES
 from tests.test_model_artifact import CONFIG, TRACK
 from tools.run_reference_baseline import run
 from tools.build_reference_tracks import REFERENCE_TRACKS
+from tools.check_model import check_model
 from tools.evaluate_both import evaluate_both
 from tools.export_replay import export as export_replay
 import synapse
@@ -33,6 +35,10 @@ class BringYourOwnArchitectureTests(unittest.TestCase):
             encoding="utf-8",
         )
         return path
+
+    @unittest.skipUnless(importlib.util.find_spec("onnxruntime"), "needs the ONNX packages")
+    def test_the_starter_network_can_be_raced(self) -> None:
+        self.assertTrue(check_model(ROOT / "participant_code/model.py")["latency_ok"])
 
     def test_custom_actor_builds_platform_critic_and_trains(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

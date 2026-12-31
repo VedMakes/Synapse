@@ -21,7 +21,7 @@ You will complete this sequence:
 2. Install the local Python environment and optional evaluator/live dependencies.
 3. Choose an actor architecture. The reference PPO trainer is already included.
 4. Run a **tiny** training experiment so failures are cheap.
-5. Follow the live rollout position in the dashboard, then replay what the car actually did.
+5. Follow the cars on the Workshop's maps, then watch what the driver actually did.
 6. Change one parameter at a time and repeat.
 7. Export the best saved model to the validated ONNX format.
 8. Build a model-only ONNX submission package.
@@ -112,7 +112,7 @@ readiness when selected. If setup succeeds, check the environment with:
 .venv/bin/python -c "import numpy; print('NumPy is ready')"
 ```
 
-You can also use the dashboard's **Set up / repair Python** button later. Do
+You can also use the Workshop's **Set up Python** button (Design, Advanced) later. Do
 not delete `.venv` between every experiment; it is the shared project
 environment, not a model output folder.
 
@@ -230,7 +230,7 @@ code.
 
 ### 3.3 Optional progress output
 
-The dashboard can display a progress line when your trainer prints lines like:
+The Workshop can follow your training when your trainer prints lines like:
 
 ```text
 update 1: steps 128/2048 return=12.4 lap=n/a speed=18.2 m/s crash=0 off_track=0.03
@@ -346,7 +346,7 @@ none establishes the best architecture for SYNAPSE.
 
 **A new run copies a teacher first.** For five rounds it learns what the scripted
 driver would do, which takes about a minute, and then PPO improves on that. Choose
-**From nothing** in the Workshop, or pass `--teacher-rounds 0`, to skip the teacher.
+`0` rounds with the teacher in the Workshop, or pass `--teacher-rounds 0`, to skip the teacher.
 
 Use **2,000,000 environment transitions as an initial experiment ceiling**, not
 a promise of convergence. Continuous-control performance varies substantially
@@ -359,127 +359,46 @@ and adapts so that each update moves the policy by about `target_kl`. For the fi
 mislead a driver that can already drive.
 Compare completion, distance, lap time, speed, crashes,
 and off-track time across several seeds. Training does not stop early when
-progress plateaus: it uses the requested transition count unless you pause or
-stop it. Plan the cap and check progress through the live map and metrics.
+progress plateaus: it uses the requested transition count unless you stop it.
+Plan the cap and check progress on the Workshop's maps and chart.
 
-Each run evaluates policy snapshots in the background and retains the best
-deterministic replay it has evaluated at `best_replay.json` in the run folder.
-The replay panel's **Training run · best captured replay** source plays it
-directly, including for a custom actor, without packaging an artifact first.
-Replay capture can lag behind training when evaluation is slower than updates;
-the file represents the best evaluated snapshot, not necessarily the newest
-policy. It is for inspection and does not select or replace the trained policy.
-
-The PPO and reward settings are part of a run's identity. Keep them unchanged
-when resuming an exact checkpoint. If you deliberately change the PPO setup,
-reward weights, sensors, or actor architecture, start a new output directory so
-the experiment is recorded as a separate run.
-
-References: [Stable-Baselines3 policy network guidance](https://stable-baselines3.readthedocs.io/en/master/guide/custom_policy.html),
-[Stable-Baselines3 PPO parameters](https://stable-baselines3.readthedocs.io/en/v1.0/modules/ppo.html),
-[a LiDAR neural-controller verification case study](https://arxiv.org/abs/1910.11309).
-
-The training UI defaults to CPU and also offers **GPU · CUDA**. GPU selection
-places the policy, PPO update tensors, and optimizer on CUDA; the simulator and
-rollout collection remain CPU-side. The trainer checks CUDA availability in the
-selected Python environment and reports the missing PyTorch/CUDA/driver/device
-component instead of silently falling back to CPU. CPU and GPU checkpoints have
-different runtime identities, so resume a run on its original processor.
-
-A race lasts up to 240 seconds. The house drivers lap Monaco in
-about two minutes, Bahrain in two and a half and Spa in about three, so braking for corners matters more than holding the throttle.
-
-The car can slide. Its tyres share their grip between turning, driving and
-braking, so full throttle in a slow corner swings the tail out;
-steer into the slide and ease off to catch it. Downforce adds grip with speed,
-and grass both cuts grip and drags the car down. All circuits have hills: gravity
-slows the car on climbs and lengthens braking on descents. The `car` section of
-`config/simulation.json` holds these settings. To feel them yourself, use the
-test drive in [section 12.5](#125-drive-the-car-yourself).
-
-The quickest way to a model that finishes laps is to imitate the scripted driver:
-
-```bash
-.venv/bin/python tools/train_scripted_imitation.py --output-dir artifacts/runs/imitation
-.venv/bin/python tools/export_onnx.py --reference \
-  --source artifacts/runs/imitation --output artifacts/onnx/imitation
-```
-
-The scripted driver drives the first round; after that the model drives and
-learns what the scripted driver would have done, including after mistakes.
-`--margin` sets how much of the car's grip the scripted driver uses: higher is faster.
+While it trains, each run lets the driver try every map in the background and keeps
+its best lap of each: `best_laps/<map>.json`, with a summary in `best_laps.json`. The
+fastest finished lap wins, and until one finishes, the drive that got furthest. The laps
+are for watching; they do not select or replace the trained policy.
 
 Teacher demonstrations used by the optional scripted/imitation helpers are
 local diagnostic data and are not event submissions. Participant environment
 transitions collected through `tools/train_participant.py` or the `synapse`
 SDK are what a run's step count measures.
 
-## 5. Use the dashboard instead of typing commands
+## 5. Use the Workshop instead of typing commands
 
-The dashboard is optional. It is a local form around the same launcher; it is
-not a second simulator or a second model.
-
-Start it from the repository root:
+The Workshop is a page around the same launcher, not a second trainer or simulator:
 
 ```bash
 .venv/bin/python tools/participant_ui.py --port 8766
 ```
 
-Open this address in a browser on the same computer:
+Open <http://127.0.0.1:8766/> on the same computer and keep the terminal open. It runs
+local code, so it only answers this computer; do not expose it to the internet.
 
-```text
-http://127.0.0.1:8766/
-```
+- **Garage:** all your drivers, with their best lap of each map. **Race** hands a driver
+  to the game (exporting it to ONNX first if needed), **Train more** continues its
+  training, and **Copy** starts a new driver from its design.
+- **Design:** drag the distance sensors around the car, pick a character and adjust what
+  the driver wants. **Advanced** holds everything else: training steps, teacher rounds,
+  cars at once, seed, your own network and learning settings, exact sensor angles and
+  reward weights. For a quick trial, ask for `256` steps with `2` cars.
+- **Training:** the cars on each map, a chart of how the driver improves, and its best laps
+  in 3D. **Stop and save** keeps the progress, and training can go on later. **Advanced**
+  has the log, the training report and a test of the driver and its exported network on
+  every map.
 
-Keep the terminal open while the dashboard is running. It launches local code
-and is intentionally bound to loopback; do not expose it to the internet.
-
-### 5.1 Fill in the training form
-
-In the training panel:
-
-1. **Reference training script:** leave
-   `tools/run_reference_baseline.py` selected. It is fixed so the ten UI
-   weights are used by every PPO rollout.
-2. **Actor model:** optionally enter `participant_code/model.py` to change the
-   network architecture without changing PPO or reward handling.
-3. **Training maps:** leave `tracks/train`; this always means Bahrain, Monaco
-   and Spa together. The training launcher rejects a directory without all of them.
-4. **Output directory:** type a new folder such as
-   `artifacts/runs/dashboard-first`.
-5. **Total steps:** enter `256` for the first smoke run.
-6. **Parallel environments:** enter `1` or `2` while learning the workflow.
-7. **Rollout length:** enter `32` for a small test.
-8. **Seed:** enter `17`. Use a different seed only for a deliberately new
-   experiment.
-9. **Reward function:** tune the ten weights; the reference baseline applies
-    them directly to each training transition.
-10. **Ray sensors:** leave the default nine angles in place until the baseline
-    works.
-11. Press **Start / resume participant training** once.
-
-Before launching, the dashboard writes `run_config.json`, `reward_config.json`,
-and `run_identity.json` beside the run. The reward file records the selected
-signal weights. Checkpoint weight gives a one-time bonus for each of 16 zones
-reached per episode; its starter weight is one. During training, the status
-panel plots the latest rollout position for each parallel environment. This is why dashboard-created runs are convenient for
-later replay and packaging.
-
-While training, use the **Latest driven position** map to follow each parallel
-environment. Select a lane to inspect its car on its map; the forward
-marker, lap-distance, speed, and time-in-episode readout update after each PPO
-rollout. To watch a complete deterministic rollout from an evaluated policy,
-use **Training run · best captured replay** in the replay panel. This works
-with custom architectures and does not require packaging a participant
-artifact. The best replay is saved at the run folder's `best_replay.json` path;
-the adjacent `best_replay_summary.json` records the captured update and result.
-The map holds the lane's last driven position if an episode ends at the rollout
-boundary,
-so it does not jump to a randomized spawn before the trainer can inspect the
-crash or final lap position. Going off the road onto runoff does not itself
-respawn the car; it can recover. Barrier contact, lap completion, driving too
-far backward, getting stuck, or reaching the episode step limit ends that
-episode and starts another when collection continues.
+Each driver lives in `artifacts/runs/<name>`: its design, `run_config.json`,
+`reward_config.json`, checkpoints and best laps. Going onto the runoff does not end an
+episode. Touching a barrier, finishing a lap, driving too far backward, getting stuck or
+reaching the step limit does.
 
 ## 6. Sensors and actions: what the model sees and does
 
@@ -521,7 +440,7 @@ means braking. Do not swap the two outputs. Do not return NaN or infinity.
 
 ### 6.1 Optional ray changes
 
-The UI allows 1–16 unique ray angles from `-90` through `90` degrees. The
+The Workshop allows 1–16 unique ray angles from `-90` through `90` degrees. The
 angle list must include `0`, the forward center ray. For example:
 
 ```text
@@ -543,11 +462,11 @@ instead of silently feeding the model the wrong numbers.
 ## 7. Reward design and parameter tuning
 
 SYNAPSE publishes raw transition signals, and the reference baseline converts
-the ten dashboard weights into the PPO reward on every training transition.
+the ten reward weights into the PPO reward on every training transition.
 The checkpoint signal fires once the first time an episode reaches each of 16
 equal-distance zones. Its default reward is +1 per newly reached zone, adding a
 progress milestone bonus on top of the dense percentage-of-lap progress signal.
-The dashboard reports average zones reached during each training update,
+Training reports average zones reached during each training update,
 alongside lap completion and return.
 This keeps reward tuning visible, reproducible, and shared by the default and
 custom-architecture paths. Participant training does not provide a second
@@ -679,22 +598,10 @@ to interpret.
 The renderer is a viewer. It consumes a validated replay produced by Python;
 it never runs the environment itself.
 
-### 8.1 Dashboard replay
+### 8.1 In the Workshop
 
-After a dashboard training run:
-
-1. Keep **Output directory** set to the exact run directory.
-2. Wait for the first background evaluation to finish. Until then the button
-   reports that no replay is saved yet.
-3. Click **Play best replay**.
-4. Watch the drive in the **Best saved drive** panel, or use **Open in a new
-   tab** to view it in the browser.
-
-The replay is the best deterministic evaluation captured during training, saved
-as `best_replay.json` in the run folder. The adjacent `best_replay_summary.json`
-records the captured update and result. It is for inspection only: it does not
-select or replace the trained policy, and ONNX packaging is not required to
-watch it.
+Open a driver and press **Watch** next to a map to see its best lap there in 3D. No ONNX
+export is needed.
 
 ### 8.2 Command-line replay for a reference run
 
@@ -880,22 +787,8 @@ the ONNX model for fresh actions on every tick.
 
 ![Annotated package flow: saved run to ONNX package to Python live heat](docs/assets/package-live.svg)
 
-The dashboard can perform the same operation:
-
-1. Open **Build ONNX submission**.
-2. Select the trained run or model source.
-3. Select the matching saved config. Imported ONNX sources require this when
-   they do not contain `run_config.json`.
-4. Enter a new package output directory.
-5. Enter a simple submission ID such as `team-a`.
-6. Click **Build ONNX submission package**.
-7. Confirm that the result shows a `submission/` directory and a
-   `package_manifest.json`.
-
-The dashboard does not choose a map for the submission or place it into a race
-slot. In **04 · Local live heat / inference test**, enter the local test track,
-config, and the package's `submission/` directory. An organizer live runner
-will provide competition-time maps separately.
+The Workshop does the same when you press **Race** on a driver, and keeps the package in
+`artifacts/onnx-packages/`. An organizer's live runner provides competition maps separately.
 
 ## 12. Run two models against each other
 
@@ -968,22 +861,7 @@ browser receives `hello`, ordered state packets, and an `end` packet. It cannot
 send actions back to Python. Slow browser rendering can drop intermediate
 display packets without changing the race.
 
-### 12.3 Dashboard live heat
-
-The dashboard's **Grid control / live heat** panel has the same controls:
-
-1. Put the two `submission/` directories into the two racer slots.
-2. Give each slot a participant ID.
-3. Select the same track and matching config for the heat.
-4. Choose the action budget and tick limit.
-5. Keep `strict_scored` for a meaningful timing check.
-6. Click **Start live heat**.
-7. Read latency, deadline misses, inference failures, and final status.
-
-The terminal panel also reports shared live-process RSS, process count, and
-thread count. It intentionally labels these as shared resources.
-
-### 12.4 Race other people online
+### 12.3 Race other people online
 
 The arena is a small game server. Players open a web page, join a room with an
 invite link and race each other as ghosts, up to four at a time. Each browser simulates
@@ -1019,7 +897,7 @@ Both pages run `renderer/physics.js`, a copy of `racing_event/physics.py`. After
 intended change to the Python physics, run `tools/record_physics_trace.py` and
 update the copy until `node --test tests/physics.test.cjs` passes.
 
-To let your model drive, build its package in the Workshop and press **Race this model**. You
+To let your model drive, press **Race** on it in the Workshop. You
 can also select its exported `manifest.json`, `model.onnx` and `training_contract.json`
 together under **Your car**, in the solo race's pause panel or in an online room. It runs in
 your browser, and only you see what it senses; press C to film it. A model may use any
@@ -1056,7 +934,7 @@ limit when you understand the checkpoint rules:
 
 For the reference-only best-selection and warm-start controls, read
 [`docs/participant_guide.md`](docs/participant_guide.md). A selected `best/`
-artifact is not automatically the dashboard's latest artifact; check which
+artifact is not automatically the one the Workshop races; check which
 directory you export.
 
 ## 14. Final checks before calling a model ready
@@ -1116,8 +994,8 @@ single-map folder is only for replay or evaluation after training, for example
 
 ### “saved run_config.json is required”
 
-The dashboard needs the exact saved sensor/config file to replay a run. Train
-through the dashboard, or create a run directory first and pass that exact file
+Replaying a run needs its exact saved sensor/config file. Train
+in the Workshop, or create a run directory first and pass that exact file
 as `--config`:
 
 ```bash
@@ -1170,7 +1048,7 @@ SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
 
 ### A port is already in use
 
-Use another unused port for the dashboard, renderer, or live runner. Passing
+Use another unused port for the Workshop, renderer, or live runner. Passing
 `--port 0` to the live runner asks the operating system to choose a free live
 WebSocket port; copy the printed address into the renderer URL.
 
@@ -1199,7 +1077,7 @@ run it in the model-only isolated worker.
 ## 18. Useful reference documents
 
 - [`docs/participant_guide.md`](docs/participant_guide.md) — exact reference
-  resume, warm-start, selection, replay, and dashboard details.
+  resume, warm-start, selection, replay, and evaluation details.
 - [`docs/state_schema.md`](docs/state_schema.md) — observation/action fields,
   bounds, artifacts, and normalization.
 - [`docs/submission_runtime.md`](docs/submission_runtime.md) — ONNX graph

@@ -218,8 +218,8 @@ class ReferenceCheckpointTests(unittest.TestCase):
             output = Path(temporary) / "run"
             runner.run(arguments(output))
             before = (output / checkpoint.POINTER).read_bytes()
-            for overrides in ({"seed": 18}, {"update_epochs": 1}, {"n_envs": 1}):
-                with self.subTest(overrides=overrides), self.assertRaisesRegex(ValueError, "identity"):
+            for overrides, named in (({"seed": 18}, "seed"), ({"update_epochs": 1}, "ppo > update_epochs"), ({"n_envs": 1}, "n_envs")):
+                with self.subTest(overrides=overrides), self.assertRaisesRegex(ValueError, f"identity.*: {named}"):
                     runner.run(arguments(output, **overrides))
             self.assertEqual((output / checkpoint.POINTER).read_bytes(), before)
 
@@ -228,7 +228,7 @@ class ReferenceCheckpointTests(unittest.TestCase):
             root = Path(temporary)
             hparams = root / "hparams.json"
             # Restates the effective defaults, so the PPO block is unchanged.
-            hparams.write_text(json.dumps({"gamma": 0.99}), encoding="utf-8")
+            hparams.write_text(json.dumps({"gamma": runner.PPOHyperparameters.gamma}), encoding="utf-8")
             for first_with, second_with in ((False, True), (True, False)):
                 with self.subTest(first_with=first_with, second_with=second_with):
                     output = root / f"run-{first_with}-{second_with}"

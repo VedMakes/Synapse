@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SYNAPSE lap</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="arena.css">
+</head>
+<body>
+  <canvas id="view" aria-hidden="true"></canvas>
+
+  <header id="title">
+    <h1 id="driver-name"></h1>
+    <p id="facts" role="status">Loading the lap</p>
+  </header>
+
+  <main id="menu">
+    <nav><a id="back" class="button primary">Back</a></nav>
+    <p id="track-facts"></p>
+  </main>
+
+  <p id="credit">Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a></p>
+
+  <script type="importmap">{"imports": {"three": "./vendor/three.module.min.js"}}</script>
+  <script type="module" src="lap.js"></script>
+</body>
+</html>

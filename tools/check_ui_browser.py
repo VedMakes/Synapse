@@ -1,92 +1,93 @@
-"""Optional Chromium smoke: real dashboard training, replay, and responsive screenshots.
+"""Optional Chromium check of the Workshop: design a driver, train it for a moment, and watch its lap.
 
 Install requirements-ui-qa.lock and Playwright Chromium first. The offline
-default test command does not need a browser. Outputs stay under artifacts/.
+default test command does not need a browser. Pictures stay under artifacts/.
 """
 
 from __future__ import annotations
 
-import json
-from pathlib import Path
+import shutil
 import sys
-import tempfile
+from pathlib import Path
 from threading import Thread
+from uuid import uuid4
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tools import participant_ui as ui
 
+WIDTHS = {"phone": 390, "tablet": 800, "desktop": 1440}
+SHORT_TRAINING = {"steps": 64, "teacher_rounds": 0, "n_envs": 2, "rollout_length": 8}
+
 
 def check() -> None:
     try:
-        from playwright.sync_api import sync_playwright
+        from playwright.sync_api import expect, sync_playwright
     except ImportError as exc:
         raise SystemExit("Install requirements-ui-qa.lock for this optional browser check") from exc
     output = ui.ROOT / "artifacts" / "ui-polish"
     output.mkdir(parents=True, exist_ok=True)
     server = ui.ThreadingHTTPServer(("127.0.0.1", 0), ui.Handler)
-    thread = Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    errors: list[str] = []
+    Thread(target=server.serve_forever, daemon=True).start()
+    name = f"browser-check-{uuid4().hex[:8]}"
+    problems: list[str] = []
+
+    def photograph(screen: str) -> None:
+        for size, width in WIDTHS.items():
+            page.set_viewport_size({"width": width, "height": 1000})
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"{screen} is too wide on a {size}"
+            page.screenshot(path=str(output / f"{screen}-{size}.png"), full_page=True)
+
     try:
-        with tempfile.TemporaryDirectory(prefix="browser-run-", dir=output) as directory, sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            page = browser.new_page(viewport={"width": 1440, "height": 1000}, reduced_motion="reduce")
-            page.on("pageerror", lambda error: errors.append(str(error)))
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True, args=["--use-angle=swiftshader", "--enable-unsafe-swiftshader"])
+            page = browser.new_page(reduced_motion="reduce")
+            page.on("pageerror", lambda error: problems.append(str(error)))
+            page.on("console", lambda message: problems.append(message.text) if message.type == "error" else None)
             page.goto(f"http://127.0.0.1:{server.server_port}/")
-            page.locator("#output-dir").fill(str(Path(directory).relative_to(ui.ROOT)))
-            for field, value in (("steps", "8"), ("n-envs", "1"),
-                                 ("rollout-length", "8"), ("ray-count", "3"), ("ray-angles", "-90,0,90")):
-                page.locator(f"#{field}").fill(value)
-            page.locator("#reward-speed").fill("0.25")
-            page.locator("#ray-angles").fill("0,0,90")
-            assert page.locator("#start").is_disabled()
-            assert "unique" in page.locator("#run-error").inner_text()
-            page.locator("#ray-angles").fill("-90,0,90")
-            assert page.locator("#ray-lines line").count() == 3
-            # SVG object-bounding-box filters clip horizontal/vertical lines
-            # (one bounding-box dimension is zero). These rays must stay visible.
-            assert page.locator("#ray-lines line").evaluate_all(
-                "lines => lines.every(line => getComputedStyle(line).filter === 'none')"
-            )
-            arc_bounds = page.locator(".range-arc").evaluate("arc => {const b = arc.getBBox(); return {y:b.y, height:b.height}}")
-            assert round(arc_bounds["y"]) == 76 and round(arc_bounds["height"]) == 194
-            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-            page.screenshot(path=str(output / "dashboard-desktop.png"), full_page=True)
-            page.locator("#ray-diagram").screenshot(path=str(output / "rays-desktop.png"))
+            page.get_by_role("link", name="New driver").click()
+
+            sensors = page.locator("#sensors .sensor")
+            expect(sensors.first).to_be_visible()
+            count = sensors.count()
+            page.locator("#add-sensor").click()
+            expect(sensors).to_have_count(count + 1)
+            expect(page.locator("#start")).to_be_enabled()
+            before = page.locator("#angles").input_value()
+            sensors.last.press("ArrowLeft")
+            assert page.locator("#angles").input_value() != before, "a sensor must turn with the arrow keys"
+            page.locator("#remove-sensor").click()
+            expect(sensors).to_have_count(count)
+            page.get_by_role("button", name="Careful").click()
+            expect(page.get_by_role("button", name="Careful")).to_have_attribute("aria-pressed", "true")
+            page.locator("#name").fill(name)
+            page.get_by_text("Advanced", exact=True).first.click()
+            for field, value in SHORT_TRAINING.items():
+                page.locator(f"#{field}").fill(str(value))
+            photograph("design")
+
             page.locator("#start").click()
-            page.wait_for_function("document.querySelector('#state-chip').textContent === 'completed'", timeout=90_000)
-            assert not page.locator("#trainer").is_disabled()
-            assert page.locator("#metric-update").inner_text() == "1"
-            assert page.locator("#run-error").inner_text() == ""
-            state = json.loads((Path(directory) / "training_state.json").read_text())
-            assert state["budget_used"] == 8 and state["ray_angles_deg"] == [-90.0, 0.0, 90.0]
-            page.wait_for_function("!document.querySelector('#watch').disabled", timeout=30_000)
-            page.locator("#watch").click()
-            page.locator("#replay-panel").wait_for(state="visible", timeout=30_000)
-            assert page.locator("#watch-error").inner_text() == ""
-            replay = page.locator("#replay-viewer").element_handle().content_frame()
-            replay.wait_for_function("!document.querySelector('#next-tick').disabled")
-            replay.locator("#next-tick").click()
-            page.locator("#replay-panel").screenshot(path=str(output / "browser-replay.png"))
-            for width in (390, 800):
-                page.set_viewport_size({"width": width, "height": 900})
-                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"overflow at {width}px"
-                page.screenshot(path=str(output / f"dashboard-{width}.png"), full_page=True)
-                if width == 390:
-                    page.locator("#ray-count").scroll_into_view_if_needed()
-                    page.screenshot(path=str(output / "rays-mobile.png"))
+            expect(page.locator("#driver-status")).to_contain_text("Trained for", timeout=90_000)
+            page.get_by_role("button", name="Speed", exact=True).click()  # No lap ends in a training this short.
+            expect(page.locator("#chart .line")).to_be_visible()
+            photograph("driver")
+            page.get_by_role("link", name="Workshop").click()
+            expect(page.get_by_role("link", name=name)).to_be_visible()
+            photograph("garage")
+
+            page.get_by_role("link", name=name).click()
+            page.get_by_role("link", name="Watch its best lap").first.click()
+            expect(page.locator("#track-facts")).to_contain_text("km/h", timeout=60_000)
+            page.screenshot(path=str(output / "lap.png"))
             browser.close()
-        assert not errors, errors
-        print("Chromium dashboard smoke passed: custom rays/weights, 8 transitions, replay, 390/800/1440px; no JS errors")
-        print("Screenshots: artifacts/ui-polish/")
     finally:
-        ui.PROCESS.stop()
-        ui.RENDER_PROCESS.stop()
+        ui._stop_and_wait(ui.PROCESS)
         server.shutdown()
         server.server_close()
-        thread.join(timeout=5)
+        shutil.rmtree(ui.RUNS / name, ignore_errors=True)
+    assert not problems, problems
+    print(f"The Workshop works; pictures are in {output}")
 
 
 if __name__ == "__main__":

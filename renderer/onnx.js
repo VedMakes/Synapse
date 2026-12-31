@@ -134,6 +134,7 @@ const OPERATORS = {
   Min: least,
   Max: most,
   Relu: each((x) => Math.max(0, x)),
+  Elu: ({ alpha = 1 }, table) => each((x) => (x < 0 ? alpha * Math.expm1(x) : x))({}, table),
   Tanh: each(Math.tanh),
   Sigmoid: each((x) => 1 / (1 + Math.exp(-x))),
   Identity: each((x) => x),

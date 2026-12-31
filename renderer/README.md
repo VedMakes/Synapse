@@ -151,26 +151,10 @@ received poses for presentation, and shows `STALE` if packets stop arriving.
 Replay controls are disabled in live mode. The live stream is not a replay and
 does not send actions back to Python.
 
-### Participant dashboard flow
+### Workshop pages
 
-For a participant-style run, start the dashboard in a second terminal:
-
-```bash
-.venv/bin/python tools/participant_ui.py --port 8766
-```
-
-Open **http://127.0.0.1:8766/** and use **03 · Grid control / live heat** to
-choose two ONNX artifact directories, one track/config, a new output directory,
-and the live policy. The dashboard starts and stops the Python race process,
-shows per-entrant latency/deadline/failure telemetry, and displays shared
-process-tree RSS/peak RSS/PID/thread telemetry. It also keeps the bounded
-`LIVE_TELEMETRY` child output in the terminal panel. The live runner defaults
-to WebSocket port `8767`; the dashboard starts its race on a free port unless
-you enter one, and the renderer HTTP server remains on `8765`.
-
-The dashboard's default `strict_scored` profile marks late or failed inference
-as `dnf_inference`. `trusted_live` is a local demonstration profile that may
-hold the previous action for one interval; it is not a scored event rule.
+`workshop.html`, `lap.html` and their scripts are served by `tools/participant_ui.py`
+(<http://127.0.0.1:8766/>), which designs and trains drivers and hands them to the game.
 
 ---
 

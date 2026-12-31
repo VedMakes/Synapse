@@ -28,7 +28,8 @@ MAX_PARAMETERS = 1_000_000
 MAX_TENSOR_ELEMENTS = 1_000_000
 MAX_TOTAL_ELEMENTS = 4_000_000
 FILES = {"manifest.json", "training_contract.json", "model.onnx"}
-OPERATORS = {"Gemm", "MatMul", "Add", "Sub", "Mul", "Div", "Min", "Max", "Relu", "Tanh", "Sigmoid", "Clip", "Identity", "Cast"}
+ATTRIBUTES = {"Gemm": {"alpha", "beta", "transA", "transB"}, "Elu": {"alpha"}, "Cast": {"to"}}
+OPERATORS = {"Gemm", "MatMul", "Add", "Sub", "Mul", "Div", "Min", "Max", "Relu", "Elu", "Tanh", "Sigmoid", "Clip", "Identity", "Cast"}
 
 
 def _shape(value: Any, *, activation: bool = True) -> tuple[int, ...]:
@@ -84,14 +85,13 @@ def validate_model(raw: bytes, observation_size: int) -> Any:
         if node.domain or node.op_type not in OPERATORS or len(node.output) != 1:
             raise ValueError(f"unsupported ONNX operator/domain: {node.domain}:{node.op_type}")
         attributes = {a.name: a for a in node.attribute}
-        allowed = {"alpha", "beta", "transA", "transB"} if node.op_type == "Gemm" else {"to"} if node.op_type == "Cast" else set()
-        if len(attributes) != len(node.attribute) or set(attributes) - allowed:
+        if len(attributes) != len(node.attribute) or set(attributes) - ATTRIBUTES.get(node.op_type, set()):
             raise ValueError("unsupported ONNX operator attributes/subgraphs")
         for attr in node.attribute:
             if attr.type not in (onnx.AttributeProto.FLOAT, onnx.AttributeProto.INT):
                 raise ValueError("ONNX subgraphs/tensor/string attributes are forbidden")
             if attr.name in ("alpha", "beta") and (attr.type != onnx.AttributeProto.FLOAT or not math.isfinite(attr.f)):
-                raise ValueError("ONNX Gemm coefficients must be finite floats")
+                raise ValueError("ONNX coefficients must be finite floats")
             if attr.name in ("transA", "transB") and (attr.type != onnx.AttributeProto.INT or attr.i not in (0, 1)):
                 raise ValueError("invalid ONNX transpose attribute")
             if attr.name == "to" and (attr.type != onnx.AttributeProto.INT or attr.i not in (1, 11)):

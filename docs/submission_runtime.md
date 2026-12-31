@@ -7,7 +7,7 @@ named `actions` with shape `[1, 2]`. Opset 17 and IR version 10 are required;
 the final node is `Tanh`.
 
 The whitelist is intentionally small: `Gemm`, `MatMul`, `Add`, `Sub`, `Mul`,
-`Div`, `Min`, `Max`, `Relu`, `Tanh`, `Sigmoid`, `Clip`, `Identity`, and `Cast`.
+`Div`, `Min`, `Max`, `Relu`, `Elu`, `Tanh`, `Sigmoid`, `Clip`, `Identity`, and `Cast`.
 Models are bounded to 128 nodes, one million parameters, static rank-two tensors,
 and bounded tensor allocations. Convolution, recurrence, attention, arbitrary
 custom operators, normalization modules, and dynamic shapes are not in the

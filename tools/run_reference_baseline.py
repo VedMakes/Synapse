@@ -1,6 +1,6 @@
 """Canonical local reference PPO lifecycle for every participant actor.
 
-Exact CPU process resume uses reference_checkpoint.json, never the dashboard
+Exact CPU process resume uses reference_checkpoint.json, never the Workshop
 mirrors. Legacy prototype artifacts can only be explicit non-exact warm starts
 in a new output directory. Fine-tuning preserves source preprocessing, uses a
 fresh optimizer, and selects on public development tracks (not event scoring).
@@ -42,7 +42,7 @@ from racing_event.reward import RewardConfig
 from racing_event.rollout import MAX_BATCH_STEPS, PPOHyperparameters, RolloutCollector
 from racing_event.track import TrackGeometry
 from racing_event.vector_env import VectorizedRacingEnv
-from racing_event.training_replay import BestTrainingReplay
+from racing_event.training_replay import BestLaps
 from tools import train_scripted_imitation as imitation
 
 
@@ -79,7 +79,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu", help="PPO training processor")
     parser.add_argument("--n-envs", type=int, default=256)
     parser.add_argument("--workers", type=int, default=0, help="simulation processes; 0 chooses from the car and processor counts")
-    parser.add_argument("--rollout-length", type=int, default=32)
+    parser.add_argument("--rollout-length", type=int, default=PPOHyperparameters.rollout_length)
     parser.add_argument("--seed", type=int, default=17)
     parser.add_argument("--warm-start", type=Path, help="imitation/reference artifact directory; new optimizer, NOT exact source resume")
     parser.add_argument("--teacher-rounds", type=int, default=0, help="let a new run first copy the scripted teacher for this many rounds")
@@ -88,8 +88,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--hparams", type=Path, help="JSON object overriding PPO hyperparameters")
     parser.add_argument("--fine-tune", action="store_true", help="bounded optional reference fine-tuning with public-track best selection")
     parser.add_argument("--max-updates", type=int, help="updates per invocation; fine-tuning default 4, maximum 32")
-    parser.add_argument("--learning-rate", type=float, default=3.0e-4)
-    parser.add_argument("--update-epochs", type=int, default=6)
+    parser.add_argument("--learning-rate", type=float, default=PPOHyperparameters.learning_rate)
+    parser.add_argument("--update-epochs", type=int, default=PPOHyperparameters.update_epochs)
     parser.add_argument("--eval-every", type=int, default=None, help="optional fine-tuning evaluation cadence; 0 chooses automatically")
     parser.add_argument("--eval-max-steps", type=int, default=None, help="per-public-track validation cap for optional fine-tuning")
     parser.add_argument("--eval-track-dir", type=Path, default=DEFAULT_TRACK_DIR, help="public development tracks only (no private evaluator)")
@@ -135,6 +135,16 @@ def _normalized_identity(identity: dict[str, Any]) -> dict[str, Any]:
     if legacy is not None and legacy != normalized.get("ppo"):
         normalized["hparams"] = legacy
     return normalized
+
+
+def _differences(saved: Any, current: Any, name: str = "") -> list[str]:
+    """Name every setting that differs between two nested identities."""
+    if isinstance(saved, dict) and isinstance(current, dict):
+        return [
+            difference for key in sorted(saved.keys() | current.keys())
+            for difference in _differences(saved.get(key), current.get(key), f"{name} > {key}" if name else key)
+        ]
+    return [] if saved == current else [name]
 
 
 def load_warm_start(source: Path, env: VectorizedRacingEnv) -> tuple[Any, Any, dict[str, Any]]:
@@ -219,12 +229,12 @@ def _write_report(output: Path, state: dict[str, Any]) -> None:
         f"- Training steps: {state['budget_used']} / {state['budget_steps']}\n"
         f"- Resume: {state['resume_note']}\n"
         f"- Authoritative checkpoint: `{checkpoint.POINTER}`\n"
-        "- Root policy files: latest committed dashboard mirrors, not necessarily best.\n"
+        "- Root policy files: latest committed mirrors for the Workshop, not necessarily best.\n"
     )
     if state["fine_tune"]:
         text += f"- Selection: {SELECTION_RULE}\n- Best artifact: `best/`; report: `selection_report.json`\n"
     if state.get("updates", 0):
-        text += "- Best deterministic training replay: `best_replay.json`\n"
+        text += "- Best lap of each track: `best_laps/`; summary: `best_laps.json`\n"
     checkpoint.atomic_bytes(output / "training_report.md", text.encode())
 
 
@@ -331,10 +341,9 @@ def _run_locked(args: argparse.Namespace, output: Path, stop: threading.Event) -
     if max_updates <= 0 or (fine_tune and (max_updates > 32 or args.steps > 65_536)):
         raise ValueError("fine-tuning requires 1..32 updates and at most 65536 transitions per invocation")
     hparams = _load_hparams(getattr(args, "hparams", None))
-    hparams.setdefault("rollout_length", args.rollout_length)
-    hparams.setdefault("learning_rate", getattr(args, "learning_rate", 3.0e-4))
-    hparams.setdefault("update_epochs", getattr(args, "update_epochs", 6))
-    hparams.setdefault("minibatch_size", 1024)
+    for name in ("rollout_length", "learning_rate", "update_epochs"):
+        if hasattr(args, name):
+            hparams.setdefault(name, getattr(args, name))
     hp = PPOHyperparameters(**hparams)
     if hp.update_epochs > 16 or hp.learning_rate > 0.01:
         raise ValueError("reference updates require at most 16 epochs and learning-rate <= 0.01")
@@ -444,8 +453,9 @@ def _run_locked(args: argparse.Namespace, output: Path, stop: threading.Event) -
     if model_identity is not None:
         identity["model"] = model_identity
     if current is not None:
-        if _normalized_identity(identity) != _normalized_identity(saved_identity):
-            raise ValueError("saved reference checkpoint identity does not match this invocation (config, tracks, seed, PPO, preprocessing, selection or runtime)")
+        changed = _differences(_normalized_identity(saved_identity), _normalized_identity(identity))
+        if changed:
+            raise ValueError(f"saved reference checkpoint identity does not match this invocation; changed since it was saved: {', '.join(changed)}")
         directory, manifest = current
         if model_path is None:
             policy, metadata = FixedMLPActorCritic.load_artifact(directory / "policy.pt", directory / "policy.json", expected_observation_size=env.observation_size)
@@ -496,7 +506,7 @@ def _run_locked(args: argparse.Namespace, output: Path, stop: threading.Event) -
             "track_ids": [track.track_id for track in tracks], "track_hashes": [track.content_hash for track in tracks],
             "config_hash": contract.config_hash, "reward_sha256": contract.reward_sha256,
             "reward_config_hash": reward.content_hash, "ray_angles_deg": list(config.sensors.ray_angles_deg),
-            "observation_size": env.observation_size, "hidden_sizes": [64, 64],
+            "observation_size": env.observation_size, "hidden_sizes": list(policy.hidden_sizes),
             "n_envs": args.n_envs, "rollout_length": args.rollout_length, "seed": args.seed,
             "fine_tune": fine_tune, "preprocessing": identity["preprocessing"],
             "resume_note": "continues exactly from the last saved update",
@@ -538,7 +548,7 @@ def _run_locked(args: argparse.Namespace, output: Path, stop: threading.Event) -
     print(f"training processor: {device}" + (f" ({torch.cuda.get_device_name(device)})" if device.type == "cuda" else ""), flush=True)
     target = min(args.steps, state["budget_remaining"])
     invocation_updates = 0
-    replay_worker = BestTrainingReplay(output, tracks[0], config)
+    best_laps = BestLaps(output, tracks, config)
     saved_at = time.monotonic()
     try:
         while target > 0 and invocation_updates < max_updates and not stop.is_set():
@@ -564,7 +574,7 @@ def _run_locked(args: argparse.Namespace, output: Path, stop: threading.Event) -
                 save(evaluate=evaluate)
                 # A lap costs as much as many training steps, so record one per save.
                 if not stop.is_set():
-                    replay_worker.submit(policy, normalizer, state["updates"], wait=finished)
+                    best_laps.submit(policy, normalizer, state["updates"], wait=finished)
                 saved_at = time.monotonic()
             row = metrics[-1]
             def display(name: str) -> str:
@@ -580,15 +590,14 @@ def _run_locked(args: argparse.Namespace, output: Path, stop: threading.Event) -
                 "kind": "training_progress",
                 "training_position": _training_position_payload(rollout.training_position or [], state["updates"]),
                 "public_validation": _public_validation_payload(selection, config.dt),
-                "best_replay": str(output / "best_replay.json"),
             },
                 sort_keys=True, separators=(",", ":"), allow_nan=False,
             ), flush=True)
     finally:
         if not stop.is_set():
-            replay_worker.close()
+            best_laps.close()
         env.close()
-    print(f"best training replay: {output / 'best_replay.json'}", flush=True)
+    print(f"best laps: {output / 'best_laps'}", flush=True)
     _write_report(output, state)
     return state
 

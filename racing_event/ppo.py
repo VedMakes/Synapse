@@ -573,8 +573,8 @@ class PPOTrainer:
     def update(self, batch: RolloutBatch, *, critic_only: bool = False) -> PPOUpdateMetrics:
         """Run one rollout update and return JSON-safe PPO diagnostics.
 
-        ``critic_only`` teaches the critic to predict the rewards and leaves an actor
-        that shares no layers with it alone.
+        ``critic_only`` teaches the critic to predict the rewards without changing how the
+        actor drives, so layers they share stay as they are.
         """
 
         started = time.perf_counter()
@@ -639,6 +639,12 @@ class PPOTrainer:
         advantage_tensor = torch.as_tensor(active_advantages, dtype=torch.float32, device=device)
         return_tensor = torch.as_tensor(active_returns, dtype=torch.float32, device=device)
 
+        actor_parameters = []
+        if critic_only:
+            self.optimizer.zero_grad(set_to_none=True)
+            self.policy(observation_tensor[:1])[0].sum().backward()
+            actor_parameters = [parameter for parameter in self.policy.parameters() if parameter.grad is not None]
+
         optimizer_steps = 0
         minibatch_size = min(self.hyperparameters.minibatch_size, transitions)
         for _ in range(self.hyperparameters.update_epochs):
@@ -668,6 +674,8 @@ class PPOTrainer:
 
                 self.optimizer.zero_grad(set_to_none=True)
                 loss.backward()
+                for parameter in actor_parameters:
+                    parameter.grad = None
                 if not critic_only:
                     self._adapt_learning_rate(float((ratio - 1.0 - log_ratio).detach().mean()))
                 gradient_norm = torch.nn.utils.clip_grad_norm_(self.policy.parameters(), self.hyperparameters.max_grad_norm)

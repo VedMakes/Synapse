@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SYNAPSE Workshop</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="arena.css">
+  <link rel="stylesheet" href="workshop.css">
+</head>
+<body>
+  <header>
+    <h1><a href="#garage">SYNAPSE <span>Workshop</span></a></h1>
+    <a id="on-track" class="button" hidden></a>
+  </header>
+
+  <main>
+    <div id="garage" hidden>
+      <h2>Your garage</h2>
+      <p class="help">Build a driver, let it practise, then race it.</p>
+      <div id="cards"></div>
+    </div>
+
+    <form id="design" hidden>
+      <div class="heading">
+        <label>Driver's name <input id="name" required maxlength="40" pattern="[A-Za-z0-9][A-Za-z0-9_\-]*" title="Letters, digits, - and _" autocomplete="off" spellcheck="false"></label>
+        <button id="start" class="primary">Start training</button>
+      </div>
+      <div class="columns">
+        <section>
+          <h2>What it sees</h2>
+          <p class="help">Each line measures the distance to the edge of the road. Drag a dot to turn it, or use the arrow keys.</p>
+          <div id="sensors"></div>
+          <div class="row">
+            <button type="button" id="add-sensor">Add a sensor</button>
+            <button type="button" id="remove-sensor">Remove the chosen one</button>
+          </div>
+          <p id="sensor-text" class="help" role="status"></p>
+        </section>
+        <section>
+          <h2>What it wants</h2>
+          <p class="help">Pick a character, then make it your own.</p>
+          <div id="styles" class="row"></div>
+          <div id="wishes"></div>
+        </section>
+      </div>
+      <details>
+        <summary>Advanced</summary>
+        <div class="fields">
+          <label>Training steps <input id="steps" type="number" value="2000000" min="1" step="1" required></label>
+          <label>Rounds with the teacher <input id="teacher_rounds" type="number" value="5" min="0" step="1" required></label>
+          <label>Cars at once <input id="n_envs" type="number" value="256" min="1" step="1" required></label>
+          <label>Steps per car and update <input id="rollout_length" type="number" value="128" min="1" step="1" required></label>
+          <label>Random seed <input id="seed" type="number" value="17" min="1" step="1" required></label>
+          <label>Train on <select id="processor"><option value="cpu">Processor</option><option value="gpu">Graphics card (CUDA)</option></select></label>
+          <label>Your own network <input id="model" value="participant_code/model.py" placeholder="built-in two-layer network" spellcheck="false"></label>
+          <label>Learning settings <input id="hparams" placeholder="built-in settings" spellcheck="false"></label>
+          <label>Simulation settings <input id="config" required value="config/simulation.json" spellcheck="false"></label>
+          <label>Sensor angles, left is positive <input id="angles" spellcheck="false"></label>
+        </div>
+        <h3>Exact reward weights</h3>
+        <div id="weights" class="fields"></div>
+        <div class="row">
+          <button type="button" id="check-model">Check my network</button>
+          <button type="button" id="setup">Set up Python</button>
+        </div>
+        <pre id="design-output" hidden></pre>
+      </details>
+    </form>
+
+    <div id="driver" hidden>
+      <div class="heading">
+        <div>
+          <h2 id="driver-name"></h2>
+          <p id="driver-status" role="status"></p>
+        </div>
+        <div class="row">
+          <button type="button" id="stop">Stop and save</button>
+          <span id="driver-actions" class="row"></span>
+        </div>
+      </div>
+      <progress id="training-bar" max="1" aria-label="Training done"></progress>
+      <div id="tracks"></div>
+      <section>
+        <div class="heading">
+          <h2>How it is improving</h2>
+          <div id="measures" class="row"></div>
+        </div>
+        <div id="chart"></div>
+      </section>
+      <details>
+        <summary>Advanced</summary>
+        <div class="row">
+          <button type="button" id="evaluate">Test every track and the exported network</button>
+          <a id="report" class="button" target="_blank">Training report</a>
+        </div>
+        <pre id="evaluation" hidden></pre>
+        <p id="resources" class="help"></p>
+        <pre id="log" tabindex="0" aria-label="Training log"></pre>
+      </details>
+    </div>
+  </main>
+
+  <p id="notice" role="alert" hidden></p>
+
+  <script type="module" src="workshop.js"></script>
+</body>
+</html>

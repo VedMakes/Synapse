@@ -10,13 +10,10 @@ Every message is a JSON object with a ``type``.
 from __future__ import annotations
 
 import asyncio
-import base64
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-import hashlib
 import json
 import math
-import mimetypes
 from pathlib import Path
 import secrets
 from typing import Any
@@ -26,6 +23,7 @@ from .config import SimulationConfig
 from .observation import TrainingContract
 from .race import MAX_ENTRANTS
 from .trajectory import engine_code_hash
+from .webpages import content_security_policy, content_type, read_page_file
 
 
 ARENA_PATH = "/arena/v1"
@@ -300,12 +298,6 @@ class Arena:
             player.peer.send(state)
 
 
-CONTENT_SECURITY_POLICY = (
-    "default-src 'self'; script-src 'self' 'sha256-{importmap}'; style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'"
-)
-
-
 def static_responder(root: Path, index: str, documents: Mapping[str, Callable[[dict[str, list[str]]], bytes]]):
     """Serve the game pages from ``root``, and ``documents`` by name, on the same port.
 
@@ -315,11 +307,7 @@ def static_responder(root: Path, index: str, documents: Mapping[str, Callable[[d
     from websockets.datastructures import Headers
     from websockets.http11 import Response
 
-    root = root.resolve()
-    page = (root / index).read_text(encoding="utf-8")
-    importmap = page.split('<script type="importmap">', 1)[1].split("</script>", 1)[0]
-    digest = base64.b64encode(hashlib.sha256(importmap.encode("utf-8")).digest()).decode("ascii")
-    policy = CONTENT_SECURITY_POLICY.format(importmap=digest)
+    policy = content_security_policy(root / index)
 
     def respond(_connection: Any, request: Any) -> Response | None:
         url = urlsplit(request.path)
@@ -327,20 +315,19 @@ def static_responder(root: Path, index: str, documents: Mapping[str, Callable[[d
         if path == ARENA_PATH:
             return None
         name = path.lstrip("/") or index
-        file = (root / name).resolve()
-        kind = mimetypes.guess_type(name)[0] or "text/plain"
+        kind = content_type(name)
         status, reason = 200, "OK"
         try:
             if name in documents:
                 body = documents[name](parse_qs(url.query))
-            elif file.is_relative_to(root) and file.is_file():
-                body = file.read_bytes()
             else:
-                status, reason, kind, body = 404, "Not Found", "text/plain", b"Not found\n"
+                body = read_page_file(root, name)
+            if body is None:
+                status, reason, kind, body = 404, "Not Found", content_type(""), b"Not found\n"
         except ValueError as exc:
-            status, reason, kind, body = 400, "Bad Request", "text/plain", f"{exc}\n".encode("utf-8")
+            status, reason, kind, body = 400, "Bad Request", content_type(""), f"{exc}\n".encode("utf-8")
         return Response(status, reason, Headers({
-            "Content-Type": kind + ("; charset=utf-8" if kind.startswith("text/") else ""),
+            "Content-Type": kind,
             "Content-Length": str(len(body)),
             "Content-Security-Policy": policy,
             "X-Content-Type-Options": "nosniff",

@@ -15,7 +15,7 @@ Decisions for the remaining security questions, recorded 23 December 2026. Compa
 - **Python is authoritative.** Environment, physics and evaluation live in the trusted Python process; the submission is only ever a policy.
 - **The organizer evaluator treats the submitted model as untrusted.** Validated ONNX runs in a model-only Docker worker: `--network=none`, `--read-only`, `--cap-drop=ALL`, `no-new-privileges`, uid `65534:65534`, bounded memory/pids/tmpfs and one read-only artifact mount (`racing_event/isolated_policy.py:31-44`). This is containment, not a claim that Docker is a perfect boundary; dedicated, patched organizer hardware is still required.
 - **Participant Python runs locally by design.** `model.py`, the trainer and reward callbacks execute in the participant's own process on their own machine. The organizer evaluator never imports them; it accepts only a validated ONNX artifact.
-- **The dashboard and live server bind loopback only;** the arena server does so by default (Decision E). `participant_ui.py` rejects any `--host` other than `127.0.0.1`/`localhost` (`tools/participant_ui.py:2052-2062`), checks the Host header against a loopback allowlist (`:1814-1815`), and `LiveStatePublisher` rejects non-loopback hosts (`racing_event/live_protocol.py:119-123`).
+- **The Workshop and live server bind loopback only;** the arena server does so by default (Decision E). `participant_ui.py` rejects any `--host` other than `127.0.0.1`/`localhost` (`tools/participant_ui.py:1089-1090`), checks the Host header against a loopback allowlist (`:902-910`), and `LiveStatePublisher` rejects non-loopback hosts (`racing_event/live_protocol.py:119-123`).
 
 ## Decision A: live WebSocket Origin and authentication
 
@@ -45,7 +45,7 @@ Decisions for the remaining security questions, recorded 23 December 2026. Compa
 
 ## Decision C: `_read_bounded_file` FIFO TOCTOU
 
-**Context.** `_validate_paths` stats an artifact file for its size (`racing_event/model_artifact.py:255`), then `_read_bounded_file` opens it by path and reads a bounded number of bytes (`:216-224`). If the path is swapped for a FIFO between the stat and the open, the read blocks indefinitely. The same class is already fixed elsewhere with `O_NONBLOCK` + `fstat` + `O_NOFOLLOW` (`tools/participant_ui.py:1880-1890`, `racing_event/isolated_policy.py:57-62`).
+**Context.** `_validate_paths` stats an artifact file for its size (`racing_event/model_artifact.py:255`), then `_read_bounded_file` opens it by path and reads a bounded number of bytes (`:216-224`). If the path is swapped for a FIFO between the stat and the open, the read blocks indefinitely. The same class is already fixed elsewhere with `O_NONBLOCK` + `fstat` + `O_NOFOLLOW` (`tools/participant_ui.py:979-983`, `racing_event/isolated_policy.py:57-62`).
 
 **Options.** (1) Accept. (2) Fix now. (3) Fix next time the file is touched.
 
