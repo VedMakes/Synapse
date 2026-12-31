@@ -2,18 +2,25 @@
 
 import * as THREE from 'three';
 
-/** Merge boxes into one shape. Each is `{ size, at, color }`, with `at` its centre. */
+/**
+ * Merge boxes into one shape. Each is `{ size, at, color }`, with `at` its centre. Optional are `place`, a matrix
+ * that takes the box to where it stands, and `moves`, three numbers for the material's `userData.motion`.
+ */
 export function mergeBoxes(boxes) {
-  const values = { position: [], normal: [], color: [] };
-  for (const { size, at, color } of boxes) {
+  const values = { position: [], normal: [], color: [], moves: [] };
+  for (const { size, at, color, place, moves } of boxes) {
     const box = new THREE.BoxGeometry(...size).translate(...at).toNonIndexed();
+    if (place) box.applyMatrix4(place);
     values.position.push(...box.attributes.position.array);
     values.normal.push(...box.attributes.normal.array);
     const { r, g, b } = new THREE.Color(color);
-    for (let i = 0; i < box.attributes.position.count; i++) values.color.push(r, g, b);
+    for (let i = 0; i < box.attributes.position.count; i++) {
+      values.color.push(r, g, b);
+      if (moves) values.moves.push(...moves);
+    }
   }
   const geometry = new THREE.BufferGeometry();
-  for (const [name, array] of Object.entries(values)) geometry.setAttribute(name, new THREE.Float32BufferAttribute(array, 3));
+  for (const [name, array] of Object.entries(values)) if (array.length) geometry.setAttribute(name, new THREE.Float32BufferAttribute(array, 3));
   return geometry;
 }
 

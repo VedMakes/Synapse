@@ -17,16 +17,16 @@ const STAND_FOOTING_M = 4; // Reaches into the ground, so that no side floats on
 const CROWD = [0xf4c7a1, 0xe10600, 0xfacc15, 0x2563eb, 0xf8fafc, 0xec4899, 0x22c55e];
 
 const SKIN = [0xf4c7a1, 0xc68642, 0x8d5524, 0xffdbac];
+const EMPTY_SHARE = 0.35;
 const FLAG_SHARE = 0.12;
-// Everyone hops to their own beat, in spells. A fan's body, head and flag share a position, and so a beat.
-const HOP = `
-  float beat = fract( sin( dot( instanceMatrix[ 3 ].xz, vec2( 12.99, 78.23 ) ) ) * 437.58 );
+// Like table football players, fans share a rod: every other seat of a row. Each rod hops to its own beat, in spells.
+// `moves` holds that beat, and for a flag how far along the cloth is and how much it sways.
+const CHEER = `
+  float beat = moves.x;
   float thrill = 0.25 + 0.75 * smoothstep( -0.3, 0.6, sin( clock * 0.5 + beat * 40.0 ) );
-  transformed.y += 0.45 * thrill * abs( sin( clock * ( 3.5 + 2.0 * beat ) + beat * 6.28 ) );`;
-const WAVE = `
-  float raised = max( 0.0, position.y );
-  transformed.x += 0.3 * raised * sin( clock * 3.0 + beat * 6.28 );
-  transformed.z += 0.2 * position.x * sin( clock * 9.0 - position.x * 4.0 + beat * 6.28 );`;
+  transformed.y += 0.45 * thrill * abs( sin( clock * ( 3.5 + 2.0 * beat ) + beat * 6.28 ) );
+  transformed.y += 0.15 * moves.y * sin( clock * 9.0 - moves.y * 4.0 + beat * 6.28 );
+  transformed.xz += 0.25 * moves.z * vec2( sin( clock * 3.0 + beat * 6.28 ), cos( clock * 3.0 + beat * 6.28 ) );`;
 
 const BANNER_SPACING_M = 600;
 const BANNER_CLEARANCE_M = 7;
@@ -66,6 +66,30 @@ export function placeBeside(track, index, gap, radius, land, sides = WALLS) {
 /** The wall on the outside of a bend. Nothing there hides the road ahead. */
 const outerWall = (track, index) => (track.curvature[index] > 0 ? 'barrier_right' : 'barrier_left');
 
+/** Return the boxes of the fans in one bay. */
+function fansIn(place, random) {
+  const pick = (colors) => colors[Math.floor(random() * colors.length)];
+  const boxes = [];
+  place.updateMatrix();
+  for (let row = 0; row < ROWS; row++) {
+    const beats = [random(), random()];
+    for (let seat = 0; seat < SEATS; seat++) {
+      if (random() < EMPTY_SHARE) continue;
+      const beat = beats[seat % 2];
+      const [x, y, z] = [-6.4 + seat * 0.85, 1.85 + row * 0.9, -3.7 + row * 1.6];
+      const tall = 0.85 + 0.3 * random();
+      const add = (size, at, color, moves = [beat, 0, 0]) => boxes.push({ size, at: [x + at[0], y + at[1], z + at[2]], color, moves, place: place.matrix });
+      add([0.5, 0.75 * tall, 0.4], [0, 0.375 * tall, 0], pick(CROWD));
+      add([0.32, 0.32, 0.32], [0, 0.93 * tall, 0], pick(SKIN));
+      if (random() >= FLAG_SHARE) continue;
+      const color = pick(CROWD);
+      add([0.05, 1.5, 0.05], [0.3, 1.45, -0.25], 0x94a3b8, [beat, 0, 1]);
+      for (const strip of [0, 1, 2]) add([0.35, 0.65, 0.03], [0.5 + 0.35 * strip, 1.88, -0.25], strip === 1 ? 0xffffff : color, [beat, 0.5 + 0.35 * strip, 1]);
+    }
+  }
+  return boxes;
+}
+
 /** Build stands along the start straight and outside the sharpest corners, with a crowd in them. */
 export function buildGrandstands(track, land) {
   const rows = [
@@ -74,19 +98,19 @@ export function buildGrandstands(track, land) {
       { from: track.s[i] - 2 * BAY_M, bays: 5, sides: [outerWall(track, i)] }
     )),
   ];
-  const places = [];
+  const stands = [];
   const middles = []; // Of each row, where its crowd is heard from.
   for (const { from, bays, sides } of rows) {
     const row = [];
     for (let bay = 0; bay < bays; bay++) {
       const place = placeBeside(track, indexAt(track, from + bay * BAY_M), 3, BAY_RADIUS_M, land, sides);
-      const clear = place && places.every(({ position }) => position.distanceTo(place.position) > BAY_M - 1.5);
-      if (!clear) continue;
-      places.push(place);
-      row.push(place.position);
+      const clear = place && [...stands.flat(), ...row].every(({ position }) => position.distanceTo(place.position) > BAY_M - 1.5);
+      if (clear) row.push(place);
     }
-    const middle = (axis) => row.reduce((sum, position) => sum + position[axis], 0) / row.length;
-    if (row.length) middles.push({ x: middle('x'), y: -middle('z') });
+    const middle = (axis) => row.reduce((sum, { position }) => sum + position[axis], 0) / row.length;
+    if (!row.length) continue;
+    stands.push(row);
+    middles.push({ x: middle('x'), y: -middle('z') });
   }
 
   const boxes = Array.from({ length: ROWS }, (_, row) => {
@@ -99,40 +123,19 @@ export function buildGrandstands(track, land) {
   }).flat();
   boxes.push({ size: [14, 9.5 + STAND_FOOTING_M, 0.4], at: [0, (9.5 - STAND_FOOTING_M) / 2, 4.2], color: 0x334155 });
   boxes.push({ size: [14.4, 0.4, 9.5], at: [0, 9.6, 0], color: 0xe2e8f0 });
-  const at = ({ position, rotation }) => ({ position: position.toArray(), turn: rotation.y });
-  const group = new THREE.Group();
-  group.add(copies(mergeBoxes(boxes), painted(), places.map(at)));
-
+  const bay = mergeBoxes(boxes);
+  const concrete = painted();
+  const cheering = painted([0.5, 0.45, 0.8]);
+  cheering.userData.motion = CHEER;
   const random = randomFrom(7);
-  const pick = (colors) => new THREE.Color(colors[Math.floor(random() * colors.length)]);
-  const [bodies, heads, flags] = [[], [], []];
-  const seat = new THREE.Vector3();
-  for (const place of places) {
-    place.updateMatrix();
-    for (let i = 0; i < ROWS * SEATS; i++) {
-      const row = Math.floor(i / SEATS);
-      if (random() < 0.35) continue;
-      seat.set(-6.4 + (i % SEATS) * 0.85, 1.85 + row * 0.9, -3.7 + row * 1.6).applyMatrix4(place.matrix);
-      const fan = { position: seat.toArray(), turn: place.rotation.y, scale: [1, 0.85 + 0.3 * random(), 1] };
-      bodies.push({ ...fan, tint: pick(CROWD) });
-      heads.push({ ...fan, tint: pick(SKIN) });
-      if (random() < FLAG_SHARE) flags.push({ ...fan, tint: pick(CROWD) });
-    }
+  const group = new THREE.Group();
+  // Each stand is drawn on its own, so that those out of sight cost nothing.
+  for (const row of stands) {
+    const crowd = new THREE.Mesh(mergeBoxes(row.flatMap((place) => fansIn(place, random))), cheering);
+    crowd.receiveShadow = true;
+    group.add(copies(bay, concrete, row.map(({ position, rotation }) => ({ position: position.toArray(), turn: rotation.y }))), crowd);
   }
-  const pole = { size: [0.05, 1.5, 0.05], at: [0.3, 1.45, -0.25], color: 0x94a3b8 };
-  const cloth = [0, 1, 2].map((strip) => ({ size: [0.35, 0.65, 0.03], at: [0.5 + 0.35 * strip, 1.88, -0.25], color: strip === 1 ? 0xffffff : 0xb8b8b8 }));
-  for (const [shape, placements, motion] of [
-    [[{ size: [0.5, 0.75, 0.4], at: [0, 0.375, 0], color: 0xffffff }], bodies, HOP],
-    [[{ size: [0.32, 0.32, 0.32], at: [0, 0.93, 0], color: 0xffffff }], heads, HOP],
-    [[pole, ...cloth], flags, HOP + WAVE],
-  ]) {
-    const material = painted([0.5, 0.45, 0.8]);
-    material.userData.motion = motion;
-    const people = copies(mergeBoxes(shape), material, placements);
-    people.castShadow = false;
-    group.add(people);
-  }
-  return { group, places, middles };
+  return { group, places: stands.flat(), middles };
 }
 
 /** Paint words side by side on coloured panels. */

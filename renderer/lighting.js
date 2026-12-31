@@ -18,7 +18,7 @@ export const clock = { value: 0 };
 /**
  * Light an object's surfaces. A material may name its colour in the dark as `userData.night`;
  * where a floodlight reaches, the surface shows its daytime colour again. Whatever it emits, it emits at night.
- * `userData.motion` is GLSL that moves the vertex `transformed`, given `clock` and, for copies, `instanceMatrix`.
+ * `userData.motion` is GLSL that moves the vertex `transformed`, given `clock` and the `moves` of its box.
  */
 export function lightSurfaces(object) {
   object.traverse((node) => {
@@ -30,7 +30,7 @@ export function lightSurfaces(object) {
         Object.assign(shader.uniforms, cloudShadow.uniforms, floodlight.uniforms, {
           clock, nightfall, nightColor: { value: material.userData.night ?? material.color },
         });
-        shader.vertexShader = `varying vec3 surfacePoint;\nuniform float clock;\n${shader.vertexShader}`.replace('#include <project_vertex>', `
+        shader.vertexShader = `varying vec3 surfacePoint;\nuniform float clock;\n${motion && 'attribute vec3 moves;'}\n${shader.vertexShader}`.replace('#include <project_vertex>', `
           ${motion}
           #include <project_vertex>
           vec4 placed = vec4( transformed, 1.0 );
