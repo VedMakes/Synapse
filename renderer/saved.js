@@ -27,10 +27,10 @@ export function saveRace(track, lap) {
   return true;
 }
 
-const TEACH_KEY = 'synapse-teach';
+const TEACH_KEY = 'synapse-offer-laps';
 
-/** Whether the player wants to teach models with their laps. */
-export const wantsToTeach = () => localStorage.getItem(TEACH_KEY) === 'yes';
+/** Whether to ask after each lap if it should teach models: yes, until the player turns it off. */
+export const wantsToTeach = () => localStorage.getItem(TEACH_KEY) !== 'no';
 export const setWantsToTeach = (value) => localStorage.setItem(TEACH_KEY, value ? 'yes' : 'no');
 
 /** Fill a track list, select the track used last, and report every later choice. */

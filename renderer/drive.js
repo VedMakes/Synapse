@@ -87,16 +87,15 @@ function restart() {
   showLaps();
 }
 
-/** After a lap, ask whether to keep it to teach models with, or say why it cannot. */
+/** After a lap, ask whether to keep it to teach models with, or say why it cannot. This stays until the next lap ends. */
 function offerLesson(seconds) {
-  if (recorder.crashed) notify('That lap hit a wall. Only laps without a crash can teach.', NOTICE_S);
-  else if (tuned) notify('Only laps in the standard car can teach. Reset it under “Tune the car”.', NOTICE_S);
-  else {
-    offered = recorder;
-    $('lesson').hidden = false;
-    $('lesson-choices').hidden = false;
-    $('lesson-text').textContent = `${lapTime(seconds)} without a crash. Save this lap to teach a model?`;
-  }
+  let text = 'without a crash. Save this lap to teach a model?';
+  if (recorder.crashed) text = 'with a crash, so this lap cannot teach a model.';
+  else if (tuned) text = 'in a tuned car. Only the standard car can teach: reset it under “Tune the car”.';
+  offered = recorder.crashed || tuned ? null : recorder;
+  $('lesson').hidden = false;
+  $('lesson-choices').hidden = offered === null;
+  $('lesson-text').textContent = `${lapTime(seconds)} ${text}`;
 }
 
 async function keepLesson() {
@@ -119,6 +118,7 @@ function dropLesson() {
 function setTeach(value) {
   $('teach').checked = value;
   setWantsToTeach(value);
+  if (!value) dropLesson();
 }
 
 /** Load one of the player's trained drivers from the game server. */
@@ -212,7 +212,7 @@ $('copy').addEventListener('click', async () => {
 });
 
 setUpTrackPicker($('track'), game.tracks, openTrack);
-setTeach(wantsToTeach());
+$('teach').checked = wantsToTeach();
 showTuning();
 openTrack();
 listOpponents();

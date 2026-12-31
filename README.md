@@ -348,8 +348,8 @@ none establishes the best architecture for SYNAPSE.
 driver would do, which takes about a minute, and then PPO improves on that. Choose
 `0` rounds with the teacher in the Workshop, or pass `--teacher-rounds 0`, to skip the teacher.
 
-**You can be the teacher.** Tick **Record for training** in practice and drive a lap in the
-standard car without hitting a wall. The game then asks whether to save it. Choose saved laps under
+**You can be the teacher.** In practice, with **Record for training** ticked as it is at first, drive a
+lap in the standard car without hitting a wall. The game then asks whether to save it. Choose saved laps under
 **Who teaches it** when you design a driver, one for each track; the scripted driver teaches
 the other tracks. On the command line, pass `--teacher-laps` with files from
 `artifacts/driven-laps`. Laps can only be saved on the computer that runs the game, and
