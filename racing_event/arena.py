@@ -302,10 +302,14 @@ class Arena:
             player.peer.send(state)
 
 
-def static_responder(root: Path, index: str, documents: Mapping[str, Callable[[dict[str, list[str]]], bytes]]):
-    """Serve the game pages from ``root``, and ``documents`` by name, on the same port.
+Documents = Mapping[str, Callable[[dict[str, list[str]]], bytes]]
 
-    A document is made from the request's query; a ValueError means the query was wrong.
+
+def static_responder(root: Path, index: str, documents: Documents, private: Documents):
+    """Serve the game pages from ``root``, and documents by name, on the same port.
+
+    A document is made from the request's query; a ValueError means the query was
+    wrong. Only this computer gets the ``private`` ones.
     """
 
     from websockets.datastructures import Headers
@@ -313,7 +317,7 @@ def static_responder(root: Path, index: str, documents: Mapping[str, Callable[[d
 
     policy = content_security_policy(root / index)
 
-    def respond(_connection: Any, request: Any) -> Response | None:
+    async def respond(connection: Any, request: Any) -> Response | None:
         url = urlsplit(request.path)
         path = unquote(url.path)
         if path in (ARENA_PATH, LAPS_PATH):
@@ -322,8 +326,10 @@ def static_responder(root: Path, index: str, documents: Mapping[str, Callable[[d
         kind = content_type(name)
         status, reason = 200, "OK"
         try:
-            if name in documents:
-                body = documents[name](parse_qs(url.query))
+            if name in private and not _on_this_computer(connection, request):
+                status, reason, kind, body = 403, "Forbidden", content_type(""), b"Only for the computer that runs the game\n"
+            elif make := documents.get(name) or private.get(name):
+                body = await asyncio.to_thread(make, parse_qs(url.query))  # Races go on meanwhile.
             else:
                 body = read_page_file(root, name)
             if body is None:
@@ -341,26 +347,28 @@ def static_responder(root: Path, index: str, documents: Mapping[str, Callable[[d
     return respond
 
 
-def _from_this_computer(peer: Any) -> bool:
-    """Tell whether one of our own pages, opened on this computer, is calling.
+def _on_this_computer(connection: Any, request: Any) -> bool:
+    """Tell whether a request was made on this computer.
 
-    A public tunnel also connects from this computer, but keeps the public name
-    in Host; Origin keeps other websites in the player's browser out.
+    A public tunnel also connects from this computer, but keeps the public name in Host.
     """
 
-    host = peer.request.headers.get("Host", "")
-    return (
-        ip_address(peer.remote_address[0]).is_loopback
-        and urlsplit(f"//{host}").hostname in ("localhost", "127.0.0.1", "::1")
-        and peer.request.headers.get("Origin") == f"http://{host}"
-    )
+    host = urlsplit(f"//{request.headers.get('Host', '')}").hostname
+    return ip_address(connection.remote_address[0]).is_loopback and host in ("localhost", "127.0.0.1", "::1")
+
+
+def _from_our_page(peer: Any) -> bool:
+    """Tell whether one of our own pages, opened on this computer, is calling; Origin keeps other websites out."""
+
+    headers = peer.request.headers
+    return _on_this_computer(peer, peer.request) and headers.get("Origin") == f"http://{headers.get('Host')}"
 
 
 async def _receive_lap(peer: Any, save: Callable[[bytes], Any]) -> None:
     """Keep a lap that arrives as text in parts, ended by an empty one, and answer how it went."""
 
     try:
-        if not _from_this_computer(peer):
+        if not _from_our_page(peer):
             raise ValueError("laps can only be saved on the computer that runs the game")
         recording = bytearray()
         while part := await asyncio.wait_for(peer.recv(decode=False), LAP_WAIT_S):
@@ -375,7 +383,8 @@ async def _receive_lap(peer: Any, save: Callable[[bytes], Any]) -> None:
 
 
 async def serve_arena(
-    arena: Arena, *, web_root: Path, index: str, host: str, port: int, save_lap: Callable[[bytes], Any], ready: Any = None
+    arena: Arena, *, web_root: Path, index: str, host: str, port: int, save_lap: Callable[[bytes], Any],
+    private: Documents = {}, ready: Any = None,
 ) -> None:
     from websockets.asyncio.server import serve
 
@@ -396,7 +405,7 @@ async def serve_arena(
         connect,
         host,
         port,
-        process_request=static_responder(web_root, index, {"game.json": lambda _query: game, "rules.json": rules}),
+        process_request=static_responder(web_root, index, {"game.json": lambda _query: game, "rules.json": rules}, private),
         max_size=MAX_MESSAGE_BYTES,
         max_queue=4,
         server_header="synapse-arena",

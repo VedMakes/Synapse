@@ -1,14 +1,13 @@
 /* SYNAPSE Arena: the lobby, and online races where every browser simulates its own car. */
 
 import { Contest } from './contest.js';
-import { Lap, LiveLap } from './laps.js';
+import { FRAME_FIELDS, Lap, LiveLap } from './laps.js';
 import { openModel, setUpModelPicker } from './model.js';
 import { $, element, notify } from './page.js';
 import { isNight, lapTime } from './playback.js';
 import { Player } from './player.js';
 import { Road } from './road.js';
 
-const FRAME_FIELDS = ['x', 'y', 'heading', 'speed', 'steer']; // As the server passes them on.
 const NOTICE_S = 6;
 
 const game = await (await fetch('game.json')).json();
@@ -155,6 +154,7 @@ async function beginDrive({ run_id: runId, track, starts_in_s: countdown, entran
   rivals.push(...house.map((lap) => ({ name: lap.name, lap: new Lap(road, recorded, lap) })));
   drive.contest = new Contest(player, format, rivals);
   drive.contest.restart(countdown);
+  drive.contest.hideResults();
   render();
 }
 

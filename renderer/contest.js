@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { LIVERIES, buildCar, fadeCar, inLane, overlapFade, poseCar } from './car.js';
 import { Gearbox } from './engine.js';
 import { StartLights, Tower, numberRows, towerRow } from './hud.js';
-import { Lap } from './laps.js';
+import { Lap, frameOf } from './laps.js';
 import { $ } from './page.js';
 import { lapTime } from './playback.js';
 import { disposeScene } from './scene.js';
@@ -35,7 +35,8 @@ export class Contest {
       row.classList.toggle('unranked', shadow);
       return { name, lap, shadow, livery, row, model: buildCar(livery, shadow ? 1 : i + 2) };
     });
-    this.group = new THREE.Group().add(...this.rivals.map(({ model }) => model));
+    this.group = new THREE.Group();
+    for (const { model } of this.rivals) this.group.add(model);
     player.stage.scene.add(this.group);
   }
 
@@ -51,6 +52,10 @@ export class Contest {
     this.tower = new Tower($('standing-list'), [this.row, ...this.rivals.map(({ row }) => row)], LEVEL_S);
     lights.hide();
     player.restart();
+  }
+
+  /** Show the running order instead of the results. */
+  hideResults() {
     $('standings').hidden = false;
     $('panel').hidden = true;
   }
@@ -67,8 +72,7 @@ export class Contest {
 
   /** Note the player's state at a tick, and return it as a frame. */
   record(state) {
-    const values = { ...state, steer: state.steering_angle };
-    const frame = this.format.fields.map((name) => Number(values[name].toFixed(3)));
+    const frame = frameOf(state, this.format.fields);
     this.mine.push(frame);
     return frame;
   }

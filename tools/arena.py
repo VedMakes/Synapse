@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections.abc import Callable
 from functools import partial
 import json
 from pathlib import Path
@@ -16,12 +17,28 @@ from racing_event.arena import Arena, serve_arena
 from racing_event.config import SimulationConfig
 from racing_event.driven_laps import save_lap
 from racing_event.track import TrackGeometry
+from tools.drivers import EXPORTS, RUNS, SUBMISSION_FILES, export_driver, racing_drivers
 
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "config" / "simulation.json"
 TRACKS = ROOT / "tracks" / "train"
 LAPS = ROOT / "artifacts" / "driven-laps"
+
+
+def driver_documents(runs: Path, exports: Path) -> dict[str, Callable[[dict[str, list[str]]], bytes]]:
+    """Return the pages' ``drivers.json``, and the files of each driver as ``driver/<file>?name=<driver>``."""
+
+    def read(file: str, query: dict[str, list[str]]) -> bytes:
+        directory = racing_drivers(runs).get(query.get("name", [""])[0])
+        if directory is None:
+            raise ValueError("there is no such driver")
+        return (export_driver(directory, exports) / file).read_bytes()
+
+    return {
+        "drivers.json": lambda _query: json.dumps(list(racing_drivers(runs))).encode("utf-8"),
+        **{f"driver/{file}": partial(read, file) for file in SUBMISSION_FILES},
+    }
 
 
 def serve(args: argparse.Namespace) -> None:
@@ -36,6 +53,7 @@ def serve(args: argparse.Namespace) -> None:
             save_lap, directory=LAPS, config=SimulationConfig.from_file(args.config),
             tracks=[TrackGeometry.from_file(path) for path in tracks],
         ),
+        private=driver_documents(RUNS, EXPORTS),
         ready=lambda port: print(f"Arena open at http://localhost:{port}", flush=True),
     ))
 

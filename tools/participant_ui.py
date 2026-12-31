@@ -34,7 +34,7 @@ from racing_event.observation import TrainingContract
 from racing_event.reward import RewardConfig
 from racing_event.track import TrackGeometry
 from racing_event.webpages import content_security_policy, content_type, read_page_file
-from tools.package_live_submission import package_onnx_submission
+from tools.drivers import EXPORTS, RUNS, SUBMISSION_FILES, driver_directories, export_driver, run_file, run_json
 from tools.train_participant import (
     REFERENCE_TRAINER,
     canonical_reference_trainer,
@@ -44,13 +44,10 @@ from tools.train_participant import (
 
 ROOT = Path(__file__).resolve().parents[1]
 RENDERER = ROOT / "renderer"
-RUNS = ROOT / "artifacts" / "runs"
 LAPS = ROOT / "artifacts" / "driven-laps"  # Where the game saves the player's laps.
-EXPORTS = ROOT / "artifacts" / "onnx-packages"
 DRIVER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
 # A stopped trainer finishes its current update and saves before it exits.
 STOP_TIMEOUT_S = 30.0
-SUBMISSION_FILES = ("manifest.json", "model.onnx", "training_contract.json")
 UPDATE_PATTERN = re.compile(
     r"update\s+(?P<update>\d+):\s+steps\s+(?P<used>\d+)/(?P<budget>\d+)\s+"
     r"return=(?P<return>\S+)\s+lap=(?P<lap>\S+)\s+speed=(?P<speed>\S+)\s+m/s\s+"
@@ -855,35 +852,17 @@ def _run_directory(value: object) -> Path:
     return directory
 
 
-def _run_file(directory: Path, name: str) -> Path | None:
-    """Return a saved file of a run. The trainer links them to its latest save, which must be in the run too."""
-    file = (directory / name).resolve()
-    return file if file.is_relative_to(directory.resolve()) and file.is_file() else None
-
-
-def _run_json(directory: Path, name: str) -> dict[str, object]:
-    file = _run_file(directory, name)
-    try:
-        value = None if file is None else json.loads(file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        value = None
-    return value if isinstance(value, dict) else {}
-
-
 def participant_runs() -> list[dict[str, object]]:
     """Return the drivers, the newest first."""
-    if not RUNS.is_dir():
-        return []
-    directories = [entry for entry in RUNS.iterdir() if entry.is_dir() and not entry.is_symlink()]
     rows = []
-    for directory in sorted(directories, key=lambda entry: entry.stat().st_mtime, reverse=True):
-        state = _run_json(directory, "training_state.json")
-        design = _run_json(directory, "design.json")
+    for directory in driver_directories(RUNS):
+        state = run_json(directory, "training_state.json")
+        design = run_json(directory, "design.json")
         rows.append({
             "name": directory.name, "path": str(directory.relative_to(ROOT)),
             "design": design or None,
             "steps": state.get("budget_used", 0), "budget_steps": design.get("steps", state.get("budget_steps", 0)),
-            "laps": _run_json(directory, "best_laps.json").get("tracks", {}),
+            "laps": run_json(directory, "best_laps.json").get("tracks", {}),
         })
     return rows
 
@@ -891,7 +870,7 @@ def participant_runs() -> list[dict[str, object]]:
 def training_progress(directory: Path) -> list[dict[str, object]]:
     """Return how a driver did in every training update: the saved ones, then those of the running training."""
     rows: dict[int, dict[str, object]] = {}
-    file = _run_file(directory, "training_metrics.jsonl")
+    file = run_file(directory, "training_metrics.jsonl")
     for line in [] if file is None else file.read_text(encoding="utf-8").splitlines():
         saved = json.loads(line)
         rows[saved["budget_used"]] = {
@@ -907,23 +886,12 @@ def further_training(directory: Path, steps: object) -> dict[str, object]:
     """Return the form that trains a saved driver for at least ``steps`` more, and at least to its planned end."""
     if isinstance(steps, bool) or not isinstance(steps, int) or steps < 0:
         raise ValueError("steps must be a non-negative integer")
-    design = _run_json(directory, "design.json")
+    design = run_json(directory, "design.json")
     if not design:
         raise ValueError("this driver was made with an older Workshop, which did not keep its design; make a new one")
-    used = _run_json(directory, "training_state.json").get("budget_used", 0)
+    used = run_json(directory, "training_state.json").get("budget_used", 0)
     total = max(int(design["steps"]), int(used) + steps)
     return {**design, "output_dir": str(directory.relative_to(ROOT)), "steps": total}
-
-
-def export_driver(directory: Path) -> Path:
-    """Return the directory with the driver's files for the game. Unchanged drivers are exported only once."""
-    policy = _run_file(directory, "policy.pt")
-    if policy is None:
-        raise ValueError("this driver has not learned anything yet; train it first")
-    package = EXPORTS / f"{directory.name}-{_sha256_file(policy)[:12]}"
-    if not package.is_dir():
-        package_onnx_submission(directory, package, participant_id=directory.name)
-    return package / "submission"
 
 
 def evaluate_run_both(directory: Path) -> dict[str, object]:
@@ -988,7 +956,7 @@ class Handler(BaseHTTPRequestHandler):
                 track = query.get("track")
                 if track not in [item["id"] for item in public_maps()]:
                     raise ValueError("unknown track")
-                lap = _run_file(_run_directory(query.get("output_dir")), f"best_laps/{track}.json")
+                lap = run_file(_run_directory(query.get("output_dir")), f"best_laps/{track}.json")
                 if lap is None:
                     raise ValueError("this driver has no saved lap of this track yet")
                 body = lap.read_bytes()
@@ -1088,7 +1056,7 @@ class Handler(BaseHTTPRequestHandler):
                 if DRIVER_NAME.fullmatch(name) is None:
                     raise ValueError("a driver's name has 1 to 40 letters, digits, - or _")
                 directory = _workspace_path(form["output_dir"], label="output_dir")
-                if any(_run_file(directory, name) for name in ("design.json", "policy.pt")):
+                if any(run_file(directory, name) for name in ("design.json", "policy.pt")):
                     raise ValueError("you already have a driver with this name")
                 check_teacher_laps(form)
                 if form.get("model"):
@@ -1097,7 +1065,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/extend":
                 result = PROCESS.start(further_training(_run_directory(form.get("output_dir")), form.get("steps", 0)))
             elif path == "/api/submission":
-                submission = export_driver(_run_directory(form.get("output_dir")))
+                submission = export_driver(_run_directory(form.get("output_dir")), EXPORTS)
                 result = {"submission_dir": str(submission.relative_to(ROOT)), "files": SUBMISSION_FILES}
             elif path == "/api/check-model":
                 result = check_participant_model(form)

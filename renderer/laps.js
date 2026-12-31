@@ -2,6 +2,9 @@
 
 import { Progress, lerpCar } from './playback.js';
 
+/** What a lap keeps of every state. The game server passes the same on. */
+export const FRAME_FIELDS = ['x', 'y', 'heading', 'speed', 'steer'];
+
 const MAX_PROJECTION_S = 1; // A car that has sent nothing for longer than this stays where it is.
 const TREND_S = 0.1; // How far back a car's turning, sliding and braking are measured...
 const TREND_LASTS_S = 0.25; // ...and how long its speed is expected to keep changing like that.
@@ -12,6 +15,12 @@ export function lapAt({ tick_hz: tickHz, fields }, { frames }, seconds) {
   const at = Math.min(seconds * tickHz, frames.length - 1);
   const state = (index) => Object.fromEntries(fields.map((name, i) => [name, frames[index][i]]));
   return lerpCar(state(Math.floor(at)), state(Math.ceil(at)), at % 1);
+}
+
+/** Return a car's state as a frame with these `fields`. */
+export function frameOf(state, fields) {
+  const values = { ...state, steer: state.steering_angle };
+  return fields.map((name) => Number(values[name].toFixed(3)));
 }
 
 const angleBetween = (from, to) => Math.atan2(Math.sin(to - from), Math.cos(to - from));

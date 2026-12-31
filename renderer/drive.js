@@ -1,10 +1,15 @@
-/* SYNAPSE practice: the player alone on a track, with a car to tune and driving to record. */
+/* SYNAPSE practice: lap after lap, alone or against the player's own drivers, with a car to tune and laps to teach with. */
 
+import { COUNTDOWN_S, Contest } from './contest.js';
+import { FRAME_FIELDS } from './laps.js';
+import { saveLesson } from './lesson.js';
+import { openModel } from './model.js';
+import { Opponent } from './opponent.js';
 import { $, notify } from './page.js';
 import { lapTime } from './playback.js';
 import { Player } from './player.js';
 import { Recorder } from './recorder.js';
-import { bestLap, saveLap, setUpTrackPicker } from './saved.js';
+import { bestLap, saveLap, setUpTrackPicker, setWantsToTeach, wantsToTeach } from './saved.js';
 
 const TUNABLE = {
   max_accel_mps2: ['Acceleration', 4, 24],
@@ -17,20 +22,32 @@ const TUNABLE = {
   runoff_drag_per_s: ['Grass drag', 0, 1.5],
 };
 const MAX_FRAME_S = 0.1; // After a pause, carry on instead of catching up.
+const MAX_OPPONENTS = 3;
+const NOTICE_S = 6;
 
 const game = await (await fetch('game.json')).json();
-const recorder = new Recorder();
+const format = { tick_hz: game.config.tick_hz, fields: FRAME_FIELDS };
+const opponents = new Map(); // The chosen ones, by name.
+let contest = null;
+let recorder = null; // The current lap. It is always recorded, so the player can decide at its end.
+let tuned = false; // Whether any of the lap was driven in another car than the standard one.
+let offered = null; // The last lap that can teach, until the player keeps or drops it.
 let last = null;
 const player = new Player(game.config, {
-  tick: (state, action) => { if (isStandard()) recorder.add(state, action); },
-  wall: () => {
-    recorder.crash();
-    recorder.start(player.track);
+  tick: (state, action) => {
+    recorder.add(state, action);
+    tuned ||= !isStandard();
+    if (opponents.size === 0) return;
+    contest.record(state);
+    for (const opponent of opponents.values()) opponent.tick();
   },
+  wall: () => recorder.crash(),
   lap: (seconds) => {
     last = seconds;
     if (saveLap(player.track, seconds)) notify(`New best lap: ${lapTime(seconds)}`);
     showLaps();
+    if ($('teach').checked) offerLesson(seconds);
+    beginLap();
   },
 });
 const { car } = player;
@@ -52,22 +69,108 @@ function showLaps() {
   $('laps').textContent = (last === null ? '' : `Last ${lapTime(last)}  `) + (best ? `Best ${lapTime(best)}` : '');
 }
 
-function begin() {
+function beginLap() {
+  recorder = new Recorder(player.track);
+  tuned = false;
+}
+
+/** Put everybody on the start line. */
+function restart() {
+  contest?.leave();
+  for (const opponent of opponents.values()) opponent.start(player.track, player.road);
+  contest = new Contest(player, format, [...opponents.values()]);
+  contest.restart(opponents.size > 0 ? COUNTDOWN_S : 0);
+  $('place').hidden = opponents.size === 0;
+  $('standing-list').hidden = opponents.size === 0;
   last = null;
-  recorder.start(player.track);
+  beginLap();
   showLaps();
+}
+
+/** After a lap, ask whether to keep it to teach models with, or say why it cannot. */
+function offerLesson(seconds) {
+  if (recorder.crashed) notify('That lap hit a wall. Only laps without a crash can teach.', NOTICE_S);
+  else if (tuned) notify('Only laps in the standard car can teach. Reset it under “Tune the car”.', NOTICE_S);
+  else {
+    offered = recorder;
+    $('lesson').hidden = false;
+    $('lesson-choices').hidden = false;
+    $('lesson-text').textContent = `${lapTime(seconds)} without a crash. Save this lap to teach a model?`;
+  }
+}
+
+async function keepLesson() {
+  if (offered === null) return;
+  const recording = offered.export(game.config);
+  dropLesson();
+  try {
+    await saveLesson(recording);
+    notify('Lap saved. Choose it in the Workshop under “Who teaches it”.', NOTICE_S);
+  } catch (error) {
+    notify(`Lap not saved: ${error.message}.`, NOTICE_S);
+  }
+}
+
+function dropLesson() {
+  offered = null;
+  $('lesson').hidden = true;
+}
+
+function setTeach(value) {
+  $('teach').checked = value;
+  setWantsToTeach(value);
+}
+
+/** Load one of the player's trained drivers from the game server. */
+async function loadOpponent(name) {
+  const files = [];
+  for (const file of ['manifest.json', 'model.onnx', 'training_contract.json']) {
+    const answer = await fetch(`driver/${file}?name=${encodeURIComponent(name)}`);
+    if (!answer.ok) throw new Error(await answer.text());
+    files.push(new File([await answer.blob()], file));
+  }
+  return new Opponent(name, await openModel(files, game.engine), game.config);
+}
+
+async function chooseOpponent(name, chosen) {
+  const boxes = [...$('opponent-list').querySelectorAll('input')];
+  for (const box of boxes) box.disabled = true;
+  try {
+    if (chosen) {
+      notify(`Getting ${name} ready…`, NOTICE_S);
+      opponents.set(name, await loadOpponent(name));
+      notify(`${name} is on the grid.`);
+    } else opponents.delete(name);
+    restart();
+  } catch (error) {
+    notify(`${name} cannot race: ${error.message}`, NOTICE_S);
+  }
+  for (const box of boxes) {
+    box.checked = opponents.has(box.value);
+    box.disabled = !box.checked && opponents.size === MAX_OPPONENTS;
+  }
+}
+
+/** List the drivers trained on this computer. The server shows them to nobody else. */
+async function listOpponents() {
+  const answer = await fetch('drivers.json');
+  if (!answer.ok) return;
+  const names = await answer.json();
+  $('opponents').hidden = false;
+  $('opponents-help').textContent = names.length > 0
+    ? `Choose up to ${MAX_OPPONENTS}. They start beside you.` : 'Train a driver in the Workshop first.';
+  $('opponent-list').replaceChildren(...names.map((name) => {
+    const label = Object.assign(document.createElement('label'), { className: 'tick' });
+    const box = Object.assign(document.createElement('input'), { type: 'checkbox', value: name });
+    box.addEventListener('change', () => chooseOpponent(name, box.checked));
+    label.append(box, ` ${name}`);
+    return label;
+  }));
 }
 
 function openTrack() {
   player.openTrack(game.tracks[$('track').value]);
-  begin();
-}
-
-function draw(seconds) {
-  player.advance(seconds);
-  player.draw(seconds);
-  $('clock').textContent = lapTime(player.lapSeconds);
-  $('recorded').textContent = isStandard() ? `Recorded ${lapTime(recorder.ticks * player.dt)}` : 'Not recording: reset the car first.';
+  restart();
 }
 
 function showTuning() {
@@ -78,7 +181,6 @@ function showTuning() {
     slider.value = car[key];
     value.textContent = car[key];
     slider.addEventListener('input', () => {
-      if (isStandard()) recorder.start(player.track);
       car[key] = Number(slider.value);
       value.textContent = slider.value;
     });
@@ -88,23 +190,17 @@ function showTuning() {
 }
 
 player.listen({
-  KeyR: () => {
-    player.restart();
-    begin();
-  },
+  KeyR: restart,
+  KeyL: () => setTeach(!$('teach').checked),
+  Enter: keepLesson,
 });
 $('defaults').addEventListener('click', () => {
   Object.assign(car, game.config.car);
   showTuning();
 });
-$('save').addEventListener('click', () => {
-  const url = URL.createObjectURL(new Blob([JSON.stringify(recorder.export(game.config))], { type: 'application/json' }));
-  Object.assign(document.createElement('a'), { href: url, download: 'synapse-driving.json' }).click();
-  URL.revokeObjectURL(url);
-});
-addEventListener('beforeunload', (event) => {
-  if (!recorder.saved) event.preventDefault();
-});
+$('teach').addEventListener('change', ({ target }) => setTeach(target.checked));
+$('lesson-save').addEventListener('click', keepLesson);
+$('lesson-drop').addEventListener('click', dropLesson);
 $('copy').addEventListener('click', async () => {
   const settings = JSON.stringify(Object.fromEntries(Object.keys(TUNABLE).map((key) => [key, car[key]])), null, 2);
   try {
@@ -116,9 +212,11 @@ $('copy').addEventListener('click', async () => {
 });
 
 setUpTrackPicker($('track'), game.tracks, openTrack);
+setTeach(wantsToTeach());
 showTuning();
 openTrack();
+listOpponents();
 player.stage.animate((seconds) => {
   countFrame(seconds);
-  draw(Math.min(seconds, MAX_FRAME_S));
+  contest.draw(Math.min(seconds, MAX_FRAME_S));
 });

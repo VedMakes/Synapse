@@ -638,7 +638,7 @@ class ParticipantUiApiTests(unittest.TestCase):
         for name in result["files"]:
             status, _, body = self.request(f"/api/submission/{name}?dir={result['submission_dir']}", method="GET")
             self.assertEqual((status, len(body) > 0), (200, True), name)
-        with patch.object(ui, "package_onnx_submission") as export:
+        with patch("tools.drivers.subprocess.run") as export:
             self.assertEqual(self.post("/api/submission", {"output_dir": str(directory)}), (200, result))
         export.assert_not_called()
 

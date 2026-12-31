@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from functools import partial
 import json
 from pathlib import Path
@@ -49,6 +50,7 @@ class ArenaTests(unittest.TestCase):
             await serve_arena(
                 self.arena, web_root=ROOT / "renderer", index="menu.html", host="127.0.0.1", port=0, ready=ready,
                 save_lap=partial(save_lap, directory=self.laps, config=CONFIG, tracks=[TRACK]),
+                private={"drivers.json": lambda _query: b'["mine"]'},
             )
 
         def main() -> None:
@@ -66,9 +68,10 @@ class ArenaTests(unittest.TestCase):
     def send_lap(self, text: str, origin: str | None = None) -> dict[str, object]:
         origin = origin or f"http://127.0.0.1:{self.port}"
         with connect(f"ws://127.0.0.1:{self.port}{LAPS_PATH}", origin=origin) as peer:
-            for start in range(0, len(text), 4000):
-                peer.send(text[start:start + 4000])
-            peer.send("")
+            with suppress(ConnectionClosed):  # The server may refuse before the whole lap arrived.
+                for start in range(0, len(text), 4000):
+                    peer.send(text[start:start + 4000])
+                peer.send("")
             return json.loads(peer.recv(timeout=10))
 
     def test_a_clean_lap_is_kept_for_the_workshop(self) -> None:
@@ -89,6 +92,15 @@ class ArenaTests(unittest.TestCase):
             address = "ws://game.trycloudflare.com" + LAPS_PATH
             with connect(address, sock=tunnel, origin="http://game.trycloudflare.com") as peer:
                 self.assertIn("computer that runs the game", json.loads(peer.recv(timeout=10))["error"])
+
+    def test_only_this_computer_is_told_about_the_drivers_on_it(self) -> None:
+        url = f"http://127.0.0.1:{self.port}/drivers.json"
+        with urllib.request.urlopen(url, timeout=5) as answer:
+            self.assertEqual(json.load(answer), ["mine"])
+        tunnel = urllib.request.Request(url, headers={"Host": "game.trycloudflare.com"})
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(tunnel, timeout=5)
+        self.assertEqual(caught.exception.code, 403)
 
     def stop(self) -> None:
         self.loop.call_soon_threadsafe(self.task.cancel)

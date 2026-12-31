@@ -71,7 +71,8 @@ class DrivenLap:
         s = np.append(projection.s, track.project(end[:, :2]).s)
         start = (s[0] + half) % track.length - half
         progress = start + np.append(0.0, np.cumsum((np.diff(s) + half) % track.length - half))
-        if abs(start) > 1.0 or states.speed[0] != 0.0 or progress[-1] < track.length - 1.0:
+        # A car that passes the line at speed is first seen up to a tick later.
+        if abs(start) > 1.0 + states.speed[0] * config.dt or progress[-1] < track.length - 1.0:
             raise LapError("the recording is not a full lap from the start line")
         # Keep the places where the car got further than ever before, so each has one answer.
         best = np.maximum.accumulate(progress[:-1])

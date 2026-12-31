@@ -348,8 +348,8 @@ none establishes the best architecture for SYNAPSE.
 driver would do, which takes about a minute, and then PPO improves on that. Choose
 `0` rounds with the teacher in the Workshop, or pass `--teacher-rounds 0`, to skip the teacher.
 
-**You can be the teacher.** Tick **Record for training** in a solo race and finish the lap
-without hitting a wall. The game then asks whether to save it. Choose saved laps under
+**You can be the teacher.** Tick **Record for training** in practice and drive a lap in the
+standard car without hitting a wall. The game then asks whether to save it. Choose saved laps under
 **Who teaches it** when you design a driver, one for each track; the scripted driver teaches
 the other tracks. On the command line, pass `--teacher-laps` with files from
 `artifacts/driven-laps`. Laps can only be saved on the computer that runs the game, and
@@ -893,7 +893,8 @@ Start the arena server and open `http://localhost:8770`.
 - **Race** is one lap from a standing start against the three house drivers and your
   own best race, all as ghosts. It shows the gap to each of them at your place on the
   track. Press R to restart and Esc to pause.
-- **Practice** is the empty track. **Tune the car** changes the car on that page only;
+- **Practice** is lap after lap, alone or against up to three of the drivers you trained on
+  this computer: choose them under **Race my drivers**. **Tune the car** changes the car on that page only;
   **Copy settings** gives the values to put in `config/simulation.json`. Changing that
   file means retraining every model.
 

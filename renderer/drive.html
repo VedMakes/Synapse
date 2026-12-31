@@ -10,24 +10,38 @@
 <body>
   <canvas id="view" aria-label="Drive view"></canvas>
 
-  <aside id="standings">
-    <p id="clock">0:00.00</p>
-    <p id="laps"></p>
-    <label for="track">Track</label>
-    <select id="track"></select>
-    <p class="help">Arrows or WASD to drive, Space to brake, R to restart, N for day or night, T to hide the trees and buildings, M to mute.</p>
-    <p id="frames"></p>
-    <p id="recorded" class="help"></p>
-    <button id="save" type="button">Save my driving</button>
-    <details>
-      <summary>Tune the car</summary>
-      <div id="tuning"></div>
-      <div class="row">
-        <button id="copy" type="button">Copy settings</button>
-        <button id="defaults" type="button">Reset</button>
+  <aside id="standings" class="tower">
+    <header><p id="place"></p><p id="clock">0:00.00</p></header>
+    <ol id="standing-list"></ol>
+    <div id="practice">
+      <p id="laps"></p>
+      <label for="track">Track</label>
+      <select id="track"></select>
+      <p class="help">Arrows or WASD to drive, Space to brake, R to restart, N for day or night, T to hide the trees and buildings, M to mute.</p>
+      <p id="frames"></p>
+      <label class="tick"><input id="teach" type="checkbox"> Record for training (L)</label>
+      <div id="lesson" role="status" hidden>
+        <p id="lesson-text"></p>
+        <div id="lesson-choices" class="row">
+          <button id="lesson-save" class="primary" type="button">Save lap (Enter)</button>
+          <button id="lesson-drop" type="button">Don’t save</button>
+        </div>
       </div>
-    </details>
-    <a href="./">Main menu</a>
+      <details id="opponents" hidden>
+        <summary>Race my drivers</summary>
+        <p id="opponents-help" class="help"></p>
+        <div id="opponent-list"></div>
+      </details>
+      <details>
+        <summary>Tune the car</summary>
+        <div id="tuning"></div>
+        <div class="row">
+          <button id="copy" type="button">Copy settings</button>
+          <button id="defaults" type="button">Reset</button>
+        </div>
+      </details>
+      <a href="./">Main menu</a>
+    </div>
   </aside>
   <p id="notice" role="status" hidden></p>
 

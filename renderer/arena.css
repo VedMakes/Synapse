@@ -141,9 +141,14 @@ summary { cursor: pointer; }
 #standings.tower { width: 270px; padding: 0; overflow: hidden; border-radius: 4px 4px 22px 4px; }
 .tower header { padding: 8px 14px; background: linear-gradient(100deg, var(--accent) 42%, transparent 42.5%); }
 .tower .help { margin: 8px 14px 12px; }
-#teach-choice:not([hidden]) { display: flex; gap: 0.5rem; align-items: center; }
-#teach { accent-color: currentColor; }
-#teach-choice:has(:checked) { color: #ff5a4f; }
+#standings.tower:has(#practice) { overflow-y: auto; }
+#practice { padding: 10px 14px 14px; }
+#practice .help { margin-inline: 0; }
+.tick { display: flex; gap: 0.5rem; align-items: center; margin: 8px 0; }
+.tick input { accent-color: currentColor; }
+.tick:has(#teach:checked) { color: #ff5a4f; }
+#lesson .row { flex-wrap: wrap; }
+#lesson { margin: 10px 0; padding: 10px; border: 1px solid var(--accent); border-radius: 8px; }
 #place { font-size: 2rem; line-height: 1.1; font-weight: 900; font-style: italic; color: #17130a; }
 .tower li { position: relative; gap: 0; min-height: 34px; padding: 0; border-top: 1px solid var(--line); font-weight: 600; }
 .tower li > button { flex: 1; display: flex; align-items: center; min-width: 0; min-height: 34px; padding: 0; border: 0; border-radius: 0; background: none; text-align: left; font-weight: inherit; }

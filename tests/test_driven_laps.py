@@ -25,13 +25,13 @@ CONFIG = SimulationConfig.from_file(ROOT / "config/simulation.json")
 TRACK = TrackGeometry.from_file(ROOT / "tests/fixtures/tracks/synthetic_oval.json")
 
 
-def record_lap(track: TrackGeometry = TRACK, margin: float = 0.6) -> dict[str, object]:
-    """Drive a lap from the start line and record it as the game does."""
+def record_lap(track: TrackGeometry = TRACK, margin: float = 0.6, speed: float = 0.0) -> dict[str, object]:
+    """Drive a lap and record it as the game does: from the tick after the car passed the line at ``speed``."""
 
     env = RacingEnv(track, CONFIG)
-    env.reset(seed=0, spawn_s=0.0, lateral_offset=0.0, initial_speed=0.0, heading_error=0.0)
+    travelled = previous = 0.9 * speed * CONFIG.dt
+    env.reset(seed=0, spawn_s=travelled, lateral_offset=0.0, initial_speed=speed, heading_error=0.0)
     samples = []
-    travelled = previous = 0.0
     while travelled < track.length:
         action = scripted_action(track, CONFIG.car, env.state, margin)
         samples.append([*map(float, env.state.fields[:7]), *map(float, action)])
@@ -61,6 +61,16 @@ class DrivenLapTests(unittest.TestCase):
         self.assertEqual((listed["name"], listed["track"]), (path.name, TRACK.track_id))
         self.assertAlmostEqual(listed["lap_time_s"], lap.seconds, places=3)
         self.assertAlmostEqual(lap.seconds, len(self.recording["runs"][0]["samples"]) / CONFIG.tick_hz)
+
+    def test_a_lap_that_starts_at_speed_teaches_a_car_that_starts_standing(self) -> None:
+        track = TrackGeometry.from_file(next(ROOT.glob("tracks/*/bahrain.json")))
+        lap = DrivenLap.from_recording(record_lap(track, speed=60.0), CONFIG, [track])
+        env = RacingEnv(track, CONFIG)
+        env.reset(seed=0, spawn_s=0.0, lateral_offset=0.0, initial_speed=0.0, heading_error=0.0)
+        for _ in range(300):
+            _, _, terminated, _, _ = env.step(follow_lap(track, CONFIG.car, env.state, lap))
+            self.assertFalse(terminated)
+        self.assertGreater(env.state.speed, 10.0)
 
     def test_laps_that_cannot_teach_are_refused_with_the_reason(self) -> None:
         def crashed(lap):

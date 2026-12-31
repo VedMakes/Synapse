@@ -9,7 +9,8 @@ import { inTunnel } from './hearing.js';
 import { Dashboard } from './hud.js';
 import { Keyboard } from './keyboard.js';
 import { $, notify } from './page.js';
-import { carAt, cornersOff, hitsBarrier, rearSlide, stepCar } from './physics.js';
+import { drive, startOf } from './driving.js';
+import { rearSlide } from './physics.js';
 import { Progress, lerp, lerpAngle } from './playback.js';
 import { Road } from './road.js';
 import { buildTrackScene, createStage, disposeScene, placeOnRoad } from './scene.js';
@@ -19,12 +20,6 @@ import { SURROUNDINGS } from './surroundings.js';
 
 const SKID_MARKS = 1500;
 const SKID_SLIP_MPS = 2.5;
-
-/** Put a resting car on the centerline at its nearest point to (x, y). */
-function placeCar(road, x, y) {
-  const nearest = road.at(x, y);
-  return carAt(nearest.x, nearest.y, nearest.heading);
-}
 
 /** Return a camera as somebody who listens beside the track. */
 function cameraEars(camera) {
@@ -134,7 +129,7 @@ export class Player {
   }
 
   restart() {
-    this.state = placeCar(this.road, ...this.track.centerline[0]);
+    this.state = startOf(this);
     this.previous = this.state;
     this.progress = new Progress(this.road);
     this.distance = this.progress.update('me', this.state.x, this.state.y);
@@ -164,23 +159,22 @@ export class Player {
   }
 
   tick() {
-    const { track, road, state, car, dt } = this;
+    const { state, road } = this;
     this.previous = state;
     const action = this.driver.action(state, this);
     this.on.tick?.(state, action);
-    this.state = stepCar(state, action, car, dt, this.cornersOff > 0, road.at(state.x, state.y).slope);
+    const { state: next, cornersOff: off, crash } = drive(this, action);
+    this.state = next;
     this.ticks += 1;
-    if (hitsBarrier(track, this.state, car)) {
+    if (crash !== null) {
       notify('Into the wall!');
-      this.speakers.scape?.thud(this.state.speed);
-      this.note('wall');
-      this.state = placeCar(road, this.state.x, this.state.y);
-      this.previous = this.state;
+      this.speakers.scape?.thud(crash.speed);
+      this.note('wall', crash);
+      this.previous = next;
       this.driver.rest();
       this.on.wall?.();
     }
-    const off = cornersOff(track, this.state, car);
-    if (off === 4 && this.cornersOff < 4) this.note('off');
+    if (off === 4 && this.cornersOff < 4) this.note('off', next);
     this.cornersOff = off;
     this.leaveSkids();
 
@@ -195,8 +189,8 @@ export class Player {
   }
 
   /** Remember where something went wrong, for the map after the race. */
-  note(kind) {
-    this.incidents.push({ kind, x: this.state.x, y: this.state.y, tick: this.ticks });
+  note(kind, { x, y }) {
+    this.incidents.push({ kind, x, y, tick: this.ticks });
   }
 
   leaveSkids() {
