@@ -4,8 +4,8 @@ import * as THREE from 'three';
 import { disposeScene, placeOnRoad } from './scene.js';
 import { bendsAhead, edgeDistances } from './senses.js';
 
-const NEAR = new THREE.Color(0xff3b2a);
-const FAR = new THREE.Color(0x7fe3ff);
+const NEAR = new THREE.Color(0xff1010);
+const FAR = new THREE.Color(0x00f050);
 const STRAIGHT = new THREE.Color(0xffffff);
 const BEND = new THREE.Color(0xffb000);
 const NEAR_M = 25; // Lines turn red from here on.
@@ -13,7 +13,7 @@ const HEIGHT_M = 0.35;
 const DOT_HEIGHT_M = 1;
 
 const many = (geometry, count) => {
-  const material = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.85, depthWrite: false });
+  const material = new THREE.MeshBasicMaterial({ toneMapped: false });
   const mesh = new THREE.InstancedMesh(geometry, material, count);
   mesh.frustumCulled = false;
   return mesh;
@@ -23,7 +23,7 @@ export class Sight {
   /** Show what these `sensors` tell the driver of the car `model` in this `scene`. */
   constructor(scene, model, sensors) {
     this.sensors = sensors;
-    this.lines = many(new THREE.BoxGeometry(0.12, 0.02, 1).translate(0, 0, 0.5), sensors.ray_angles_deg.length);
+    this.lines = many(new THREE.BoxGeometry(0.2, 0.02, 1).translate(0, 0, 0.5), sensors.ray_angles_deg.length);
     this.dots = many(new THREE.SphereGeometry(0.7, 16, 12), sensors.lookahead_distances_m.length);
     model.add(this.lines);
     scene.add(this.dots);
@@ -57,7 +57,7 @@ export class Sight {
       marker.scale.set(1, 1, Math.max(distance, 0.01));
       marker.updateMatrix();
       lines.setMatrixAt(i, marker.matrix);
-      lines.setColorAt(i, color.lerpColors(NEAR, FAR, Math.min(1, distance / NEAR_M)));
+      lines.setColorAt(i, color.copy(NEAR).lerpHSL(FAR, Math.min(1, distance / NEAR_M)));
     });
     const { s } = road.at(pose.x, pose.y);
     marker.scale.set(1, 1, 1);
