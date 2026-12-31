@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import suppress
 from functools import partial
+import gzip
 import json
 from pathlib import Path
 import socket
@@ -157,7 +158,7 @@ class ArenaTests(unittest.TestCase):
 
         car = [1.5, -2, 0.1, 30, 0]
         leader.send(json.dumps({"type": "car", "car": car}))
-        self.assertEqual(self.until(guest, lambda m: m.get("type") == "car"), {"type": "car", "id": ann, "car": car})
+        self.assertEqual(self.until(guest, lambda m: m.get("type") == "cars"), {"type": "cars", "cars": {ann: [car]}})
         late.send(json.dumps({"type": "finish", "time": 1.0}))
         leader.send(json.dumps({"type": "track", "track": "oval"}))
         self.assertIn("Wait", self.error(leader))
@@ -168,6 +169,24 @@ class ArenaTests(unittest.TestCase):
         room = self.until(late, lambda m: m.get("type") == "room" and m["results"])
         self.assertFalse(room["racing"])
         self.assertEqual([(r["id"], r["lap_time_s"], r["points"]) for r in room["results"]], [(ben, 80.5, 1), (ann, None, 0)])
+
+    def test_the_others_states_travel_together_and_none_is_lost(self) -> None:
+        sockets = [self.player(name)[0] for name in ("Ann", "Ben", "Cat")]
+        with mock.patch("racing_event.arena.CARS_WAIT_S", 0.2):
+            sockets[0].send(json.dumps({"type": "start"}))
+            entrants = [self.until(socket, lambda m: m.get("type") == "drive")["entrants"] for socket in sockets][0]
+            ann, ben, cat = (entrant["id"] for entrant in entrants)
+            for tick in range(3):
+                for driver, socket in enumerate(sockets[:2]):
+                    socket.send(json.dumps({"type": "car", "car": [tick, driver, 0, 0, 0]}))
+            sent = {key: [[tick, driver, 0, 0, 0] for tick in range(3)] for driver, key in enumerate((ann, ben))}
+            self.assertEqual(self.until(sockets[2], lambda m: m.get("type") == "cars")["cars"], sent)
+            self.assertEqual(self.until(sockets[0], lambda m: m.get("type") == "cars")["cars"], {ben: sent[ben]})
+            # What a driver sent before finishing arrives before the news of the finish.
+            sockets[0].send(json.dumps({"type": "car", "car": [3, 0, 0, 0, 0]}))
+            sockets[0].send(json.dumps({"type": "finish", "time": 70}))
+            news = [self.until(sockets[2], lambda m: m.get("type") in ("cars", "finished"))["type"] for _ in range(2)]
+            self.assertEqual(news, ["cars", "finished"])
 
     def test_a_model_may_drive_a_players_car(self) -> None:
         leader, _ = self.player("Ann")
@@ -248,6 +267,27 @@ class ArenaTests(unittest.TestCase):
 
         for name in ("arena.html", "drive.html", "solo.html"):
             self.assertEqual(import_map(name), import_map("menu.html"))
+
+    def test_pages_are_sent_small_and_only_when_they_changed(self) -> None:
+        def get(name: str, **headers: str):
+            address = f"http://127.0.0.1:{self.port}/{name}"
+            request = urllib.request.Request(address, headers={key.replace("_", "-"): value for key, value in headers.items()})
+            return urllib.request.urlopen(request, timeout=5)
+
+        for name in ("game.json", "arena.js", "arena.css", ""):
+            with self.subTest(name=name):
+                with get(name) as plain, get(name, Accept_Encoding="gzip, br") as small:
+                    body, packed = plain.read(), small.read()
+                    self.assertIsNone(plain.headers["Content-Encoding"])
+                    self.assertEqual(small.headers["Content-Encoding"], "gzip")
+                    self.assertEqual(gzip.decompress(packed), body)
+                    self.assertLess(len(packed), len(body) / 2)
+                    tag = small.headers["ETag"]
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    get(name, If_None_Match=tag)
+                self.assertEqual((caught.exception.code, caught.exception.read()), (304, b""))
+                with get(name, If_None_Match='W/"older"') as changed:
+                    self.assertEqual(changed.read(), body)
 
     def test_page_is_served_and_nothing_outside_it(self) -> None:
         base = f"http://127.0.0.1:{self.port}"

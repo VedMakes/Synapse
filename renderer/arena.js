@@ -9,10 +9,11 @@ import { Player } from './player.js';
 import { Road } from './road.js';
 
 const NOTICE_S = 6;
+const TICKS_PER_STATE = 2; // The others are sent every second state of the player's car.
 
 const game = await (await fetch('game.json')).json();
 const player = new Player(game.config, {
-  tick: (state) => { if (drive.contest.racing) send({ type: 'car', car: drive.contest.record(state) }); },
+  tick: (state) => { if (drive.contest.racing) sendCar(drive.contest.record(state)); },
   lap: (seconds) => { if (drive.contest.racing) finishDrive(seconds); },
 });
 
@@ -91,8 +92,10 @@ function receive(raw) {
     render();
   } else if (message.type === 'drive') {
     beginDrive(message);
-  } else if (message.type === 'car') {
-    drive?.laps.get(message.id)?.push(message.car);
+  } else if (message.type === 'cars') {
+    for (const [id, states] of Object.entries(message.cars)) {
+      for (const state of states) drive?.laps.get(id)?.push(state);
+    }
   } else if (message.type === 'finished') {
     noteFinish(message);
   } else if (message.type === 'error') {
@@ -137,8 +140,9 @@ async function beginDrive({ run_id: runId, track, starts_in_s: countdown, entran
   // States may arrive while the track loads, so every rival needs a lap to put them in.
   const road = new Road(game.tracks[track]);
   const format = { tick_hz: game.config.tick_hz, fields: FRAME_FIELDS };
+  const sent = { ...format, tick_hz: format.tick_hz / TICKS_PER_STATE };
   const rivals = entrants.filter(({ id }) => id !== me).map(({ id, name }) => {
-    const lap = new LiveLap(road, format);
+    const lap = new LiveLap(road, sent);
     drive.laps.set(id, lap);
     return { name, lap };
   });
@@ -153,6 +157,11 @@ async function beginDrive({ run_id: runId, track, starts_in_s: countdown, entran
   drive.contest.restart(countdown);
   drive.contest.hideResults();
   render();
+}
+
+/** Tell the others where the player's car is, but not at every tick: they work out what is in between. */
+function sendCar(frame) {
+  if ((drive.contest.mine.frames.length - 1) % TICKS_PER_STATE === 0) send({ type: 'car', car: frame });
 }
 
 function endDrive() {

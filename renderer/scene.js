@@ -10,6 +10,7 @@ import { plantTrees } from './planting.js';
 import { smoothNoise, randomFrom } from './random.js';
 import { Road } from './road.js';
 import { distanceTo, indexAt, isInside } from './shapes.js';
+import { Sharpness } from './sharpness.js';
 import { SURROUNDINGS } from './surroundings.js';
 import { buildHarbour, buildPalms, buildPools, buildTowers, buildTown, standingBuildings } from './town.js';
 import { beside, buildBanners, buildBrakingSigns, buildGrandstands, buildWallBoards, placeBeside } from './trackside.js';
@@ -592,7 +593,9 @@ export function createStage(canvas) {
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
   renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  const sharpness = new Sharpness();
+  const sharpen = () => renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2) * sharpness.scale);
+  sharpen();
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -661,6 +664,7 @@ export function createStage(canvas) {
     renderer.setAnimationLoop((now) => {
       const seconds = (now - (last ?? now)) / 1000;
       last = now;
+      if (sharpness.note(seconds)) sharpen();
       draw(seconds, now);
       blow(camera, seconds);
       render();

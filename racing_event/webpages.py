@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+from functools import lru_cache
+import gzip
 import hashlib
 import mimetypes
 from pathlib import Path
@@ -35,4 +37,21 @@ def read_page_file(root: Path, name: str) -> bytes | None:
     return file.read_bytes() if file.is_relative_to(root) and file.is_file() else None
 
 
-__all__ = ["content_security_policy", "content_type", "read_page_file"]
+def version_tag(body: bytes) -> str:
+    """Name this content, so that a browser can ask whether its copy is still right. Weak, as a tunnel may repack it."""
+
+    return f'W/"{hashlib.sha256(body).hexdigest()[:32]}"'
+
+
+@lru_cache(maxsize=128)
+def compress(body: bytes) -> bytes:
+    return gzip.compress(body, mtime=0)
+
+
+def compresses_well(kind: str) -> bool:
+    return kind.startswith("text/") or kind.endswith(("/json", "/javascript", "+xml"))
+
+
+__all__ = [
+    "compress", "compresses_well", "content_security_policy", "content_type", "read_page_file", "version_tag",
+]

@@ -13,6 +13,7 @@ import asyncio
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from ipaddress import ip_address
+from itertools import count
 import json
 import math
 from pathlib import Path
@@ -25,7 +26,9 @@ from .driven_laps import MAX_LAP_BYTES
 from .observation import TrainingContract
 from .race import MAX_ENTRANTS
 from .trajectory import engine_code_hash
-from .webpages import content_security_policy, content_type, read_page_file
+from .webpages import (
+    compress, compresses_well, content_security_policy, content_type, read_page_file, version_tag,
+)
 
 
 ARENA_PATH = "/arena/v1"
@@ -40,6 +43,7 @@ DRIVE_GRACE_S = 90.0  # What the others get once the first driver has finished.
 DRIVE_SLACK_S = 5.0  # How much faster than our clock a reported time may be.
 CAR_FIELDS = 5  # x, y, heading, speed and steering angle, as in recorded laps.
 MAX_CAR_VALUE = 1e6
+CARS_WAIT_S = 1 / 30  # How long a car's state waits for the others', to travel in one message.
 LAP_WAIT_S = 10.0  # How long the next part of a lap may take to arrive.
 MAX_MESSAGE_BYTES = 4096
 
@@ -83,6 +87,9 @@ class Drive:
     times: dict[str, float | None] = field(default_factory=dict)
     """Lap times of those who are done; None for a driver who gave up."""
 
+    cars: dict[str, list[list[float]]] = field(default_factory=dict)
+    """States of the cars that the other drivers have not been sent yet."""
+
 
 @dataclass(eq=False)
 class Room:
@@ -103,6 +110,7 @@ class Arena:
         self.tracks = tracks
         self.config = config
         self.rooms: dict[str, Room] = {}
+        self.ids = count(1)
 
     def rules(self, ray_angles_deg: list[float] | None = None) -> dict[str, Any]:
         """Return the settings and their hash, for a driver with its own choice of distance sensors."""
@@ -162,7 +170,7 @@ class Arena:
             room = room or self.open_room(public=mode == "quick")
         else:
             raise ArenaError("Unknown way to join")
-        player = Player(peer, secrets.token_hex(8), name)
+        player = Player(peer, str(next(self.ids)), name)
         room.players.append(player)
         peer.send({
             "type": "welcome",
@@ -235,7 +243,7 @@ class Arena:
             player.peer.send(message)
 
     def relay_car(self, room: Room, player: Player, car: Any) -> None:
-        """Pass a car's state for one tick on to everybody else in the race."""
+        """Take a car's next state, for everybody else in the race."""
 
         if not isinstance(car, list) or len(car) != CAR_FIELDS or not all(
             type(value) in (int, float) and -MAX_CAR_VALUE <= value <= MAX_CAR_VALUE for value in car
@@ -243,9 +251,20 @@ class Arena:
             raise ValueError("invalid car state")
         if room.drive is None or player.player_id not in room.drive.names or player.player_id in room.drive.times:
             return  # It was on its way when the race ended.
-        for other in room.players:
-            if other is not player and other.player_id in room.drive.names:
-                other.peer.send({"type": "car", "id": player.player_id, "car": car})
+        if not room.drive.cars:
+            asyncio.get_running_loop().call_later(CARS_WAIT_S, self.send_cars, room)
+        room.drive.cars.setdefault(player.player_id, []).append(car)
+
+    def send_cars(self, room: Room) -> None:
+        """Send every driver the new states of the others, in order: each one stands for a moment of the race."""
+
+        if room.drive is None:
+            return
+        cars, room.drive.cars = room.drive.cars, {}
+        for player in room.players:
+            others = {key: states for key, states in cars.items() if key != player.player_id}
+            if others and player.player_id in room.drive.names:
+                player.peer.send({"type": "cars", "cars": others})
 
     def finish_driver(self, room: Room, player: Player, seconds: Any) -> None:
         """Record a driver's lap time, or None for giving up."""
@@ -262,6 +281,7 @@ class Arena:
                 drive.timer.cancel()
                 drive.timer = loop.call_later(DRIVE_GRACE_S, self.end_drive, room)
         drive.times[key] = seconds
+        self.send_cars(room)
         for other in room.players:
             other.peer.send({"type": "finished", "id": key, "time": seconds})
         if len(drive.times) == len(drive.names):
@@ -317,11 +337,7 @@ def static_responder(root: Path, index: str, documents: Documents, private: Docu
 
     policy = content_security_policy(root / index)
 
-    async def respond(connection: Any, request: Any) -> Response | None:
-        url = urlsplit(request.path)
-        path = unquote(url.path)
-        if path in (ARENA_PATH, LAPS_PATH):
-            return None
+    def answer(connection: Any, request: Any, url: Any, path: str) -> Response:
         name = path.lstrip("/") or index
         kind = content_type(name)
         status, reason = 200, "OK"
@@ -329,20 +345,36 @@ def static_responder(root: Path, index: str, documents: Documents, private: Docu
             if name in private and not _on_this_computer(connection, request):
                 status, reason, kind, body = 403, "Forbidden", content_type(""), b"Only for the computer that runs the game\n"
             elif make := documents.get(name) or private.get(name):
-                body = await asyncio.to_thread(make, parse_qs(url.query))  # Races go on meanwhile.
+                body = make(parse_qs(url.query))
             else:
                 body = read_page_file(root, name)
             if body is None:
                 status, reason, kind, body = 404, "Not Found", content_type(""), b"Not found\n"
         except ValueError as exc:
             status, reason, kind, body = 400, "Bad Request", content_type(""), f"{exc}\n".encode("utf-8")
-        return Response(status, reason, Headers({
+        headers = Headers({
             "Content-Type": kind,
-            "Content-Length": str(len(body)),
             "Content-Security-Policy": policy,
             "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "no-cache",
-        }), body)
+            "Cache-Control": "no-cache",  # Keep a copy, but ask every time whether it is still right.
+            "Vary": "Accept-Encoding",
+        })
+        if status == 200:
+            headers["ETag"] = tag = version_tag(body)
+            if tag in ",".join(request.headers.get_all("If-None-Match")):
+                return Response(304, "Not Modified", headers, b"")
+        if compresses_well(kind) and "gzip" in ",".join(request.headers.get_all("Accept-Encoding")):
+            headers["Content-Encoding"] = "gzip"
+            body = compress(body)
+        headers["Content-Length"] = str(len(body))
+        return Response(status, reason, headers, body)
+
+    async def respond(connection: Any, request: Any) -> Response | None:
+        url = urlsplit(request.path)
+        path = unquote(url.path)
+        if path in (ARENA_PATH, LAPS_PATH):
+            return None
+        return await asyncio.to_thread(answer, connection, request, url, path)  # Races go on meanwhile.
 
     return respond
 
