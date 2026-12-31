@@ -30,11 +30,13 @@ def content_type(name: str) -> str:
 
 
 def read_page_file(root: Path, name: str) -> bytes | None:
-    """Return the file, or None when there is no such file inside ``root``."""
+    """Return the file, or None when there is no such file for a page inside ``root``."""
 
     root = root.resolve()
     file = (root / name).resolve()
-    return file.read_bytes() if file.is_relative_to(root) and file.is_file() else None
+    if not file.is_relative_to(root) or not file.is_file() or file.suffix in (".py", ".pyc"):
+        return None
+    return file.read_bytes()
 
 
 def version_tag(body: bytes) -> str:

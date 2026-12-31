@@ -32,11 +32,13 @@ from .webpages import (
 
 
 ARENA_PATH = "/arena/v1"
+FORWARDED = ("Cf-Connecting-Ip", "X-Forwarded-For", "Forwarded")  # What tunnels and proxies add to a request.
 LAPS_PATH = "/laps/v1"
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # No look-alike characters.
 CODE_LENGTH = 5
 MAX_NAME = 20
-MAX_ROOMS = 200
+MAX_ROOMS = 25
+MAX_CONNECTIONS = MAX_ROOMS * MAX_ENTRANTS
 DRIVE_START_S = 8.0  # Time to load the track before the lights go out.
 DRIVE_LIMIT_S = 600.0
 DRIVE_GRACE_S = 90.0  # What the others get once the first driver has finished.
@@ -460,7 +462,7 @@ def static_responder(root: Path, index: str, documents: Documents, private: Docu
 
     policy = content_security_policy(root / index)
 
-    def answer(connection: Any, request: Any, url: Any, path: str) -> Response:
+    def answer(connection: Any, request: Any, query: str, path: str) -> Response:
         name = path.lstrip("/") or index
         kind = content_type(name)
         status, reason = 200, "OK"
@@ -468,7 +470,7 @@ def static_responder(root: Path, index: str, documents: Documents, private: Docu
             if name in private and not _on_this_computer(connection, request):
                 status, reason, kind, body = 403, "Forbidden", content_type(""), b"Only for the computer that runs the game\n"
             elif make := documents.get(name) or private.get(name):
-                body = make(parse_qs(url.query))
+                body = make(parse_qs(query))
             else:
                 body = read_page_file(root, name)
             if body is None:
@@ -493,11 +495,13 @@ def static_responder(root: Path, index: str, documents: Documents, private: Docu
         return Response(status, reason, headers, body)
 
     async def respond(connection: Any, request: Any) -> Response | None:
-        url = urlsplit(request.path)
-        path = unquote(url.path)
+        address, _, query = request.path.partition("?")
+        path = unquote(address)
         if path in (ARENA_PATH, LAPS_PATH):
-            return None
-        return await asyncio.to_thread(answer, connection, request, url, path)  # Races go on meanwhile.
+            if len(connection.server.connections) < MAX_CONNECTIONS:
+                return None
+            return connection.respond(503, "The arena is full; try again soon\n")
+        return await asyncio.to_thread(answer, connection, request, query, path)  # Races go on meanwhile.
 
     return respond
 
@@ -505,9 +509,11 @@ def static_responder(root: Path, index: str, documents: Documents, private: Docu
 def _on_this_computer(connection: Any, request: Any) -> bool:
     """Tell whether a request was made on this computer.
 
-    A public tunnel also connects from this computer, but keeps the public name in Host.
+    A public tunnel also connects from this computer, but keeps the public name in Host and says whom it speaks for.
     """
 
+    if any(name in request.headers for name in FORWARDED):
+        return False
     host = urlsplit(f"//{request.headers.get('Host', '')}").hostname
     return ip_address(connection.remote_address[0]).is_loopback and host in ("localhost", "127.0.0.1", "::1")
 

@@ -17,7 +17,7 @@ from unittest import mock
 import urllib.error
 import urllib.request
 
-from websockets.exceptions import ConnectionClosed
+from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import connect
 
 from racing_event.arena import ARENA_PATH, LAPS_PATH, MESSAGE_BURST, Allowance, Arena, serve_arena
@@ -98,10 +98,11 @@ class ArenaTests(unittest.TestCase):
         url = f"http://127.0.0.1:{self.port}/drivers.json"
         with urllib.request.urlopen(url, timeout=5) as answer:
             self.assertEqual(json.load(answer), ["mine"])
-        tunnel = urllib.request.Request(url, headers={"Host": "game.trycloudflare.com"})
-        with self.assertRaises(urllib.error.HTTPError) as caught:
-            urllib.request.urlopen(tunnel, timeout=5)
-        self.assertEqual(caught.exception.code, 403)
+        # A visitor through a tunnel may claim any Host, but the tunnel adds whom it speaks for.
+        for headers in ({"Host": "game.trycloudflare.com"}, {"Cf-Connecting-Ip": "203.0.113.5"}, {"X-Forwarded-For": "::1"}):
+            with self.subTest(headers=headers), self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=5)
+            self.assertEqual(caught.exception.code, 403)
 
     def stop(self) -> None:
         self.loop.call_soon_threadsafe(self.task.cancel)
@@ -382,9 +383,20 @@ class ArenaTests(unittest.TestCase):
         with urllib.request.urlopen(base + "/game.json", timeout=5) as document:
             game = json.load(document)
             self.assertEqual((game["config"], list(game["tracks"])), (RAW_CONFIG, ["oval"]))
-        with self.assertRaises(urllib.error.HTTPError) as caught:
-            urllib.request.urlopen(base + "/..%2fpyproject.toml", timeout=5)
-        self.assertEqual(caught.exception.code, 404)
+        for name in ("..%2fpyproject.toml", "/etc/passwd", "/[", "build_replay.py"):
+            with self.subTest(name=name), self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(f"{base}/{name}", timeout=5)
+            self.assertEqual(caught.exception.code, 404)
+
+    def test_only_so_many_connections_are_open_at_once(self) -> None:
+        with mock.patch("racing_event.arena.MAX_CONNECTIONS", 2):
+            self.player("Ada")
+            second, _ = self.player("Bo")
+            with self.assertRaises(InvalidStatus) as caught:
+                connect(self.url)
+            self.assertEqual(caught.exception.response.status_code, 503)
+            second.close()
+            self.player("Cy")
 
 
 if __name__ == "__main__":
