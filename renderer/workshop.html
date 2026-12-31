@@ -9,6 +9,8 @@
   <link rel="stylesheet" href="workshop.css">
 </head>
 <body>
+  <canvas id="view" aria-hidden="true"></canvas>
+
   <header>
     <h1><a href="#garage">SYNAPSE <span>Workshop</span></a></h1>
     <a id="on-track" class="button" hidden></a>
@@ -103,6 +105,8 @@
 
   <p id="notice" role="alert" hidden></p>
 
+  <script type="importmap">{"imports": {"three": "./vendor/three.module.min.js"}}</script>
   <script type="module" src="workshop.js"></script>
+  <script type="module" src="pitlane.js"></script>
 </body>
 </html>

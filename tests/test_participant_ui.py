@@ -534,7 +534,9 @@ class ParticipantUiApiTests(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual(headers["X-Frame-Options"], "DENY")
                 self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
-        self.assertIn("script-src 'self';", self.request("/", method="GET")[1]["Content-Security-Policy"])
+        for path in ("/", "/lap.html"):
+            policy = self.request(path, method="GET")[1]["Content-Security-Policy"]
+            self.assertRegex(policy, r"script-src 'self'( 'sha256-[A-Za-z0-9+/=]+')*;")
         for path in ("/../config/simulation.json", "/%2e%2e/config/simulation.json", "/missing.js"):
             self.assertEqual(self.request(path, method="GET")[0], 404, path)
 
